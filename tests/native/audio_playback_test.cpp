@@ -151,20 +151,6 @@ TEST(audio_jitter_waits_for_target_before_playing) {
   CHECK(AllEqual(played, 0x1111));
 }
 
-// 立体声（2026-12-15 起采集侧 kAudioChannels=2）：交错样本数 = 帧数 × 2，
-// 水位毫秒数按交错采样率（rate × channels）折算 —— 按单声道口径算会把 80 ms 看成 40 ms。
-TEST(audio_jitter_stereo_counts_interleaved_samples) {
-  AudioJitterBuffer jitter(48000, 80, 60, 120);
-  jitter.Reset(48000 * 2);
-  const std::vector<std::int16_t> frame(480 * 2, 0x6666);
-  for (std::uint64_t seq = 0; seq < 8; ++seq) {
-    CHECK(jitter.Push(seq, frame.data(), frame.size(), 10));
-  }
-  CHECK_EQ(jitter.stats().jitter_ms, std::uint32_t{80});
-  CHECK(AllEqual(PullBlock(&jitter, 480 * 2), 0x6666));
-  CHECK(jitter.playing());
-}
-
 TEST(audio_jitter_gap_below_min_fills_silence) {
   AudioJitterBuffer jitter(48000, 80, 60, 120);
   PushFrames(&jitter, 0, 8, 0x2222);  // 80 ms，刚好到目标水位
@@ -272,6 +258,45 @@ TEST(audio_jitter_never_plays_ahead_on_underflow) {
   }
   CHECK_EQ(nonzero, static_cast<std::size_t>(480 * 7));
   CHECK(jitter.stats().silence_samples > before);
+}
+
+// 立体声（2026-12-15 起被控端发 2 声道）：水位按帧数算毫秒，不是按 int16 样本数。
+// 按样本数算会把 50 ms 当成 100 ms —— 目标水位 80 ms 还没攒够就提前开播。
+TEST(audio_jitter_stereo_watermark_counts_frames_not_samples) {
+  AudioJitterBuffer jitter(48000, 80, 60, 120, 2);
+  std::vector<std::int16_t> frame(kFrameSamples * 2, 0x3333);
+  for (std::uint64_t seq = 0; seq < 5; ++seq) {
+    CHECK(jitter.Push(seq, frame.data(), frame.size(), 10));
+  }
+  CHECK_EQ(jitter.stats().jitter_ms, std::uint32_t{50});
+  // 50 ms < 目标 80 ms：整块静音，不提前播。
+  CHECK(AllEqual(PullBlock(&jitter, kFrameSamples * 2 * 10), 0));
+  CHECK(!jitter.playing());
+  // 再攒 4 帧（共 90 ms）：可以开播，第一块吐出的就是真实样本。
+  for (std::uint64_t seq = 5; seq < 9; ++seq) {
+    CHECK(jitter.Push(seq, frame.data(), frame.size(), 10));
+  }
+  const std::vector<std::int16_t> played = PullBlock(&jitter, kFrameSamples * 2);
+  CHECK(jitter.playing());
+  CHECK(AllEqual(played, 0x3333));
+}
+
+// 换格式（单声道 → 立体声）：旧样本不能按新口径继续算，水位与序号都归零。
+TEST(audio_jitter_configure_switches_channels_and_resets) {
+  AudioJitterBuffer jitter(48000, 80, 60, 120);
+  PushFrames(&jitter, 0, 8, 0x1111);
+  CHECK(AllEqual(PullBlock(&jitter, 480), 0x1111));
+  CHECK(jitter.playing());
+  jitter.Configure(48000, 2);
+  CHECK(!jitter.playing());
+  CHECK_EQ(jitter.stats().jitter_ms, std::uint32_t{0});
+  std::vector<std::int16_t> frame(kFrameSamples * 2, 0x2222);
+  for (std::uint64_t seq = 0; seq < 8; ++seq) {
+    CHECK(jitter.Push(seq, frame.data(), frame.size(), 10));
+  }
+  CHECK_EQ(jitter.stats().jitter_ms, std::uint32_t{80});
+  CHECK(AllEqual(PullBlock(&jitter, kFrameSamples * 2), 0x2222));
+  CHECK(jitter.playing());
 }
 
 TEST(audio_client_streaming_starts_backend_with_peer_config) {

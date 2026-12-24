@@ -2,7 +2,7 @@
 
 ## Outcome
 
-**被控端 host 侧全绿；FFI 功能测试发现 3 个主控端侧真 bug 并已修复（含 1 个立体声播放回归）；测试脚本的隔离/过时断言/管道阻塞问题一并修掉。** 工作树基于 main `2aebfa531`，改动见 PR（下方 PR 节）。
+**被控端 host 侧全绿；FFI 功能测试发现 3 个主控端侧真 bug（camera_stop 空 id、立体声 AAC 播放、audio_stop 状态）与 `nycdesk_peer --both` 起不来；测试脚本的隔离/过时断言/管道阻塞问题一并修掉。** 其中 camera_stop 与立体声 AAC 两项在任务期间被 PR #189（NYCD-396）独立修掉并合入 main（`3c4291ac0`）；本分支已合入 main，保留其余独有修复（audio_stop 状态、`PrintAudioPlaybackStats`、peer `--both`、测试脚本、本报告）。工作树基于 main `2aebfa531`，改动见 PR（下方 PR 节）。
 
 ### 测试结果（全部在本机真进程跑，串行）
 
@@ -17,10 +17,10 @@
 | `tools/test/host-instance-accept.ps1` | **PASS** | 单实例锁、第二实例 exit 3、测试档位撞生产 exit 4、生产停后测试档位接管、`--parent-pid` 看门狗 exit 0 + 记录删除、stale_owner 接管、无残留；预存的 16064（NYCD-396）与 28440（用户生产）未被触碰 |
 | 输入回声 E2E（自写 `D:\tmp\NYCD-395\input-echo.ps1`） | **PASS 9/9** | client `--input-script` 3 行 → host `--echo-only --echo-input` 3 条 `input_rx`（MouseMove / MouseButton down=true / up=false）、echoed=3、host exit 0；host 为 `--echo-only`（NullInputBackend，无真实注入） |
 | 锁屏 / 自动解锁 E2E（自写 `D:\tmp\NYCD-395\lock_screen_test.py`） | **产品行为通过**（脚本 2 条断言写错，见下） | idle=3164250 ms（52.7 分钟）时执行一次；host 日志：`lock_state pushed state=Locked seq=2 sent=ok` → `lock_screen share=on source=1920x1080 at 0,0 display=0` → heartbeat `capture=lock_screen` → `auto_unlock attempt=1 result=unlocked detail=- failures=0` → `lock_state pushed state=Unlocked seq=3 sent=ok` → `lock_screen share=off why=unlocked capture_reinit=Ok`；帧继续（frame_id 1→14→61→112→163）；LogonUI 已退出。脚本断言 bug：①心跳间隔 >2s 导致 `frames_flowing_before_lock` 假红；②期望 `result=ok` 实际 `result=unlocked`。修脚本后因解锁把 idle 重置为 33s（<300s 前置）未重跑 |
-| Flutter | **analyze 0 issue；test 1176 passed / 4 skipped（-j 1）** | 133.9s |
-| MinGW | **构建 OK；ctest 112/112** | 288.96s |
-| MSVC | **/W4 /WX 零告警；ctest 41/41** | 223.66s |
-| 门禁 `runall.py` | **12/12 PASS** | dup ratio=0.014867 tokens=30212/2032100 cap=30482 headroom=270 blocks=10；boundary win_media 16600/16600、linux_media 8317、android 18270；authgate 49/49；metrics reuse=0.7401 platform_loc=43187；rules_guard 116 keys 0 changed；docs_drift 0 |
+| Flutter | **analyze 0 issue；test 1178 passed / 4 skipped（-j 1）** | 147.0s（合入 main 后重跑） |
+| MinGW | **构建 OK；ctest 113/113** | 276.09s（合入 main 后重跑） |
+| MSVC | **/W4 /WX 零告警；ctest 41/41** | 203.87s（合入 main 后重跑） |
+| 门禁 `runall.py` | **12/12 PASS** | dup ratio=0.014853 tokens=30218/2034501 cap=30518 headroom=300 blocks=10；boundary win_media 16599/16600、linux_media 8317、android 18270；authgate 49/49；metrics reuse=0.7402 platform_loc=43186；rules_guard 116 keys 0 changed；docs_drift 0（合入 main 后重跑） |
 | 门禁 `--selftest` | **82/82 DETECTED → OK** | |
 | `longrun_matrix.ps1 -Direction w-w -Minutes 30` | **FAIL（5/7：RSS 漂移红）** | 见下方「长稳」：WGC 轮 2824 帧（静态桌面按设计不出帧）；GDI 轮 42861 帧（23.8 fps）、末 5 段 fps 21.98、host/client RSS 漂移 5.95%/5.10% |
 
@@ -30,10 +30,12 @@
    - 根因：`protocol::CameraStop stop{}` 的 `camera_id` 为空；schema 规定 `camera_id` 必填非空（判别键），对端 `DecodeCameraStopEx` 拒绝空值 → host 计入 dropped 但不打任何日志。同文件 1477 行的退出路径早已用 `camera_last_state.camera_id` 并写明理由，UI 路径漏了。
    - 修复：用 `camera_last_state.camera_id` 发 stop；未知设备 id 时不发空 id stop（`camera_sent = Status::Ok`）。
    - 验证：FFI `camera_stop state=0`；host 日志 `camera_stop camera_id=synthetic:pattern` + `camera_state state=Stopped`。
+   - **合入 main 后**：PR #189（NYCD-396）独立修了同一处（`MakeCameraStop(camera_last_state, camera_requested_id)` + `camera_stop_skipped reason=no_camera_id`），已合入 main；本分支取 main 版本，不再重复改。
 2. **Windows 主控端立体声 AAC 播不出来**（`native/win_media/audio_player_win.cpp:195` 等）
    - 根因：2026-12-15 起 host 采集/编码改立体声（`kAudioChannels=2`，host 日志 `audio_encoder ok=1 sample_rate=48000 channels=2 kbps=128`），但 Windows 播放后端仍 `channels != 1` 直接拒播（"unsupported audio format (need 48 kHz mono)"）→ 桌面主控端音频永远播不出来。修掉声道检查后又暴露两处：`MF_MT_USER_DATA` 只塞 2 字节 ASC 被解码器以 `MF_E_INVALIDMEDIATYPE (0xC00D36B4)` 拒掉（`MFAudioFormat_AAC` 要求 HEAACWAVEINFO 去掉 wfx 的 12 字节头 + ASC）；抖动缓冲按单声道样本数算毫秒（立体声下 1 帧 = 2 个 int16，水位会算成 2 倍）。
    - 修复：允许 1/2 声道；`MF_MT_USER_DATA` 组装 12 字节头（`wPayloadType=0`、`wAudioProfileLevelIndication=0x2a`）+ ASC；`DrainOutput` 按交错 int16 计数（`length/2`）；`AudioJitterBuffer::Reset(sample_rate)` 起播时设交错采样率 `out_rate_ * out_channels_`；`PrintAudioPlaybackStats` 收工一行账（放 common，win_media LOC 净增 0）；顺手删掉死成员 `output_ready_` 与冗余 `HRESULT hr = S_OK;`。
    - 验证：FFI `audio_playout platform=windows ok=1 rate=48000 channels=2`、`audio_playout stats submitted=47 decoded=44 played=44992 decode_errors=0 jitter_ms=1 late_dropped=0 overflow_dropped=0`、`audio_streaming state=2`；新增单测 `audio_jitter_stereo_counts_interleaved_samples`。
+   - **合入 main 后**：PR #189（NYCD-396）独立修了同一处（`media::BuildAacLcUserData` + `AudioJitterBuffer::Configure(rate, channels)` + 声道 1/2 + `length/2` + 立体声单测），已合入 main；本分支取 main 版本，保留独有的 `PrintAudioPlaybackStats`（`audio_player.hpp` + `Stop()` 一行）与 win_media 死成员/冗余初始化清理（win_media LOC 16599/16600）。
 3. **audio_stop 后状态卡在 ERROR**（`native/common/src/session/audio_client.cpp:113`）
    - 根因：`OnState(Stopped/Denied/Error)` 只停后端、清 `playing_`，不清 `last_error_code_`；`client_runner.cpp:561` 的 `if (!last_error_code().empty()) SetStatus(Error...)` 把 host 回的 `Stopped` 永远盖成 Error。
    - 修复：停止/拒绝/错误状态清空本端播放错误（错误只属于"上一次起播"）。新增单测 `audio_client_stopped_clears_previous_playback_error`。
@@ -75,21 +77,21 @@ W5.2 固定阈值判定：第 2 次 5/7 PASS、2 FAIL（host/client RSS 漂移�
 ## PR
 
 - PR：https://github.com/colinqd/NYCDesk/pull/188（`fix/nycd-395-win-host-e2e` → `main`，作者 colinqd）
-- 首个 head：`0bdb552d5466b1f6ea9eb0558970ff362de1d9b2`（18 文件，+376/−112）；报告与 `longrun-video.ps1` 的 `--capture gdi` 在 `7324dd52ce8e6dd2a0d73dbb9f306b467b5fb5e5`；合入 main（PR #190 / NYCD-397，`a1061f268`，setup-java 换 microsoft 发行版）后 head 为 `309262eee` 及其后的报告提交（本报告 PR 节更新为再后一个提交，CI 结果与 `309262eee` 同）。
-- CI（head 0bdb552d5 / 7324dd52c / 19745999e 三次一致）：**17 success / 2 failure / 0 pending**。失败的两条都是 Android：`android-unit`（ci.yml）与 `Android debug APK`（release.yml）。**根因是 Eclipse Adoptium API 临时下线**（`https://api.adoptium.net/v3/info/available_releases` 返回 "Eclipse Adoptium API temporarily offline — We have temporarily taken api.adoptium.net offline as a precaution while we investigate a security incident. If you use the API in CI or other automation, please pause automatic retries and try again later."）：两条 Android job 都走 `actions/setup-java@v5` + `distribution: temurin` + `java-version: "17.0.12"`，runner 工具缓存里没有 17.0.12 这个精确版本 → 去 Adoptium 下载 → 40 秒内失败；`Kotlin detekt + ktlint`（lint.yml）用 `java-version: "17"` 命中 runner 预装 JDK 所以绿。本 PR 未改 `apps/android/**`、`tools/ci/steps.json`、`.github/**`；同一棵 `apps/android` 树的 PR #187（head 92e51c29，main = 2aebfa531）19/19 全绿。Captain 已用 PR #190（NYCD-397）把 setup-java 换成 microsoft 发行版并合入 main，本分支已合入 main 重跑。
+- 首个 head：`0bdb552d5466b1f6ea9eb0558970ff362de1d9b2`（18 文件，+376/−112）；报告与 `longrun-video.ps1` 的 `--capture gdi` 在 `7324dd52ce8e6dd2a0d73dbb9f306b467b5fb5e5`；合入 main（PR #190 / NYCD-397，`a1061f268`，setup-java 换 microsoft 发行版）后 head `309262eee` → `74ebaed52`（**CI 19/19 全绿**）；随后 main 又合入 PR #189（NYCD-396，`3c4291ac0`，独立修了同一批 camera_stop / 立体声 AAC），本分支再次合入 main 并解冲突（取 main 的 camera_stop / 立体声 AAC / `AudioJitterBuffer::Configure` 版本，保留独有的 audio_stop 状态修复、`PrintAudioPlaybackStats`、peer `--both`、测试脚本、报告），重跑本地验证后 push，CI 结果见 PR checks。
+- CI（head 0bdb552d5 / 7324dd52c / 19745999e 三次一致）：**17 success / 2 failure / 0 pending**。失败的两条都是 Android：`android-unit`（ci.yml）与 `Android debug APK`（release.yml）。**根因是 Eclipse Adoptium API 临时下线**（`https://api.adoptium.net/v3/info/available_releases` 返回 "Eclipse Adoptium API temporarily offline — We have temporarily taken api.adoptium.net offline as a precaution while we investigate a security incident. If you use the API in CI or other automation, please pause automatic retries and try again later."）：两条 Android job 都走 `actions/setup-java@v5` + `distribution: temurin` + `java-version: "17.0.12"`，runner 工具缓存里没有 17.0.12 这个精确版本 → 去 Adoptium 下载 → 40 秒内失败；`Kotlin detekt + ktlint`（lint.yml）用 `java-version: "17"` 命中 runner 预装 JDK 所以绿。Captain 已用 PR #190（NYCD-397）把 setup-java 换成 microsoft 发行版并合入 main；合入后 head `74ebaed52` 的 CI **19/19 全绿**（含 android-unit 与 Android debug APK）。
 - 其余 check 全绿：checks、go、flutter-desktop、flutter-build、native-mingw、native-msvc、linux-media-transport、linux-media-tls、native-common-linux、CodeQL、analyze (c-cpp/go/python)、Kotlin detekt + ktlint、Python ruff、Windows native runtime + local signaling、Windows GUI portable package。
-- 合并：合入 main 后重跑结果见 PR checks；本线程无 gh CLI/token，合并动作需 Captain 执行。
+- 合并：合入 PR #189 后的最终 head 的 CI 结果见 PR checks；本线程无 gh CLI/token，合并动作需 Captain 执行。
 
 ## Needs
 
-- **合并**：Android 两条 job 曾红在 Eclipse Adoptium API 临时下线（非代码回归）；Captain 已用 PR #190（NYCD-397）把 setup-java 换成 microsoft 发行版并合入 main，本分支已合入 main（`a1061f268`）重跑 CI。本线程无 gh CLI/token，合并动作需 Captain 执行。
-- 需要 Captain 知悉：3 个修复都在主控端路径（`native/common/src/session/{client_runner,audio_client}.cpp`、`native/win_media/audio_player_win.cpp`），与 NYCD-396（主控端 desktop_ui）可能重叠；本线程已按「能修的修」处理，若 NYCD-396 也改了同一处需以先合入者为准。
+- **合并**：Android 两条 job 曾红在 Eclipse Adoptium API 临时下线（非代码回归）；Captain 已用 PR #190（NYCD-397）把 setup-java 换成 microsoft 发行版并合入 main，合入后 head `74ebaed52` CI 19/19 全绿。随后 main 合入 PR #189（NYCD-396，独立修了 camera_stop / 立体声 AAC），本分支已再次合入 main 解冲突并重跑本地验证（MSVC 41/41、MinGW 113/113、Flutter 1178、runall 12/12、selftest 82/82、ruff、Kotlin lint），最终 head 的 CI 结果见 PR checks。本线程无 gh CLI/token，合并动作需 Captain 执行。
+- 需要 Captain 知悉：与 NYCD-396 重叠的 camera_stop / 立体声 AAC 已由 PR #189 合入 main，本分支取 main 版本；本 PR 最终独有改动是 audio_stop 状态修复（`audio_client.cpp`）、`PrintAudioPlaybackStats`（`audio_player.hpp` + `audio_player_win.cpp`）、peer `--both` TLS 修复（`native/peer/main.cpp`）、测试脚本（`tools/test/*`）与本报告。
 - `tools/ci/dup_baseline.json` 与 `tools/ci/rules.lock.json` 已按门禁要求刷新（`--update-baseline` + `--update-lock --why`），`reports/stage-b-metrics.md` 由 metrics 门禁重生成。
 - Capy 自动评审因组织 credits 用尽未运行（`review_status=failed, failure_reason=insufficient_credits`，0 findings）；「无 open finding」按 0 findings 处理。
 
 ## Cost
 
-- 约 2 小时（01:00–03:00 CST），单线程串行验证：MSVC 构建 6 次（每次 ~11s）、MSVC ctest 2 次（~220s）、MinGW 构建+ctest 2 次（~300s）、Flutter analyze+test（~145s）、runall+selftest（~50s）、E2E 套件（SRP 13/13、video、matrix、file-transfer、FFI 31/31、signaling、host-instance、input-echo、lock-screen）、longrun 30 分钟。
+- 约 3.5 小时（01:00–04:30 CST），单线程串行验证：MSVC 构建 7 次（每次 ~11s）、MSVC ctest 3 次（~220s）、MinGW 构建+ctest 3 次（~300s）、Flutter analyze+test 2 次（~145s）、runall+selftest 3 次（~50s）、E2E 套件（SRP 13/13、video、matrix、file-transfer、FFI 31/31、signaling、host-instance、input-echo、lock-screen）、longrun 2×30 分钟（WGC 轮 + GDI 轮）、合入 main 两次（PR #190 / #189）后的冲突解决与重跑。
 
 ## Lesson
 
@@ -101,3 +103,4 @@ W5.2 固定阈值判定：第 2 次 5/7 PASS、2 FAIL（host/client RSS 漂移�
 6. **测试宿主必须隔离**：`--instance-dir` 不隔离单实例锁（锁是命名互斥 + 记录文件），必须同时带 `--profile test --instance-dir --identity-dir`，否则撞用户生产宿主（exit 3）或写生产身份/设置。
 7. **长稳的帧率门依赖捕获后端与桌面活动**：WGC 事件驱动，静态桌面按设计只出「变化」的帧（本次 1.57 fps）；旧证据 30 fps 是因为 WGC 降级到了 GDI。长稳要测持续 30 fps 链路必须显式 `--capture gdi`（轮询兜底路径），否则帧数门测的是「桌面有没有在动」而不是链路。
 8. **`--no-static-skip` 会连带关掉 `content_static` 冻结**：静止判定与 `content_static` 更新同在 `if (config.static_skip ...)` 块里，关掉静止跳帧后反馈门不再冻结自适应；静态桌面 30 fps 下「一颗关键帧在途 / 实测内容码率」被算成 920 ms 积压（>250 ms 预算）→ 自适应降到 2300 kbps → 预算放不下关键帧 → 1 秒 stall → 恢复，30 分钟 450 次步进、平均 23.8 fps。测试开关的副作用要在测试口径里写清，不能把它当成产品稳态。
+9. **并行线程撞同一批 bug 时，先合入者为准**：本线程与 NYCD-396 各自独立修了 camera_stop 空 id 与立体声 AAC（连 `MF_MT_USER_DATA` 的 12 字节头都各写了一份）；PR #189 先合入 main 后，本分支合入 main 时取 main 版本、只保留独有改动（audio_stop 状态、`PrintAudioPlaybackStats`、peer `--both`、测试脚本）。冲突文件里 `audio_jitter` 的两套方案（`Reset(interleaved_rate)` vs `Configure(rate, channels)`）以 main 的 `Configure` 为准 —— 声道数显式传参比把交错采样率塞进 `sample_rate_` 更不容易错。

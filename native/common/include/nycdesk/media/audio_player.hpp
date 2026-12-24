@@ -55,7 +55,7 @@ inline const char* AudioPlaybackOutcomeName(AudioPlaybackOutcome outcome) noexce
   return "Unknown";
 }
 
-// 起播需要的参数：来自被控端的 audio_state（48 kHz 单声道 AAC-LC + ASC）。
+// 起播需要的参数：来自被控端的 audio_state（48 kHz AAC-LC，单声道或立体声 + ASC）。
 struct AudioPlaybackConfig {
   std::uint32_t sample_rate{48000};
   std::uint8_t channels{1};
@@ -99,7 +99,7 @@ class AudioPlaybackBackend {
   virtual ~AudioPlaybackBackend() = default;
 
   // 打开解码器与播放设备。detail 回填人类可读原因（失败时给 UI 的气泡用）。
-  // 参数不合法（asc 为空 / 声道不是 1）返回 Failed 且 detail 说明原因。
+  // 参数不合法（asc 为空 / 声道不是 1 或 2）返回 Failed 且 detail 说明原因。
   virtual AudioPlaybackOutcome Start(const AudioPlaybackConfig& config, std::string* detail) = 0;
 
   // 一帧 AAC（raw，无 ADTS）。内部解码并推进抖动缓冲。失败只计数，不改会话状态 ——

@@ -10,61 +10,61 @@
             "profile_config.cpp",
             "session_state.cpp"
           ],
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         }
       }
     },
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "98878b9368d9e419",
-          "value": 30482,
-          "why": "NYCD-395：修 camera_stop 空 camera_id / 立体声 AAC 播放 / audio_stop 状态；测试脚本隔离与管道抽干；刷新 dup 基线（headroom 270）"
+          "digest": "0681696b48578465",
+          "value": 30518,
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "abs_headroom": {
-          "digest": "d8d1790737d57ac4",
-          "value": 270,
-          "why": "NYCD-395：修 camera_stop 空 camera_id / 立体声 AAC 播放 / audio_stop 状态；测试脚本隔离与管道抽干；刷新 dup 基线（headroom 270）"
+          "digest": "983bd614bb5afece",
+          "value": 300,
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
           "value": 0.2,
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "afd860c42eed0a7a",
-          "value": 30212,
-          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
+          "digest": "361773be5a97b08f",
+          "value": 30218,
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "files": {
-          "digest": "1e656185f98ed3a3",
-          "value": 1437,
-          "why": "NYCD-385 整合 6 个线程分支（NYCD-378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30078 cap=30375 headroom=297（阈值未改）"
+          "digest": "0594f04659a605a1",
+          "value": 1438,
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "gate": {
           "digest": "3418624665558924",
           "value": "dup",
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "6d0836c23ef4be98",
-          "value": "2279874b44bab03e74c5db7e4ffa857a7bc9307432fba7b29f7e4d18f071f8ef",
-          "why": "NYCD-395：修 camera_stop 空 camera_id / 立体声 AAC 播放 / audio_stop 状态；测试脚本隔离与管道抽干；刷新 dup 基线（headroom 270）"
+          "digest": "c6f97665dba2507e",
+          "value": "59ccba2b5d6a1d65b1792cf6ff3560236f7379af5a38109ac7b0e63aeb038fd0",
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
           "value": "dup 棘轮基线（dupcheck.py 校验）。input_digest 与本次相同而数值不同 = 工具/口径变动，判红；代码变更后 digest 必然不同，由提交者跑 --update-baseline 显式刷新。本文件被 tools/ci/rules_guard.py 的锁机制覆盖（改它也要重签 rules.lock.json）。",
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "f3f325ecdab71ee9",
-          "value": 2032100,
-          "why": "NYCD-395：修 camera_stop 空 camera_id / 立体声 AAC 播放 / audio_stop 状态；测试脚本隔离与管道抽干；刷新 dup 基线（headroom 270）"
+          "digest": "633618d88196b8d9",
+          "value": 2034501,
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
           "value": 200,
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         }
       }
     },
@@ -219,7 +219,7 @@
               "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
             }
           ],
-          "why": "NYCD-386 清理过期文档：docs/controlled-mode.md 已删除，移除其 authgate 白名单条目（声明点随文件消失，条目过期）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "authgate.evidence": {
           "digest": "f3a395fe604ad923",
@@ -283,14 +283,14 @@
               "path": "native/ffi/nycdesk_ffi.cpp"
             }
           ],
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "authgate.exclude_globs": {
           "digest": "552725fb196d340a",
           "value": [
             "tests/fixtures/**"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "authgate.scan_roots": {
           "digest": "7d416df5ac893387",
@@ -302,7 +302,7 @@
             "tests",
             "tools"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "authgate.source_suffixes": {
           "digest": "f8d1c7aa97735bad",
@@ -318,7 +318,7 @@
             ".sh",
             ".md"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.logic_headers": {
           "digest": "916e2d486c78e0ac",
@@ -329,7 +329,7 @@
             "frame_assembler.hpp",
             "display_map.hpp"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.platform_dirs": {
           "digest": "759c0cdafcfff3c2",
@@ -338,22 +338,22 @@
             "native/linux_media",
             "apps/android/app/src/main"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.platform_loc_budget.apps/android/app/src/main": {
           "digest": "a752a3a1701d494f",
           "value": 18400,
-          "why": "NYCD-328 阶段三 Android 剪贴板：apps/android/app/src/main 抬到 18400（三问写在 rules.toml 注释里）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "29b7815b06182c40",
           "value": 16600,
-          "why": "NYCD-328 阶段二合并 main（NYCD-326 锁屏批 + Android 媒体授权）后重签：dup 基线 / rules.lock / 指标报告"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.platform_max_loc": {
           "digest": "d0c15345f88c852c",
           "value": 15100,
-          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.profile_derived_literals": {
           "digest": "c3ab58f67ce25eb7",
@@ -364,14 +364,14 @@
             "1440",
             "12000"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.profile_headers": {
           "digest": "231e3d335a5c816d",
           "value": [
             "profiles_gen.hpp"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.profile_qualifiers": {
           "digest": "7f9ea9d13e658580",
@@ -384,7 +384,7 @@
             "kProfileOffice",
             "kProfileCad"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.shared_dirs": {
           "digest": "3f221f3dd88994f1",
@@ -394,7 +394,7 @@
             "apps/android/app/src/main/java/com/nycdesk/app/crypto",
             "apps/android/app/src/main/java/com/nycdesk/app/files"
           ],
-          "why": "NYCD-265 文件管理重构：纯 Kotlin 文件模型、路径/文案、页面状态、本机文件 IO 和批量任务调度抽到 files 共享层；该层不依赖 Android API，可由 JVM 单测独立验证。网络操作桥归入 net。没有修改任何平台 LOC、复用率或重复率阈值。"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.source_suffixes": {
           "digest": "1a11886e7351362e",
@@ -411,37 +411,37 @@
             ".dart",
             ".go"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "contract.generated_header": {
           "digest": "e2d12798dea6fc1d",
           "value": "Code generated by protocol/codegen; DO NOT EDIT.",
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "contract.manifest": {
           "digest": "ce86671ccd1892c2",
           "value": "protocol/gen/manifest.json",
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "contract.schema_rev_max": {
           "digest": "9f14025af0065b30",
           "value": 35,
-          "why": "NYCD-362: schema_rev 35 — required/allow_empty 分层（file_copy_done.failures / clipboard.formats 允许空表）+ file_move.mode 改为请求可省略"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
           "value": 0.015,
-          "why": "初始化：0489a1d8 基线上现行 rules.toml 原样锁成基线（此前没有任何门禁守判据的输入，实测改一个字符 abs_cap_ratio 0.015→0.02 无阻拦）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.abs_floor_tokens": {
           "digest": "0a8e1918dfba7f19",
           "value": 5700,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.baseline_drop_max": {
           "digest": "44896b09365746b5",
           "value": 0.2,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.exclude_globs": {
           "digest": "7abb5ac8aa1b8d50",
@@ -464,22 +464,22 @@
             "**/windows/flutter/ephemeral/**",
             "**/.dart_tool/**"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.max_blocks": {
           "digest": "4a44dc15364204a8",
           "value": 10,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.min_tokens_per_file": {
           "digest": "2abaca4911e68fa9",
           "value": 120,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.ratio_max": {
           "digest": "773a15ec53a8a09e",
           "value": 0.03,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.scan_roots": {
           "digest": "1138c49d6f15ca0c",
@@ -491,7 +491,7 @@
             "tools",
             "tests"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.source_suffixes": {
           "digest": "3c1193a47a7bef7f",
@@ -508,7 +508,7 @@
             ".kt",
             ".java"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.tooling_suffixes": {
           "digest": "196a4de85849f2c7",
@@ -516,17 +516,17 @@
             ".py",
             ".sh"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.window_tokens": {
           "digest": "d59eced1ded07f84",
           "value": 40,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup.yellow_headroom": {
           "digest": "27badc983df1780b",
           "value": 200,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "metrics.platform_dirs": {
           "digest": "759c0cdafcfff3c2",
@@ -535,17 +535,17 @@
             "native/linux_media",
             "apps/android/app/src/main"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "metrics.report_path": {
           "digest": "df996e976ed48d7e",
           "value": "reports/stage-b-metrics.md",
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "metrics.reuse_min": {
           "digest": "b4af4e0d40391d3a",
           "value": 0.6,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "metrics.shared_dirs": {
           "digest": "25130d00213e2378",
@@ -557,7 +557,7 @@
             "apps/android/app/src/main/java/com/nycdesk/app/net",
             "apps/android/app/src/main/java/com/nycdesk/app/crypto"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "metrics.tool_dirs": {
           "digest": "c6ba99bb84ee636f",
@@ -567,7 +567,7 @@
             "tests",
             "docs"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "secret.exclude_globs": {
           "digest": "367594c59ed817b9",
@@ -579,7 +579,7 @@
             "native/client/main.cpp",
             "server/signaling/cmd/devcert/**"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "secret.keywords": {
           "digest": "46eb3579de7760f2",
@@ -593,7 +593,7 @@
             "secret",
             "pin"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "secret.scan_roots": {
           "digest": "6041d5a17fd63de9",
@@ -604,7 +604,7 @@
             "protocol",
             "tests"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "secret.source_suffixes": {
           "digest": "7e26db6b27288c30",
@@ -616,7 +616,7 @@
             ".kt",
             ".java"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "trustpin.dev_allow_globs": {
           "digest": "d304b6f9f182b109",
@@ -625,14 +625,14 @@
             "**/devflags_dev*.go",
             "**/src/debug/**"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "trustpin.exclude_globs": {
           "digest": "552725fb196d340a",
           "value": [
             "tests/fixtures/**"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "trustpin.scan_roots": {
           "digest": "e20857428b36b2f7",
@@ -644,7 +644,7 @@
             "server/signaling/internal",
             "server/signaling/cmd"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "trustpin.source_suffixes": {
           "digest": "ffdc4ee2d8f25c40",
@@ -657,7 +657,7 @@
             ".h",
             ".cc"
           ],
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         }
       }
     },
@@ -666,42 +666,42 @@
         "floors.connect_ui": {
           "digest": "e629fa6598d73276",
           "value": 15,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "floors.connection_state": {
           "digest": "4a44dc15364204a8",
           "value": 10,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "floors.endpoint_config": {
           "digest": "7902699be42c8a8e",
           "value": 7,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "floors.network_default": {
           "digest": "d4735e3a265e16ee",
           "value": 2,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "floors.pairing_code": {
           "digest": "4e07408562bedb8b",
           "value": 3,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "floors.profile_params": {
           "digest": "4e07408562bedb8b",
           "value": 3,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "floors.protocol_constant": {
           "digest": "4e07408562bedb8b",
           "value": 3,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "floors.timeout": {
           "digest": "6b86b273ff34fce1",
           "value": 1,
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.capability.android.controlled_direct": {
           "digest": "61477357f8617331",
@@ -724,7 +724,7 @@
             "truth": "kotlin",
             "why": "NYCD-191 已交付被控端直连，Kotlin 出货常量是 true；Dart 的 false 是旧值"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.capability.android.controlled_signaling": {
           "digest": "e725c534e4e37b9f",
@@ -747,7 +747,7 @@
             "truth": "kotlin",
             "why": "NYCD-193 已交付信令被控，Kotlin 出货常量是 true；Dart 的 false 是旧值"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.capability.android.controller_direct": {
           "digest": "3b0ab259cdfa1fca",
@@ -770,7 +770,7 @@
             "truth": "kotlin",
             "why": "NYCD-163 已交付直连，Kotlin 有 ConnectScreenTest 钉住出货常量；Dart 的 false 是旧值"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.capability.android.controller_signaling": {
           "digest": "14d73a0084bae5a4",
@@ -793,7 +793,7 @@
             "truth": "kotlin",
             "why": "Kotlin 是出货实现；Dart 是镜像"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.capability.android.name": {
           "digest": "afd53a0cccecd345",
@@ -816,7 +816,7 @@
             "truth": "kotlin",
             "why": "Dart 文件注释自己写着「与 ConnectScreen.Capability.ANDROID 同一份」；Kotlin 是出货实现"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.capability.android.summary": {
           "digest": "403c4cc714c7367c",
@@ -839,7 +839,7 @@
             "truth": "kotlin",
             "why": "能力位改了两端却没同步解释文案，用户会看到「四条路都可用」配一句「直连与被控端还未实现」；Kotlin 是出货文案"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.endpoint.bundled.host": {
           "digest": "7ad43b843bbe14b1",
@@ -862,7 +862,7 @@
             "truth": "kotlin",
             "why": "生产地址 100.27.204.28:8443（NYCD-62 部署）；两端必须指向同一台，否则「内置默认」在桌面上是另一套"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.endpoint.bundled.port": {
           "digest": "0fdd101e24ae6ea9",
@@ -885,7 +885,7 @@
             "truth": "kotlin",
             "why": "同一台生产端点必须是同一个端口；Dart 是镜像"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.endpoint.bundled.valid_from": {
           "digest": "817c58b65eea5ef6",
@@ -908,7 +908,7 @@
             "truth": "kotlin",
             "why": "与 pki/manifest.json（2026-11-28 签发）同批；Dart 的 2026-11-26 是上一版证书窗口"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.endpoint.bundled.valid_until": {
           "digest": "0339deb12e6fc77f",
@@ -931,7 +931,7 @@
             "truth": "kotlin",
             "why": "生产证书到 2029-03-02（pki/manifest.json 与 Android 内置 doc 一致）；Dart 的 2027-02-26 会提前把内置默认判过期"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.endpoint.bundled.version": {
           "digest": "0359534d695e1513",
@@ -954,7 +954,7 @@
             "truth": "kotlin",
             "why": "唯一真值是 pki/manifest.json（version=20261128，BundledManifestTest 钉住 asset 逐字节相同）；Android BUNDLED_JSON 与它同步，Dart 还停在 20261126"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.endpoint.max_pins": {
           "digest": "7a534fecfcc94cc6",
@@ -975,7 +975,7 @@
             "truth": "kotlin",
             "why": "上限同时受 Go MaxPins 约束；Kotlin 注释指明「不许另造数字」，Dart 是镜像"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.endpoint.schema": {
           "digest": "3834448704dcc4fc",
@@ -996,7 +996,7 @@
             "truth": "kotlin",
             "why": "docs/endpoint-config.md §2；Kotlin 侧最近一次跟进（含 stun 与会话 pin），Dart 是镜像"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.local_port_hint": {
           "digest": "b8203b43f780baa2",
@@ -1021,7 +1021,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.local_port_label": {
           "digest": "857091675c04f0c8",
@@ -1046,7 +1046,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.pairing_code_hint": {
           "digest": "6ddbd40d08ca2427",
@@ -1071,7 +1071,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2 的示例是 ABCD-1234；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.pairing_code_label": {
           "digest": "ccbf031164871e37",
@@ -1096,7 +1096,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.peer_address_hint": {
           "digest": "eeb7999fb1e0bb1c",
@@ -1121,7 +1121,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2 的示例是 192.168.1.10；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.peer_address_label": {
           "digest": "2b2f1b908c622318",
@@ -1146,7 +1146,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2（角色×方式字段表）；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.peer_port_hint": {
           "digest": "7271fa16e2df8283",
@@ -1171,7 +1171,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.peer_port_label": {
           "digest": "4aef04e15cefbc26",
@@ -1196,7 +1196,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.server_hint": {
           "digest": "bb7a2b1121f4b919",
@@ -1221,7 +1221,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2 写的是「服务器（选择/添加）」；Kotlin 与文档一致，Dart 还停在旧的示例域名"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.field.server_label": {
           "digest": "dac4f3893434b134",
@@ -1246,7 +1246,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.2；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.mode.direct_label": {
           "digest": "1b13e8b449896d2d",
@@ -1271,7 +1271,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.mode.signaling_label": {
           "digest": "b0fef9795d1ee41b",
@@ -1296,7 +1296,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.phase.connected_label": {
           "digest": "55c641f3c0159630",
@@ -1321,7 +1321,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.phase.connecting_label": {
           "digest": "6c181a1a0cc6820a",
@@ -1346,7 +1346,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.phase.failed_label": {
           "digest": "6bc4d4e3eba27274",
@@ -1371,7 +1371,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.4；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.phase.idle_label": {
           "digest": "16fff82feffd7122",
@@ -1396,7 +1396,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.4 固定四词；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.role.controlled_label": {
           "digest": "653e2fc791459355",
@@ -1421,7 +1421,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.1；以出货的 Android 实现为镜像基准"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.role.controller_label": {
           "digest": "23007cd404509cfb",
@@ -1446,7 +1446,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §3.1 是最终依据；当前两侧逐字相同，以出货的 Android 实现为镜像基准，Dart 跟随"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.link.unsupported_label": {
           "digest": "0c6f71b4041be89d",
@@ -1467,7 +1467,7 @@
             "truth": "kotlin",
             "why": "docs/ui-ia.md §4 要求不可用必须有一句原因，且主操作不显示「连接」；两侧共用同一个固定词"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.network.default_direct_port": {
           "digest": "4bfc0951c262cf7a",
@@ -1488,7 +1488,7 @@
             "truth": "dart",
             "why": "同上：7812 是产品默认值，Android 主控端缺省是镜像（Kotlin 内部两处也必须同值）"
           },
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.network.default_listen_port": {
           "digest": "617cb3c7807f0b92",
@@ -1509,7 +1509,7 @@
             "truth": "dart",
             "why": "桌面 listen_port.dart 是唯一手写默认值（宿主同一默认）；Android HostSession 是镜像"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.paircode.generated_length": {
           "digest": "49ba0d1487997f32",
@@ -1532,7 +1532,7 @@
             "truth_key": "new_length",
             "why": "生成长度与字符集在 fixture 的 generation_alphabet/new_length；改生成规则必须四端同改"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.paircode.max_length": {
           "digest": "dfacf0b07ac67274",
@@ -1555,7 +1555,7 @@
             "truth_key": "max_length",
             "why": "同上：长度区间是四端共读的 fixture 值，不是某一端自己的实现细节"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.paircode.min_length": {
           "digest": "c71d7b819db642fc",
@@ -1578,7 +1578,7 @@
             "truth_key": "min_length",
             "why": "四端唯一的受理规则在向量文件里；Dart/Kotlin 的常量只是镜像，任何一侧漂移都必须回到 fixture 值"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.profile.office.bitrate_kbps": {
           "digest": "e7bf267b72142c2f",
@@ -1600,7 +1600,7 @@
             "truth": "dart",
             "why": "profiles.toml 生成物是唯一来源；Kotlin 的 8000 是镜像"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.profile.office.fps": {
           "digest": "2098b09b371f421a",
@@ -1622,7 +1622,7 @@
             "truth": "dart",
             "why": "profiles.toml 生成物是唯一来源；Kotlin VideoQuality 的缺省值必须跟随"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.profile.office.max_width": {
           "digest": "ae1ca073d7705cba",
@@ -1644,7 +1644,7 @@
             "truth": "dart",
             "why": "protocol/profiles.toml [profile.office] max_width 由 gen.py 生成到 profiles_gen.dart；Kotlin 是手写镜像"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.protocol.max_fragment_payload": {
           "digest": "0c29918c27cc4888",
@@ -1665,7 +1665,7 @@
             "truth": "dart",
             "why": "protocol.toml [constants] max_fragment_payload；Kotlin HostMedia 注释也指向它"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.protocol.scancode_extended_bit": {
           "digest": "d59b1bc8821211ad",
@@ -1686,7 +1686,7 @@
             "truth": "dart",
             "why": "protocol.toml [constants] scancode_extended_bit → Dart 生成物；Kotlin ScanCodes 是镜像"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.protocol.version": {
           "digest": "299b13dd979b083b",
@@ -1707,7 +1707,7 @@
             "truth": "dart",
             "why": "protocol/schema/protocol.toml [constants] protocol_version → Dart 生成物；Android 手写常量必须跟随（Kotlin 暂无生成物）"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "pair.timeout.heartbeat_ms": {
           "digest": "53b473f8105dd521",
@@ -1728,7 +1728,7 @@
             "truth": "dart",
             "why": "protocol.toml [constants] heartbeat_ms → Dart 生成物；Android HostRegistration 的 3_000L 是镜像，漂移会让注册先于服务器判死"
           },
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         }
       }
     },
@@ -1737,47 +1737,47 @@
         "case.tls_openssl_ca_pin_without_chain_is_chain_incomplete": {
           "digest": "f2d6c0ce4fb003bd",
           "value": "tls_openssl_ca_pin_without_chain_is_chain_incomplete",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "case.tls_openssl_pin_mismatch_is_reported_as_pin_mismatch": {
           "digest": "bb650d198a5f7c17",
           "value": "tls_openssl_pin_mismatch_is_reported_as_pin_mismatch",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "case.tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca": {
           "digest": "36918b602a94af59",
           "value": "tls_openssl_pinned_ca_accepts_leaf_signed_by_its_ca",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "case.tls_openssl_pinned_ca_accepts_pfx_identity_with_chain": {
           "digest": "1b669d6c319d577a",
           "value": "tls_openssl_pinned_ca_accepts_pfx_identity_with_chain",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "case.tls_openssl_pinned_ca_rejects_foreign_leaf": {
           "digest": "d8c4d90ba7875ed1",
           "value": "tls_openssl_pinned_ca_rejects_foreign_leaf",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "case.tls_openssl_pinned_ca_rejects_self_signed_leaf": {
           "digest": "6ef587c1a4e00075",
           "value": "tls_openssl_pinned_ca_rejects_self_signed_leaf",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "case.tls_openssl_tofu_probe_observes_the_presented_issuer_ca": {
           "digest": "b6cbf2484ab1010e",
           "value": "tls_openssl_tofu_probe_observes_the_presented_issuer_ca",
-          "why": "新增信令服务器 TOFU 中间 CA 指纹探测的正向与缺链负向回归用例；它们验证首次探测和正式 DialSignaling 使用同一身份对象，不改变任何门禁阈值。"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "case.tls_openssl_tofu_probe_rejects_missing_issuer_chain": {
           "digest": "93f34ac30a4a8612",
           "value": "tls_openssl_tofu_probe_rejects_missing_issuer_chain",
-          "why": "新增信令服务器 TOFU 中间 CA 指纹探测的正向与缺链负向回归用例；它们验证首次探测和正式 DialSignaling 使用同一身份对象，不改变任何门禁阈值。"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "case.tls_server_sends_no_post_handshake_session_ticket": {
           "digest": "0b26390213188f9e",
           "value": "tls_server_sends_no_post_handshake_session_ticket",
-          "why": "合并 origin/main（545158bae，批次2 整合 #46/#48/#47）后重锚；B5 的 case.* 逐条锁保持，cap 公式与阈值未动"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         }
       }
     },
@@ -1786,7 +1786,7 @@
         "CLIFF_PIN": {
           "digest": "9bd513f37cad6062",
           "value": "2.14.2",
-          "why": "B4 门禁加固：rules_guard 覆盖 semantic_pairs.toml（按组指纹）+ CLIFF_PIN + common_sync 排除名单；dup 的 yellow_headroom/baseline_drop_max 从 Python 搬进 [dup]"
+          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         }
       }
     }

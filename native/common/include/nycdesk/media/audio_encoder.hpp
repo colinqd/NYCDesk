@@ -130,6 +130,10 @@ class AacPcmFramer {
 // （解不出声会被当成“对端麦克风坏了”去排查）。
 bool ParseAacLcAsc(const std::uint8_t* blob, std::size_t size, std::vector<std::uint8_t>* out);
 
+// 反向：把 ASC 包成 MF AAC 解码器输入类型要的 MF_MT_USER_DATA（12 字节 HEAACWAVEINFO 尾部 + ASC）。
+// 只塞 ASC 本身时 SetInputType 直接拒（实测 "AAC decoder rejected the input format"）。
+std::vector<std::uint8_t> BuildAacLcUserData(const std::vector<std::uint8_t>& asc);
+
 // 平台实现入口（Windows：native/win_media/audio_encoder_mf.cpp；
 // Linux：native/linux_media/audio_backend_linux.cpp 的 NotSupported）。
 // 失败时 *out 保持 nullptr。

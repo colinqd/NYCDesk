@@ -23,6 +23,8 @@
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/link_info.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
 
@@ -68,6 +70,57 @@ inline transport::Socket* DialOnce(const transport::Endpoint& endpoint, std::uin
     return nullptr;
   }
   return socket;
+}
+
+/** 真回环 socket 对：拨号端交给被测代码（如 RunClient 的打洞回调），对端留给用例读/关。 */
+inline bool LoopbackSocketPair(transport::Socket** client, transport::Socket** peer) {
+  if (client == nullptr || peer == nullptr) {
+    return false;
+  }
+  *client = nullptr;
+  *peer = nullptr;
+  transport::Listener* listener = nullptr;
+  if (!IsOk(transport::OpenListener("127.0.0.1", 0, &listener)) || listener == nullptr) {
+    return false;
+  }
+  transport::Socket* dialed = DialOnce(LoopbackEndpoint(listener->bound_port()), 1000);
+  transport::Socket* accepted = nullptr;
+  const bool accepted_ok = IsOk(listener->Accept(&accepted, 1000)) && accepted != nullptr;
+  listener->Close();
+  delete listener;
+  if (dialed == nullptr || !accepted_ok) {
+    delete dialed;
+    delete accepted;
+    return false;
+  }
+  *client = dialed;
+  *peer = accepted;
+  return true;
+}
+
+/** 把 LoopbackSocketPair 的拨号端交给 RunClient 的打洞回调（不走 endpoint 拨号）。 */
+inline session::ClientConfig::UdpPunchSource LoopbackPunchSource(transport::Socket** dialed,
+                                                                 session::LinkFacts facts = {}) {
+  return [dialed, facts](const std::atomic<bool>*, std::unique_ptr<transport::Socket>* out,
+                         std::string*, session::LinkFacts* out_facts) -> Status {
+    *out = std::unique_ptr<transport::Socket>(*dialed);
+    *dialed = nullptr;
+    if (out_facts != nullptr) {
+      *out_facts = facts;
+    }
+    return Status::Ok;
+  };
+}
+
+/** 回环会话的 ClientConfig：不走 endpoint 拨号，打洞回调直接交出 LoopbackSocketPair 的拨号端。 */
+inline session::ClientConfig MakeLoopbackClientConfig(transport::Socket** dialed,
+                                                      session::LinkFacts facts = {}) {
+  session::ClientConfig client;
+  std::snprintf(client.endpoint.host, sizeof(client.endpoint.host), "%s", "127.0.0.1");
+  client.endpoint.port = 1;
+  client.tls.enabled = false;
+  client.udp_punch = LoopbackPunchSource(dialed, facts);
+  return client;
 }
 
 /** 拨号直到成功或预算耗尽（被叫方的监听线程可能比我们晚几毫秒起来）。 */

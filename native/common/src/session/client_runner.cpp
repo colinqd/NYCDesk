@@ -250,6 +250,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 内层排空循环 —— 后者只退出"这一拍把积压帧取完"，主循环还会再等下一拍，永远不结束。
   bool camera_finished = false;
   protocol::CameraState camera_last_state{};
+  // 最近一次起流请求里带的 camera_id（可能为空 = 让被控端选第一台）：对端还没回报
+  // camera_state 时停流只能退回它，否则没有可用的判别键。
+  std::string camera_requested_id;
   if (config.request_camera || config.camera_control != nullptr) {
     media::VideoDecoder* raw_camera_decoder = nullptr;
     const Status camera_decoder_status =
@@ -953,6 +956,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   std::uint64_t cursor_report_base_ms = NowMs(clock);
   while (!camera_finished && (!has_frame_target || frames_done < config.frames) &&
          (!config.viewport.enabled || !vp_finished)) {
+    if (config.cancel != nullptr && config.cancel->load()) {
+      std::fprintf(stderr, "client: 收到取消请求，结束会话（已收 %llu 帧）\n",
+                   static_cast<unsigned long long>(frames_done));
+      break;
+    }
     const std::uint64_t now_ms = NowMs(clock);
     {
       // 空闲累计：相邻两帧之间超过 100ms 的那部分算空闲。100ms 远大于任何正常帧间隔
@@ -1291,6 +1299,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         request.height = camera_request.height;
         request.fps = camera_request.fps;
         request.kbps = camera_request.kbps;
+        camera_requested_id = request.camera_id;
         camera_sent = session.SendCameraStart(request);
         if (IsOk(camera_sent)) {
           camera_start_sent_ms = NowMs(clock);
@@ -1300,19 +1309,21 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                       static_cast<unsigned>(request.kbps));
           std::fflush(stdout);
         }
-      } else if (!camera_last_state.camera_id.empty()) {
-        // camera_id 必填（判别键）：空 id 会被对端解码器拒掉，stop 永远到不了。
-        // 设备 id 只能从 camera_state 里学（与 audio_active_id 同一条纪律）。
-        protocol::CameraStop stop{};
-        stop.camera_id = camera_last_state.camera_id;
-        camera_sent = session.SendCameraStop(stop);
-        if (IsOk(camera_sent)) {
-          std::printf("camera_stop_sent camera_id=%s\n", stop.camera_id.c_str());
-          std::fflush(stdout);
-        }
       } else {
-        // 没起过流/不知道设备 id：没有可停的摄像头，不发空 id 的 stop。
-        camera_sent = Status::Ok;
+        const protocol::CameraStop stop = MakeCameraStop(camera_last_state, camera_requested_id);
+        if (stop.camera_id.empty()) {
+          // 还没收到过 camera_state、起流也没带 id：没有可用的判别键，发出去只会被对端
+          // 解码器丢掉（空 camera_id 不成立）。本地按已停处理，不留一条永远重试的请求。
+          std::printf("camera_stop_skipped reason=no_camera_id\n");
+          std::fflush(stdout);
+          camera_sent = Status::Ok;
+        } else {
+          camera_sent = session.SendCameraStop(stop);
+          if (IsOk(camera_sent)) {
+            std::printf("camera_stop_sent camera_id=%s\n", stop.camera_id.c_str());
+            std::fflush(stdout);
+          }
+        }
       }
       if (!IsOk(camera_sent)) {
         config.camera_control->MarkPending();

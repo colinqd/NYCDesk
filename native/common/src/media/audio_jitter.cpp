@@ -9,14 +9,17 @@ namespace nycdesk {
 namespace media {
 namespace {
 // 一帧至少 1 ms，避免 duration_ms=0 的坏帧把水位算成 0（那会让缓冲一直"够不着目标"）。
-std::uint16_t EffectiveMs(std::uint16_t duration_ms, std::size_t count, std::uint32_t rate) {
+// count 是 int16 样本数（交错）：算毫秒前先除以声道数换成帧数。
+std::uint16_t EffectiveMs(std::uint16_t duration_ms, std::size_t count, std::uint32_t rate,
+                          std::uint8_t channels) {
   if (duration_ms > 0) {
     return duration_ms;
   }
   if (rate == 0) {
     return 1;
   }
-  const std::uint32_t ms = static_cast<std::uint32_t>(count * 1000u / rate);
+  const std::size_t frames = count / (channels == 0 ? 1 : channels);
+  const std::uint32_t ms = static_cast<std::uint32_t>(frames * 1000u / rate);
   if (ms == 0) {
     return 1;
   }
@@ -30,11 +33,23 @@ std::uint64_t SaturatingAdd(std::uint64_t a, std::uint64_t b) {
 }  // namespace
 
 AudioJitterBuffer::AudioJitterBuffer(std::uint32_t sample_rate, std::uint32_t target_ms,
-                                     std::uint32_t min_ms, std::uint32_t max_ms)
+                                     std::uint32_t min_ms, std::uint32_t max_ms,
+                                     std::uint8_t channels)
     : sample_rate_(sample_rate == 0 ? 48000u : sample_rate),
+      channels_(channels == 0 ? 1 : channels),
       target_ms_(target_ms),
       min_ms_(min_ms),
       max_ms_(max_ms == 0 ? target_ms : max_ms) {}
+
+void AudioJitterBuffer::Configure(std::uint32_t sample_rate, std::uint8_t channels) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  sample_rate_ = sample_rate == 0 ? 48000u : sample_rate;
+  channels_ = channels == 0 ? 1 : channels;
+  queue_.clear();
+  started_ = false;
+  expected_ = -1;
+  stats_ = AudioJitterStats{};
+}
 
 std::size_t AudioJitterBuffer::buffered_samples_locked() const {
   std::size_t total = 0;
@@ -48,7 +63,8 @@ std::uint32_t AudioJitterBuffer::buffered_ms_locked() const {
   if (sample_rate_ == 0) {
     return 0;
   }
-  return static_cast<std::uint32_t>(buffered_samples_locked() * 1000u / sample_rate_);
+  const std::size_t frames = buffered_samples_locked() / (channels_ == 0 ? 1 : channels_);
+  return static_cast<std::uint32_t>(frames * 1000u / sample_rate_);
 }
 
 void AudioJitterBuffer::append_locked(const std::int16_t* samples, std::size_t count,
@@ -85,7 +101,7 @@ bool AudioJitterBuffer::Push(std::uint64_t seq, const std::int16_t* samples, std
   }
   if (frame_seq > expected_) {
     const std::uint64_t gap = static_cast<std::uint64_t>(frame_seq - expected_);
-    const std::uint16_t frame_ms = EffectiveMs(duration_ms, count, sample_rate_);
+    const std::uint16_t frame_ms = EffectiveMs(duration_ms, count, sample_rate_, channels_);
     // 对端序号跳变可以任意大（frame_id 是 uint32，一帧 4e9 就能让逐帧补静音变成
     // 数十亿次分配并一直持锁）。空洞比整个缓冲上限还长时不可能是「短暂丢包」——
     // 直接重锚 expected_，不补静音。
@@ -107,7 +123,7 @@ bool AudioJitterBuffer::Push(std::uint64_t seq, const std::int16_t* samples, std
       stats_.gaps_skipped += gap;
     }
   }
-  append_locked(samples, count, EffectiveMs(duration_ms, count, sample_rate_));
+  append_locked(samples, count, EffectiveMs(duration_ms, count, sample_rate_, channels_));
   expected_ = frame_seq + 1;
   drop_oldest_until_below_max_locked();
   stats_.jitter_ms = buffered_ms_locked();
@@ -151,11 +167,8 @@ std::size_t AudioJitterBuffer::Pull(std::int16_t* out, std::size_t frames) {
   return written;
 }
 
-void AudioJitterBuffer::Reset(std::uint32_t sample_rate) {
+void AudioJitterBuffer::Reset() {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (sample_rate != 0) {
-    sample_rate_ = sample_rate;
-  }
   queue_.clear();
   started_ = false;
   expected_ = -1;

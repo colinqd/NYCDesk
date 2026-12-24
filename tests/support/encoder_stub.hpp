@@ -17,5 +17,10 @@ namespace test {
 void SetStubEncoderAvailable(bool available);
 bool StubEncoderAvailable();
 
+// 打开后 `media::CreateVideoDecoder` 返回一个只记账、不出帧的解码器：给"会话要能进
+// 视频接收主循环"的用例用（如 client_cancel）。默认关，保持"如实说不支持"。
+void SetStubDecoderAvailable(bool available);
+bool StubDecoderAvailable();
+
 }  // namespace test
 }  // namespace nycdesk

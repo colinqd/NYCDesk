@@ -51,9 +51,10 @@ class AudioJitterBuffer {
   explicit AudioJitterBuffer(std::uint32_t sample_rate = 48000,
                              std::uint32_t target_ms = kAudioJitterTargetMs,
                              std::uint32_t min_ms = kAudioJitterMinMs,
-                             std::uint32_t max_ms = kAudioJitterMaxMs);
+                             std::uint32_t max_ms = kAudioJitterMaxMs,
+                             std::uint8_t channels = 1);
 
-  // 收一帧解码后的 PCM（交错 int16：单声道 count = 帧数，立体声 count = 帧数 × 2）。
+  // 收一帧解码后的 PCM（int16 交错，声道数由构造/Configure 给出）。
   // 返回 false = 这一帧是迟到/重复，已丢弃（不入队、不补静音）。
   bool Push(std::uint64_t seq, const std::int16_t* samples, std::size_t count,
             std::uint16_t duration_ms);
@@ -62,9 +63,12 @@ class AudioJitterBuffer {
   // 调用方必须每次交出一整块：WASAPI 的 ReleaseBuffer 不接受"只写一半"。
   std::size_t Pull(std::int16_t* out, std::size_t frames);
 
+  // 换格式（采样率/声道数）并清空：水位按「帧数」算毫秒，声道数不对会把
+  // 立体声的 50 ms 当成 100 ms（提前开播、上限也提前丢帧）。
+  void Configure(std::uint32_t sample_rate, std::uint8_t channels);
+
   // 会话结束 / 关开关：清空（水位与序号都归零，下次重开重新攒）。
-  // sample_rate != 0 时同时改交错采样率（= 采样率 × 声道数；起播时按解码器实际输出设）。
-  void Reset(std::uint32_t sample_rate = 0);
+  void Reset();
 
   // 是否已开始播放（攒够目标水位之后）。启动前的静音是正常的，不算欠载。
   bool playing() const;
@@ -77,6 +81,7 @@ class AudioJitterBuffer {
   void drop_oldest_until_below_max_locked();
 
   std::uint32_t sample_rate_;
+  std::uint8_t channels_;
   const std::uint32_t target_ms_;
   const std::uint32_t min_ms_;
   const std::uint32_t max_ms_;

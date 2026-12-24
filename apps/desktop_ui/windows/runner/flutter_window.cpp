@@ -341,10 +341,18 @@ void FlutterWindow::ApplySoftwareRendererSwitches() {
   //      错的时刻」这一类故障清掉 —— 这一半在任何构建里都有效；
   //   2) 带上 enable-software-rendering（只有非 release 构建读 FLUTTER_ENGINE_SWITCHES，
   //      engine_switches.cc 里是 #ifndef FLUTTER_RELEASE）—— 这一半在正式包里是 no-op。
-  // 两件事都做完仍然以像素复验为准，所以「开关没生效」不会变成假绿。
+  //   3) 让 ANGLE 走 SwiftShader（Vulkan 软件光栅）：D3D11 后端在部分机器上建不出设备或
+  //      呈现不出画面（实测窗口纯白、ANGLE 报 "Could not create D3D11 device" /
+  //      "No available renderers"），而 release 构建读不到第 2 条那两个开关，所以软件这一级
+  //      以前只是重开一次引擎、照样白屏，最后落到 GDI 面板。SwiftShader 不依赖 D3D11，
+  //      实测能把界面画出来；只在已经降级到这一级时才设，正常机器走不到这里。
+  //      代价：SwiftShader 导入不了 D3D11 共享句柄的视频纹理（画面区是黑的），但界面可用，
+  //      比整块 GDI 面板强。
+  // 三件事都做完仍然以像素复验为准，所以「开关没生效」不会变成假绿。
   ::SetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCHES", L"1");
   ::SetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCH_1", L"enable-software-rendering");
-  LogRunnerLine("renderer_fallback backend_switch=software_rendering env_applied=1");
+  ::SetEnvironmentVariableW(L"ANGLE_DEFAULT_PLATFORM", L"swiftshader");
+  LogRunnerLine("renderer_fallback backend_switch=software_rendering env_applied=1 angle=swiftshader");
 }
 
 /// 降级到软件渲染：**重启进程**，不在同一个进程里换引擎。
@@ -365,7 +373,9 @@ bool FlutterWindow::RelaunchWithSoftwareRenderer() {
   STARTUPINFOW startup_info{};
   startup_info.cb = sizeof(startup_info);
   PROCESS_INFORMATION process_info{};
-  const BOOL started = ::CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, FALSE, 0,
+  // bInheritHandles=TRUE：父进程的 stdout/stderr 被重定向时（排障脚本、CI 抓日志），
+  // 降级拉起来的新进程要接着写同一份日志 —— 否则降级之后的诊断行全部丢失。
+  const BOOL started = ::CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, TRUE, 0,
                                         nullptr, nullptr, &startup_info, &process_info);
   if (!started) {
     LogRunnerLine("renderer_fallback relaunch_failed error=" + std::to_string(::GetLastError()));

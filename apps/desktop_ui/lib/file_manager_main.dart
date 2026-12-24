@@ -95,6 +95,17 @@ Future<void> runFileManagerWindow(List<String> args) async {
   await lifecycle.reportGeometry();
 }
 
+/// 关掉文件管理子窗口。
+///
+/// 不能用 `windowManager.destroy()`：它走 `PostQuitMessage(0)`，而子引擎与主窗口共用
+/// 主线程的消息循环 —— 关文件管理窗口会把整个应用一起退出（实测 0xc0000005）。
+/// 先放开 preventClose 再 close：WM_CLOSE 落到 DefWindowProc → DestroyWindow →
+/// desktop_multi_window 在 WM_DESTROY 里销毁子引擎与窗口。
+Future<void> closeFileManagerWindow() async {
+  await windowManager.setPreventClose(false);
+  await windowManager.close();
+}
+
 /// 子窗口 → 主窗口的调用（目标的 0 = 主窗口）。
 ///
 /// 失败就让调用方自己接：`ProxiedRemoteFiles` 把失败翻成人话，几何上报那边直接吞掉
@@ -190,7 +201,7 @@ class _WindowLifecycle extends WindowListener {
     }
     controller.dispose();
     remote.dispose();
-    await windowManager.destroy();
+    await closeFileManagerWindow();
   }
 
   /// 把当前矩形报给主窗口（由它写进设置文件）。子窗口自己不读设置。

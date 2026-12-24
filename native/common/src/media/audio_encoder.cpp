@@ -8,6 +8,11 @@ namespace {
 constexpr std::size_t kAacAscBytes = 2;
 // ASC 首字节高 5 位是 audioObjectType：2 = AAC-LC。
 constexpr std::uint8_t kAacObjectTypeLc = 2;
+// HEAACWAVEINFO.wAudioProfileLevelIndication：0x29 = AAC-LC。
+constexpr std::uint8_t kAacProfileLc = 0x29;
+// HEAACWAVEINFO 去掉 WAVEFORMATEX 之后的固定前缀长度（wPayloadType/wAudioProfileLevelIndication/
+// wStructType + 保留字段）。
+constexpr std::size_t kAacUserDataPrefixBytes = 12;
 
 }  // namespace
 
@@ -58,6 +63,13 @@ bool ParseAacLcAsc(const std::uint8_t* blob, std::size_t size, std::vector<std::
   }
   out->assign(asc, asc + kAacAscBytes);
   return true;
+}
+
+std::vector<std::uint8_t> BuildAacLcUserData(const std::vector<std::uint8_t>& asc) {
+  std::vector<std::uint8_t> blob(kAacUserDataPrefixBytes, 0);
+  blob[2] = kAacProfileLc;  // wPayloadType=0(raw) / wStructType=0 由零初始化给出
+  blob.insert(blob.end(), asc.begin(), asc.end());
+  return blob;
 }
 
 }  // namespace media

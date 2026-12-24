@@ -184,6 +184,7 @@ class ControlPanel extends StatefulWidget {
     this.onSelectDisplay,
     this.onText,
     this.textEnabled = false,
+    this.textDisabledHint = '文本通道不可用',
     this.localImeEnabled = false,
     this.onLocalImeChanged,
     this.transfer,
@@ -216,6 +217,10 @@ class ControlPanel extends StatefulWidget {
 
   /// 文本通道此刻是否可用（会话在跑、不是模拟会话）。
   final bool textEnabled;
+
+  /// 文本通道不可用时的提示：不可用有三种成因（没有通道 / 还没接管键盘 / 没开本机输入法），
+  /// 一律写「文本通道不可用」会让用户以为功能坏了。
+  final String textDisabledHint;
 
   /// 主控端是否启用**本机**输入法。默认 false：物理按键原样下发，远端用自己的输入法。
   /// true 时本地输入法可以组合中文，上屏结果走文本通道（`session.text`）。
@@ -577,7 +582,7 @@ class _ControlPanelState extends State<ControlPanel> {
                 style: theme.textTheme.bodyMedium,
                 decoration: InputDecoration(
                   isDense: true,
-                  hintText: widget.textEnabled ? '输入文本（Unicode 注入）' : '文本通道不可用',
+                  hintText: widget.textEnabled ? '输入文本（Unicode 注入）' : widget.textDisabledHint,
                   border: const OutlineInputBorder(),
                 ),
                 onSubmitted: (String _) => _sendText(),

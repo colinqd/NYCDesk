@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
 
@@ -534,4 +535,29 @@ TEST(camera_control_requeue_after_send_failure) {
   CHECK(again.start);
   CHECK_EQ(again.width, static_cast<std::uint16_t>(640));
   CHECK(!control.TakePending(&again));
+}
+
+// 停流请求必须带非空 camera_id（判别键）：空串会被对端 DecodeCameraStop 直接拒掉，
+// 停流静默丢失、被控端摄像头一直开着（2026-12-25 实测：关窗后宿主 camera_live 照旧）。
+TEST(camera_stop_uses_actual_camera_id_from_state) {
+  nycdesk::protocol::CameraState state{};
+  state.camera_id = "synthetic:pattern";
+  state.state = nycdesk::protocol::CameraStreamState::Streaming;
+  const nycdesk::protocol::CameraStop stop =
+      nycdesk::session::MakeCameraStop(state, "requested-id");
+  CHECK_EQ(stop.camera_id, std::string("synthetic:pattern"));
+  // 用产品自己的解码器判：这条 stop 在线上成立。
+  nycdesk::protocol::CameraStop decoded{};
+  CHECK(nycdesk::protocol::DecodeCameraStop(nycdesk::protocol::EncodeCameraStop(stop), &decoded));
+  CHECK_EQ(decoded.camera_id, std::string("synthetic:pattern"));
+  // 还没收到 camera_state 时退回起流请求里的 id。
+  nycdesk::protocol::CameraState empty{};
+  CHECK_EQ(nycdesk::session::MakeCameraStop(empty, "requested-id").camera_id,
+           std::string("requested-id"));
+  // 两边都没有：结果为空，调用方据此不发（空 id 发出去必然被拒）。
+  CHECK(nycdesk::session::MakeCameraStop(empty, "").camera_id.empty());
+  // 坏输入对照：空 camera_id 的 stop 确实过不了解码器 —— 证明上面那条断言不是恒绿。
+  nycdesk::protocol::CameraStop bad{};
+  nycdesk::protocol::CameraStop ignored{};
+  CHECK(!nycdesk::protocol::DecodeCameraStop(nycdesk::protocol::EncodeCameraStop(bad), &ignored));
 }

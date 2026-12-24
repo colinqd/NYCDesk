@@ -30,11 +30,11 @@
 
 #include <atomic>
 #include <cstdio>
-#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
 
+#include "nycdesk/media/audio_encoder.hpp"
 #include "nycdesk/media/audio_jitter.hpp"
 #include "nycdesk/media/audio_player.hpp"
 
@@ -112,12 +112,10 @@ Status MakeAacInputType(std::uint32_t rate, std::uint16_t channels,
   if (SUCCEEDED(hr)) {
     hr = type->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0);
   }
-  // MF_MT_USER_DATA 对 MFAudioFormat_AAC 的格式是 HEAACWAVEINFO 去掉 wfx 的 12 字节
-  // （wPayloadType=0 / wAudioProfileLevelIndication=0x2a AAC-LC / 其余 0）后面再跟 ASC。
-  // 只塞 2 字节 ASC 会被解码器以 MF_E_INVALIDMEDIATYPE 拒掉（实测立体声 48 kHz）。
+  // MF_MT_USER_DATA 对 MFAudioFormat_AAC 是「HEAACWAVEINFO 去掉 WAVEFORMATEX 的 12 字节 + ASC」；
+  // 只塞 ASC 时 SetInputType 直接拒（实测 "AAC decoder rejected the input format"）。
   if (SUCCEEDED(hr) && !asc.empty()) {
-    std::vector<std::uint8_t> blob = {0, 0, 0x2a, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    blob.insert(blob.end(), asc.begin(), asc.end());
+    const std::vector<std::uint8_t> blob = media::BuildAacLcUserData(asc);
     hr = type->SetBlob(MF_MT_USER_DATA, blob.data(), static_cast<UINT32>(blob.size()));
   }
   if (FAILED(hr)) {
@@ -195,10 +193,10 @@ AudioPlaybackOutcome WasapiAacPlayer::Start(const AudioPlaybackConfig& config,
     }
     return outcome;
   };
-  // 采集侧自 2026-12-15 起是立体声（kAudioChannels=2）；解码/渲染/抖动缓冲都按
-  // out_channels_ 走，这里只拒绝本后端不认识的声道数（0 或 >2）。
+  // 被控端按 kAudioChannels 发（2026-12-15 起是 2 声道立体声，之前是 1）；两种都要能播，
+  // 否则用户点「打开声音」只会看到「不变量被破坏」——解码器与 WASAPI 本来就按声道数走。
   if ((config.channels != 1 && config.channels != 2) || config.sample_rate == 0) {
-    return fail(AudioPlaybackOutcome::Failed, "unsupported audio format (need 48 kHz mono/stereo)");
+    return fail(AudioPlaybackOutcome::Failed, "unsupported audio format (need 48 kHz mono or stereo)");
   }
   if (config.asc.empty()) {
     return fail(AudioPlaybackOutcome::Failed, "missing AudioSpecificConfig");
@@ -221,8 +219,9 @@ AudioPlaybackOutcome WasapiAacPlayer::Start(const AudioPlaybackConfig& config,
     ReleaseMfOnce();
     return render;
   }
-  // 抖动缓冲的毫秒水位按交错样本数折算：立体声下 1 帧 = 2 个 int16。
-  jitter_.Reset(out_rate_ * out_channels_);
+  // 以解码器实际输出的采样率/声道数配置抖动缓冲：水位按帧数算毫秒，声道数错了会把
+  // 立体声的 50 ms 当成 100 ms（提前开播、上限也提前丢帧）。
+  jitter_.Configure(out_rate_, static_cast<std::uint8_t>(out_channels_));
   running_.store(true);
   render_thread_ = std::thread([this]() { RenderLoop(); });
   std::printf("audio_playout platform=windows ok=1 rate=%u channels=%u\n",
@@ -330,7 +329,7 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
     return fail(AudioPlaybackOutcome::Failed, "audio client activation failed");
   }
   WAVEFORMATEX format = mf_detail::MakePcmWaveFormat(channels, rate);  // AUTOCONVERTPCM + SRC_DEFAULT_QUALITY：设备混音格式（常见 48k 立体声浮点）与本端
-  // 48k/16bit/单声道 不同也没关系，转换交给音频引擎（与采集侧同一条判断）。
+  // 48k/16bit/单声道或立体声 不同也没关系，转换交给音频引擎（与采集侧同一条判断）。
   const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                       AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
   hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, kRenderBufferDuration, 0, &format,
@@ -343,7 +342,7 @@ AudioPlaybackOutcome WasapiAacPlayer::OpenRender(std::uint32_t rate, std::uint16
   }
   if (FAILED(hr)) {
     NoteHr("audio_player", "Initialize", hr, nullptr);
-    return fail(AudioPlaybackOutcome::Failed, "playback device rejected PCM format");
+    return fail(AudioPlaybackOutcome::Failed, "playback device rejected the PCM format");
   }
   ComPtr<IAudioRenderClient> render;
   hr = client->GetService(__uuidof(IAudioRenderClient),
@@ -459,7 +458,8 @@ bool WasapiAacPlayer::DrainOutput(std::uint64_t seq, std::uint16_t duration_ms) 
         BYTE* bytes = nullptr;
         DWORD length = 0;
         if (SUCCEEDED(out_buffer->Lock(&bytes, nullptr, &length)) && bytes != nullptr) {
-          // 抖动缓冲按交错 int16 计数（单声道 = 帧数，立体声 = 帧数 × 2）。
+          // 抖动缓冲按 int16 样本计数（交错）：立体声一帧是 frames×2 个样本，
+          // 以前按 frames 传只塞进去一半（左声道的前半段），右声道与后半段全丢。
           const std::size_t samples = length / 2u;
           if (samples > 0) {
             jitter_.Push(seq, reinterpret_cast<const std::int16_t*>(bytes), samples,
