@@ -42,6 +42,8 @@ internal fun MainActivity.attachFileTransfer(client: SessionClient) {
     client.onFileOps = { message -> fileOps?.onMessage(message) }
     remoteBrowser = browser
     client.onFileMessage = { message -> controller.onFileInbound(message) }
+    // 服务端推送（锁状态/输入回执/摄像头/麦克风/外放静音）就地转 UI 线程，不进回显队列（F-13）。
+    client.onPush = { text -> runOnUiThread { onEchoReceived(text) } }
     // 独立文件通道（schema_rev 33）：公告到了就另起一条连接。拨号会等 TCP + TLS，
     // 绝不能放在会话读线程上 —— 那会把入站帧处理推迟到握手结束。
     client.onFileChannel = { announce ->

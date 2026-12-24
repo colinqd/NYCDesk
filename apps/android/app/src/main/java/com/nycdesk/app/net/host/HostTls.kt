@@ -46,7 +46,9 @@ object HostTls {
         socket.enabledProtocols = arrayOf(PROTOCOL)
         try {
             socket.reuseAddress = true
-            socket.bind(InetSocketAddress(bindAddr ?: "0.0.0.0", port), 1)
+            // backlog 1 时并发连接会在内核队列里被丢：accept 线程已不阻塞在握手/会话上（F-09），
+            // 留 8 个排队位吸收重连与慢握手期间的突发。
+            socket.bind(InetSocketAddress(bindAddr ?: "0.0.0.0", port), 8)
         } catch (e: Exception) {
             runCatching { socket.close() }
             throw HostSessionException(bindFailureMessage(port, e), e)

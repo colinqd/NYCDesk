@@ -109,6 +109,14 @@ class SessionInfoTextTest {
     }
 
     @Test
+    fun pendingQueueDropsAreShown() {
+        val text = SessionInfoText.compose(
+            SessionInfoState(connected = true, dropPending = 4),
+        )
+        assertTrue("回显队列丢弃数必须进诊断行：$text", text.contains("回显队列 4"))
+    }
+
+    @Test
     fun allZeroStillRendersReadableLines() {
         val text = SessionInfoText.compose(SessionInfoState(connected = true))
         assertTrue(text.contains("画面：未知"))

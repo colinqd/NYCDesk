@@ -24,6 +24,7 @@ import com.nycdesk.app.protocol.FileChannelMsg
 import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
+import com.nycdesk.app.protocol.RemoteControlInbound
 import com.nycdesk.app.protocol.long
 import com.nycdesk.app.protocol.str
 import java.io.Closeable
@@ -54,6 +55,18 @@ private const val TAG = "NycDeskSession"
 
 /** 写队列上限（帧数）。一帧几十到几百字节，256 帧约几十 KB：吸得下一次手势爆发，又不至于把"链路已经卡住"藏起来。 */
 private const val WRITE_QUEUE_CAPACITY = 256
+
+/** 待取回包队列上限（条）。输入回显/控制应答积压时丢最旧，避免无界增长（F-13）。 */
+private const val PENDING_CAPACITY = 256
+
+/** 推送消息的候选键（快筛用）：命中任意一个才解析 JSON 判 [SessionClient.isPushBody]。 */
+private val PUSH_CANDIDATE_KEYS = listOf(
+    "\"muted\"",
+    "\"sample_rate\"",
+    "\"host_recv_us\"",
+    "\"action\"",
+    "\"state\"",
+)
 
 /** 队列里全是控制帧（= 写线程卡在 socket 上）时，控制帧入队最多等多久。见 [SessionClient.controlEnqueueTimeoutMs]。 */
 private const val WRITE_CONTROL_TIMEOUT_MS = 2_000L
@@ -225,6 +238,19 @@ class SessionClient(
     /** 最近一次收到**完整帧**的时刻（空闲时长的来源）。0 = 还没收到过。 */
     private var lastCompleteFrameAtMs: Long = 0
     private val pending = ArrayDeque<String>()
+
+    /** 因 [pending] 超过 [PENDING_CAPACITY] 被丢掉的最旧消息条数（诊断用）。 */
+    @Volatile
+    var pendingDropped: Int = 0
+        private set
+
+    private fun enqueuePending(text: String) {
+        if (pending.size >= PENDING_CAPACITY) {
+            pending.removeFirst()
+            pendingDropped += 1
+        }
+        pending.add(text)
+    }
 
     /**
      * 桌面那一路的组帧器：**只收 stream_id=0**。
@@ -504,6 +530,16 @@ class SessionClient(
     var onClipboardGet: ((ClipboardMsg.Get) -> Unit)? = null
     var onClipboardData: ((ClipboardMsg.Data) -> Unit)? = null
 
+    /**
+     * 服务端推送的就地回调（锁状态 / 输入回执 / 摄像头状态 / 麦克风状态 / 外放静音）。
+     *
+     * 为什么单独一条而不是继续走 [pending]：这五条是**推送**，不是谁在等回包；塞进队列
+     * 只会让队列在没人取时一直涨（F-13）。回调在**读线程**上触发，实现方自己转 UI 线程。
+     * 未安装时退回 [pending]，保证握手期间到达的推送不丢。
+     */
+    @Volatile
+    var onPush: ((String) -> Unit)? = null
+
     /** 出站：剪贴板三条都走会话通道（内容小且突发，不值得为它开第二条连接）。 */
     fun sendClipboard(json: String): Boolean =
         enqueueFrame(json.toByteArray(StandardCharsets.UTF_8), FrameClass.CONTROL, "clipboard")
@@ -641,8 +677,45 @@ class SessionClient(
             // 一直涨到下一场比赛没人来取。
             if (consumeViewportAckIfAny(text)) return
             if (dispatchFileManagerMessage(text)) return
-            pending.add(text)
+            if (dispatchPushIfAny(text)) return
+            enqueuePending(text)
         }
+    }
+
+    /**
+     * 服务端推送（锁状态 / 输入回执 / 摄像头状态 / 麦克风状态 / 外放静音）就地消费。
+     *
+     * 判据与 native `protocol_dispatch.hpp` 对齐：
+     *   * lock_state：action=LockState 且带 state
+     *   * input_ack：带 host_recv_us（全协议唯一）
+     *   * camera_state：state ∈ CameraStreamState 且无 action、无 sample_rate/audio_id
+     *   * audio_state：带 sample_rate（全协议唯一）
+     *   * host_audio_state：带 muted 且带 ok（全协议唯一）
+     * 回调未装（握手期间）时退回 [pending]，保证不丢。
+     */
+    private fun dispatchPushIfAny(text: String): Boolean {
+        if (!text.startsWith("{")) return false
+        if (PUSH_CANDIDATE_KEYS.none { text.contains(it) }) return false
+        val body = try {
+            Json.parse(text) as? Map<*, *> ?: return false
+        } catch (_: RuntimeException) {
+            return false
+        }
+        if (!isPushBody(body)) return false
+        val handler = onPush
+        if (handler != null) handler(text) else enqueuePending(text)
+        return true
+    }
+
+    private fun isPushBody(body: Map<*, *>): Boolean {
+        if (body["muted"] != null && body["ok"] != null) return true
+        if (body["sample_rate"] != null) return true
+        if (body["host_recv_us"] != null) return true
+        val action = body["action"] as? String
+        if (action == Msg.CONTROL_LOCK_STATE && body["state"] != null) return true
+        if (action != null || body["audio_id"] != null) return false
+        val state = body["state"] as? String ?: return false
+        return state in RemoteControlInbound.CAMERA_STATES
     }
 
     /**
@@ -2001,8 +2074,11 @@ class SessionClient(
         } catch (e: Exception) {
             return SrpResult.Failed("start 解析失败：${e.message}")
         }
-        if (root.str("code") == "AUTH_FAILED") {
-            return SrpResult.Failed("AUTH_FAILED：配对码不匹配")
+        root.str("code")?.let { code ->
+            return SrpResult.Failed(
+                if (code == "AUTH_FAILED") "AUTH_FAILED：配对码不匹配"
+                else "$code：${root.str("message").orEmpty()}",
+            )
         }
         val proofM2 = root.str("proof_m2")?.let { Base64.decode(it) }
             ?: return SrpResult.Failed("start 缺少 proof_m2")

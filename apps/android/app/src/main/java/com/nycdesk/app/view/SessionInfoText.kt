@@ -48,6 +48,8 @@ data class SessionInfoState(
     val dropMismatch: Int = 0,
     val dropStream: Int = 0,
     val dropOverflow: Int = 0,
+    /** 待取回包队列因超上限丢掉的最旧消息条数（F-13）。 */
+    val dropPending: Int = 0,
     /** 目标屏的展示名（"主屏" / "屏 1"）；null = 屏表还没到。 */
     val displayLabel: String? = null,
     /** 被控端设备 id（完整）；面板只显示短指纹。 */
@@ -127,7 +129,8 @@ object SessionInfoText {
 
         lines.add(
             "丢弃：超时 " + state.dropTimeout + " · 错片 " + state.dropMismatch +
-                " · 流 " + state.dropStream + " · 溢出 " + state.dropOverflow,
+                " · 流 " + state.dropStream + " · 溢出 " + state.dropOverflow +
+                " · 回显队列 " + state.dropPending,
         )
 
         // QoS 五类（schema_rev 20，用户评审第 2 条）：把「我们没发」「编码跟不上」「链路丢了」

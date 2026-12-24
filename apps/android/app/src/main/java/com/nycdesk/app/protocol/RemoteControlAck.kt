@@ -372,6 +372,6 @@ sealed class RemoteControlInbound {
         }
 
         /** CameraStreamState 的 wire 名（schema [enums].CameraStreamState）。 */
-        private val CAMERA_STATES = setOf("Starting", "Streaming", "Stopped", "Denied", "Error")
+        internal val CAMERA_STATES = setOf("Starting", "Streaming", "Stopped", "Denied", "Error")
     }
 }
