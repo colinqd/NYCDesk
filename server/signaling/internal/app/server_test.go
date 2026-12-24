@@ -124,6 +124,40 @@ func TestServerFullSignalingFlow(t *testing.T) {
 	}
 }
 
+// NYCD-350 F-14：请求信封带 seq 时，回复信封必须原样回显（客户端据此丢弃迟到回复）；
+// 错误回复同样回显；老客户端不带 seq 时回复也不写该键（omitempty，向后兼容）。
+func TestServerEchoesRequestSeqInReply(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	client := harness.Dial(t, addr)
+
+	client.SendRaw(`{"id":106,"seq":42,"body":{"nonce":7}}`)
+	envelope := client.Recv()
+	if envelope.ID != protocol.MsgSignalingPingReply {
+		t.Fatalf("应回 ping_reply(112)，实际 id=%d", envelope.ID)
+	}
+	if envelope.Seq != 42 {
+		t.Fatalf("回复信封应回显 seq=42，实际 %d", envelope.Seq)
+	}
+
+	client.SendRaw(`{"id":106,"seq":43,"body":{"nonce":"not-a-number"}}`)
+	errorEnvelope := client.Recv()
+	if errorEnvelope.ID != protocol.MsgSignalingError {
+		t.Fatalf("应回 ERROR(107)，实际 id=%d", errorEnvelope.ID)
+	}
+	if errorEnvelope.Seq != 43 {
+		t.Fatalf("错误信封应回显 seq=43，实际 %d", errorEnvelope.Seq)
+	}
+
+	client.Send(protocol.MsgSignalingPing, protocol.SignalingPing{Nonce: 8})
+	legacy := client.Recv()
+	if legacy.ID != protocol.MsgSignalingPingReply {
+		t.Fatalf("应回 ping_reply(112)，实际 id=%d", legacy.ID)
+	}
+	if legacy.Seq != 0 {
+		t.Fatalf("不带 seq 的请求，回复不应带 seq，实际 %d", legacy.Seq)
+	}
+}
+
 func TestServerRejectsInvalidMessageWithGeneratedValidation(t *testing.T) {
 	addr, _ := harness.StartServer(t, nil)
 	client := harness.Dial(t, addr)

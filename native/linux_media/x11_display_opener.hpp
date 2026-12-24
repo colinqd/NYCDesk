@@ -27,6 +27,22 @@ Display* OpenDisplayWithRetry(int attempts, int delay_ms, DisplayOpener opener);
 // 两条路径各读一套环境变量，运维调一个不生效是最容易踩的坑。
 Display* OpenDisplayWithEnvRetry();
 
+// 单次连接入口（枚举/探测用）：与上面共用同一个可替换的 opener，但不重试。
+Display* OpenDisplayOnce();
+
+// 测试用：在作用域内替换「连 X」这一个动作（析构还原真实 XOpenDisplay）。
+//
+// 为什么需要：`Init`/枚举路径上的 X IO 错误（连上之后 X server 立刻消失）在真实环境里
+// 只能靠杀 Xvfb 撞，而窗口只有几毫秒。用一个「连上就把 fd 关掉」的 opener 就能确定性地
+// 让下一条 X 请求触发 IO 错误，验证守卫真的覆盖到了 Init（NYCD-352 F-08）。
+class ScopedDisplayOpener {
+ public:
+  explicit ScopedDisplayOpener(DisplayOpener opener) noexcept;
+  ~ScopedDisplayOpener();
+  ScopedDisplayOpener(const ScopedDisplayOpener&) = delete;
+  ScopedDisplayOpener& operator=(const ScopedDisplayOpener&) = delete;
+};
+
 }  // namespace linux_media
 }  // namespace nycdesk
 

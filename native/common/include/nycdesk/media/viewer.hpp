@@ -42,6 +42,8 @@ class VideoRenderer {
 
 // 平台唯一导出符号。
 Status CreateVideoRenderer(VideoRenderer** out);
+// 与 CreateVideoRenderer 成对：由平台层释放（跨模块 CRT 时调用方不能直接 delete）。
+void DestroyVideoRenderer(VideoRenderer* renderer);
 
 // 参考实现入口（**不属于平台导出契约**）：把每帧写成
 // `<output_dir>/frame_<stream_id>_<frame_id>.bmp`（32bpp top-down BGRA8），

@@ -14,6 +14,7 @@
 
 #include "display_enum.hpp"
 #include "nycdesk/platform/display.hpp"
+#include "x11_display_opener.hpp"
 
 namespace {
 
@@ -197,4 +198,13 @@ TEST(x11_display_without_display_is_empty_table) {
 
   CHECK(EnumerateMonitors().empty());
   CHECK(EnumerateDisplays().empty());
+}
+
+// 枚举路径自己开连接：X server 在枚举窗口消失时不能让进程 exit(1)（NYCD-352 F-08）。
+TEST(x11_display_enumerate_survives_x_io_error) {
+  if (!RequireDisplay("x11_display_enumerate_survives_x_io_error")) {
+    return;
+  }
+  nycdesk::linux_media::ScopedDisplayOpener opener(&OpenDisplayWithDeadFd);
+  CHECK(EnumerateMonitors().empty());
 }

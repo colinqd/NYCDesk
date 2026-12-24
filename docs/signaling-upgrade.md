@@ -40,7 +40,8 @@ sudo install -m 0644 nycdesk-server-0.5.0-linux-amd64.tar.gz /var/lib/nycdesk/up
 - 内容类型按扩展名；`manifest.json` 带 `Cache-Control: no-store`（缓存一份旧清单会让
   "检查更新"与发布状态不一致）；
 - 目录不存在时信令照常启动，只是日志里一行 `event=upgrade_dir_unavailable`，`/upgrade/*` 404
-  （没发布过版本的服务器不必为此起不来）。
+  （没发布过版本的服务器不必为此起不来）；`-transport ws` 下不启用 `/upgrade/`，启动日志打印
+  `event=upgrade_disabled`（不会出现 `upgrade_dir=… path=/upgrade/`）。
 
 入口上**没有**这条路径：`muxd` 的 `-upgrade-dir` 已删除，`http://<入口>/upgrade/...` 不再返回
 任何清单（一个能返回未加密清单的路径，比没有这条路径更危险）。

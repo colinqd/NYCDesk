@@ -41,7 +41,7 @@ const (
 	// ErrorPairCodeInvalid 新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用
 	ErrorPairCodeInvalid ErrorCode = "PAIR_CODE_INVALID"
 
-	// ErrorPairCodeExpired 新增：配对码已过期（默认 TTL 10 分钟）
+	// ErrorPairCodeExpired 历史错误码：rev 19 起配对码由用户自设、长期有效，服务端不再产生此码（保留编号与客户端兼容分支）
 	ErrorPairCodeExpired ErrorCode = "PAIR_CODE_EXPIRED"
 
 	// ErrorRateLimited 新增：请求频率超限（按 IP 失败次数窗口限流），需按 retry_after_ms 重试
@@ -293,7 +293,7 @@ var errorMessages = map[ErrorCode]string{
 	ErrorInternal:                      "内部错误：不变量被破坏，需带日志上报",
 	ErrorVersionUnsupported:            "新增：协议版本不受支持（HELLO/AUTH_RESPONSE 的 version 超出服务端范围）",
 	ErrorPairCodeInvalid:               "新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用",
-	ErrorPairCodeExpired:               "新增：配对码已过期（默认 TTL 10 分钟）",
+	ErrorPairCodeExpired:               "历史错误码：rev 19 起配对码由用户自设、长期有效，服务端不再产生此码（保留编号与客户端兼容分支）",
 	ErrorRateLimited:                   "新增：请求频率超限（按 IP 失败次数窗口限流），需按 retry_after_ms 重试",
 	ErrorRoleConflict:                  "新增：角色冲突（START.roles 与对端声明不相容，双方同时声明同一独占角色）",
 	ErrorGrantDenied:                   "新增：输入租约被拒（该方向已有未过期租约），待租约释放/过期后重试",

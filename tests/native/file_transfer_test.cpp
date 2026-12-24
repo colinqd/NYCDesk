@@ -448,6 +448,7 @@ TEST(file_transfer_sha256_mismatch_fails_done) {
   receiver.OnDone(finish);
   CHECK(done);
   CHECK(!result.ok);
+  CHECK_EQ(result.transfer_id, std::string("sha-test"));
   CHECK(result.error.find("sha256 mismatch") != std::string::npos);
   CHECK_EQ(receiver.stats().sha_errors, static_cast<std::uint64_t>(1));
   CHECK(!fs::exists(fs::u8path(directory + "/sha.bin.part")));

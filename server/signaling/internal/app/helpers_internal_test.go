@@ -206,7 +206,7 @@ func (c *deadlineRecordingConn) SetWriteDeadline(at time.Time) error {
 func TestSendSetsWriteDeadline(t *testing.T) {
 	conn := &deadlineRecordingConn{}
 	before := time.Now()
-	send(conn, protocol.MsgSignalingError, protocol.SignalingError{Code: string(protocol.ErrorInternal)},
+	send(conn, protocol.MsgSignalingError, 0, protocol.SignalingError{Code: string(protocol.ErrorInternal)},
 		log.New(io.Discard, "", 0))
 	if conn.deadline.IsZero() {
 		t.Fatal("send 必须在写之前设置写 deadline（慢读对端不能卡死发送方）")
@@ -219,7 +219,7 @@ func TestSendSetsWriteDeadline(t *testing.T) {
 func TestSendLogsWriteFailure(t *testing.T) {
 	var logs bytes.Buffer
 	conn := &failingConn{}
-	send(conn, protocol.MsgSignalingError, protocol.SignalingError{Code: string(protocol.ErrorInternal)},
+	send(conn, protocol.MsgSignalingError, 0, protocol.SignalingError{Code: string(protocol.ErrorInternal)},
 		log.New(&logs, "", 0))
 
 	if conn.writes != 1 {
@@ -234,7 +234,7 @@ func TestSendLogsEncodeFailure(t *testing.T) {
 	// chan 无法被 json.Marshal：编码失败同样不能静默 return，否则排查时看不到任何线索。
 	var logs bytes.Buffer
 	conn := &failingConn{}
-	send(conn, protocol.MsgSignalingError, make(chan int), log.New(&logs, "", 0))
+	send(conn, protocol.MsgSignalingError, 0, make(chan int), log.New(&logs, "", 0))
 
 	if conn.writes != 0 {
 		t.Fatalf("编码失败时不该写连接，实际写了 %d 次", conn.writes)

@@ -42,7 +42,20 @@ void AppendField(std::string* out, std::string_view key, std::string_view value)
   }
   *out += key;
   *out += '=';
-  *out += value;
+  // 摘要是一行一条（`log_summary ...`）：对端可控的文本（错误文案、路径、detail）里
+  // 带 \n/\r/控制字符会破坏单行格式，甚至伪造一行摘要（日志注入）。JSON 路径由
+  // json::Write 正确转义，不受影响；这里把控制字符转成 \xHH（NYCD-350 F-13）。
+  static constexpr char kHex[] = "0123456789abcdef";
+  for (const char ch : value) {
+    const unsigned char byte = static_cast<unsigned char>(ch);
+    if (byte < 0x20U || byte == 0x7FU) {
+      *out += "\\x";
+      *out += kHex[byte >> 4];
+      *out += kHex[byte & 0x0FU];
+    } else {
+      *out += ch;
+    }
+  }
 }
 
 }  // namespace

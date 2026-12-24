@@ -19,7 +19,9 @@
 #include <utility>
 #include <vector>
 
+#include "x11_display_opener.hpp"
 #include "x11_internal.hpp"
+#include "x11_io_guard.hpp"
 
 namespace nycdesk {
 namespace linux_media {
@@ -175,7 +177,14 @@ std::vector<MonitorGeometry> EnumerateMonitorsOn(Display* display) {
 }  // namespace
 
 std::vector<MonitorGeometry> EnumerateMonitors() {
-  Display* display = XOpenDisplay(nullptr);
+  // 枚举自己开连接、发 RandR 请求：X server 在枚举窗口消失时同样会触发 IO 错误，
+  // 没有守卫就是整个进程 exit(1)（NYCD-352 F-08）。
+  InstallXioHandler();
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    return {};
+  }
+  Display* display = OpenDisplayOnce();
   if (display == nullptr) {
     return {};
   }

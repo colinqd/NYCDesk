@@ -185,6 +185,7 @@ class FfiFileTransferGateway implements FileTransferGateway {
         fileName: event.name,
         totalBytes: event.total,
         peerName: event.peer,
+        savePath: event.path.isEmpty ? null : event.path,
       ));
       return;
     }

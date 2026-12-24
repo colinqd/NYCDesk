@@ -28,6 +28,7 @@
 
 #include "lan_address.hpp"
 #include "desktop_watch.hpp"
+#include "capabilities.hpp"
 #include "port_map.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
@@ -1208,18 +1209,10 @@ int RunMain(int argc, char** argv) {
   }
   config.send_file = send_file_flag;
   config.file_recv_dir = file_recv_dir_flag;
-  // 独立文件通道（schema_rev 33）：端口与开关。任务日志落在私有目录里，
-  // 宿主重启后仍能按 transfer_id 续传（拿不到目录就只存内存，如实告警）。
+  // 独立文件通道（schema_rev 33）：端口与开关。任务表只活在当前连接，跨会话自动续传
+  // 未实现（NYCD-349 S-11）；同名文件重发时靠接收端 .part 实际长度续传。
   config.file_port = file_port_flag;
   config.file_channel = file_channel_flag;
-  {
-    const std::string data_dir = nycdesk::platform::DefaultAppDataDirectory();
-    if (!data_dir.empty()) {
-      std::filesystem::path journal(data_dir);
-      journal /= "file_tasks.json";
-      config.file_channel_journal = journal.u8string();
-    }
-  }
   // 浏览根（schema_rev 30）：缺省 = 用户主目录。空串（拿不到主目录）如实禁用浏览，
   // 不退回任何"看起来能用"的目录。
   config.file_browse_root = file_browse_root_flag;
@@ -1991,8 +1984,12 @@ int RunMain(int argc, char** argv) {
     if (has_wan_candidate) {
       request.candidates.push_back(wan_candidate);
     }
-    request.capabilities = allow_camera ? std::vector<std::string>{"input", "video", "camera"}
-                                        : std::vector<std::string>{"input", "video"};
+    // 能力声明必须与本次实际授权一致：没给 --allow-input 就不宣称 input，开了
+    // audio/file/clipboard 就如实宣称（NYCD-351 N-11）。
+    const bool input_authorized = allow_input && !no_input && !config.echo_only;
+    request.capabilities = nycdesk::host::HostCapabilities(
+        input_authorized, allow_camera, allow_audio, allow_file_transfer,
+        allow_clipboard && config.clipboard_backend != nullptr);
     request.profile = "office";
     // 屏表（schema_rev 6）：主控端要靠它决定「往哪块屏注入」，也是 display_id 的取值依据。
     // 枚举失败（无桌面）时留空表，协议里「缺省 = 单屏」的语义仍然成立。

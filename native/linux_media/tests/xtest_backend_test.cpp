@@ -19,6 +19,7 @@
 
 #include "input_xtest.hpp"
 #include "platform_caps.hpp"
+#include "x11_display_opener.hpp"
 
 namespace {
 
@@ -324,3 +325,14 @@ TEST(xtest_text_injects_keys_and_restores_the_borrowed_keycode) {
 }
 
 }  // namespace
+
+// X server 在 Init 窗口消失时不能让进程 exit(1)（NYCD-352 F-08）。
+TEST(xtest_init_survives_x_io_error) {
+  if (!RequireDisplay("xtest_init_survives_x_io_error")) {
+    return;
+  }
+  nycdesk::linux_media::ScopedDisplayOpener opener(&OpenDisplayWithDeadFd);
+  XTestInputBackend backend;
+  CHECK_EQ(backend.Init(), Status::IoError);
+  CHECK(!backend.ready());
+}

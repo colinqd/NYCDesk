@@ -757,7 +757,7 @@ encoding = "json"
 doc = "START：认证通过后请求开始会话，携带角色、profile 与目标显示器"
 
 [session.start.fields]
-session_id = { type = "string", required = true, doc = "会话标识（信令侧 connect 分配）" }
+session_id = { type = "string", required = true, doc = "会话标识（客户端生成，经信令 connect 携带）" }
 role = { type = "enum:Role", required = true, doc = "本端角色：Host 被控 / Client 主控" }
 # schema v3（双向互控）：roles 声明**本次会话两端各自承担**的角色（host / client 可互换，
 # 也可双方都具备被控能力），active_direction 声明当前生效的控制方向。
@@ -1509,8 +1509,8 @@ pub_key = { type = "bytes", required = true, doc = "设备公钥（P1 起用于 
 # 为什么 2026-12-09 把「6 或 8 位、A-Z0-9」改掉：桌面连接页、设置页、宿主、服务端曾是三套
 # 要求，用户设的码能不能用取决于从哪条路设的。四端现在只有一条规则（C++/Go/Kotlin/Dart），
 # 向量在 tests/fixtures/paircode_vectors.json，四个测试读同一份。
-# 为什么长期有效必须由服务器知道：码→设备的映射在服务器，一次性语义（查完即焚）也在服务器；
-# 宿主自己"记得这个码"不足以让它可重复使用。
+# 为什么长期有效必须由服务器知道：码→设备的映射与「长期有效、可重复查询」的语义都在服务器
+# （rev 19 起服务端不再生成一次性码）；宿主自己"记得这个码"不足以让它可重复使用。
 pair_code = { type = "string", doc = "自设配对码：受理 6–64 个码点、字符不限（忽略空格与连字符，不能用 @），生成用 31 字符集（去掉 0/O/1/I/L）；业务上必填，缺失由服务端回 PAIR_CODE_REQUIRED" }
 candidates = { type = "list<Candidate>", doc = "本机候选地址列表" }
 capabilities = { type = "list<string>", doc = "设备能力位" }
@@ -1634,11 +1634,9 @@ encoding = "json"
 doc = "LOOKUP_REPLY：配对码查询成功，返回被控设备的公开信息与候选"
 
 [signaling.lookup_reply.fields]
-# ⚠ generator TODO：device 是**结构体**字段，`required = true` 目前只被解析、不参与生成
-#   （model.required_fields 只覆盖 string / bytes / list / enum，标量 0/false 才是合法值那种）。
-#   这里先把元数据立起来：等生成器支持「结构体字段非空」校验后，这一行会自动生效。
-#   在那之前由 e2e 兜底（断言 lookup_reply 一定带 device 且键集合等于 DeviceInfo），
-#   兜底位置见 protocol/README.md 第 7 节「已知缺口」。
+# device 是 required 结构体：三端都校验（C++ 解码器要求键存在并解出 DeviceInfo；
+# Go/Dart 的 Validate() 调用 DeviceInfo.Validate()，缺键回落成零值结构体即失败）。
+# 判据在 model.required_fields() 一处实现，wire 夹具的 missing 覆盖缺键反例（S-13）。
 device = { type = "DeviceInfo", required = true, doc = "被控设备公开信息（不含 addr / last_seen）" }
 candidates = { type = "list<Candidate>", doc = "被控设备候选地址列表" }
 expires_at_ms = { type = "u64", doc = "配对码/绑定过期时间（Unix 毫秒；0 = 无到期，自设码恒为 0）" }
@@ -1647,7 +1645,7 @@ expires_at_ms = { type = "u64", doc = "配对码/绑定过期时间（Unix 毫�
 id = 110
 direction = "server_to_client"
 encoding = "json"
-doc = "CONNECT_REPLY：会话建立成功，回显服务器分配的会话标识"
+doc = "CONNECT_REPLY：会话建立成功，回显客户端携带的会话标识"
 
 [signaling.connect_reply.fields]
 session_id = { type = "string", required = true, doc = "服务器确认的会话标识" }

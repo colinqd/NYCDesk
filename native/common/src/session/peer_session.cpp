@@ -127,8 +127,14 @@ Status PeerSession::Start(const protocol::Start& start) {
                     "START active_direction conflicts with the session already active", false);
     return Status::InvalidArgument;
   }
-  roles_ = start.roles;
-  active_direction_ = start.active_direction;
+  // 首值生效：空方向（老对端/重发）不能把已绑定的方向抹掉，否则第三条 START 就能翻转
+  // 控制方向，双方对「谁发帧、谁注入」的理解会不一致；roles 同理。
+  if (active_direction_.empty()) {
+    active_direction_ = start.active_direction;
+  }
+  if (roles_.empty()) {
+    roles_ = start.roles;
+  }
   phase_ = SessionPhase::Active;
   if (start_handler_) {
     // 回调在会话线程：与 InputStatsHandler 同一条纪律，回调内不得阻塞。

@@ -96,6 +96,52 @@ class HostSessionTest {
         assertTrue(await(host.listener.connected))
     }
 
+    /**
+     * F-09：慢握手（连上 TCP 却不发 ClientHello）不得阻塞第二个主控端。
+     *
+     * 旧实现 accept 线程同步 serve(client)，HostTls.handshake 最长 10s；未认证连接占住
+     * 握手就能让合法主控端在 backlog 里等到超时。
+     */
+    @Test
+    fun `慢握手占住连接时第二个主控端仍能连上`() {
+        val host = rig()
+        host.start()
+        val slow = java.net.Socket("127.0.0.1", host.listener.port)
+        try {
+            // 先让 accept 线程接到这条只建 TCP 的连接（不发 ClientHello）。
+            Thread.sleep(200)
+            val client = host.connect(timeoutMs = 2_500)
+            clients += client
+            val outcome = client.srpHandshake("ABCD2345", timeoutMs = 3_000)
+            assertTrue("慢握手不得阻塞第二个主控端，实际 $outcome", outcome is SessionClient.SrpResult.Ok)
+            assertTrue(await(host.listener.connected))
+        } finally {
+            slow.close()
+        }
+    }
+
+    /**
+     * F-09 的另一半：并发 accept 之后单会话语义仍要守住 —— 已有会话时第二条连接明确被拒，
+     * 不许两条会话并发写同一套 frames/input。
+     */
+    @Test
+    fun `已有会话时第二条连接被明确拒绝而不是并发写同一套状态`() {
+        val host = rig()
+        host.start()
+        val first = connect(host)
+        assertTrue(first.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(await(host.listener.connected))
+
+        val second = connect(host)
+        val outcome = second.srpHandshake("ABCD2345", 6_000)
+        assertTrue("第二条会话必须失败，实际 $outcome", outcome is SessionClient.SrpResult.Failed)
+        assertTrue(
+            "失败原因必须说清是已有会话：$outcome",
+            (outcome as SessionClient.SrpResult.Failed).reason.contains("SESSION_BUSY"),
+        )
+        assertTrue("第一条会话必须不受影响", host.session.isRunning)
+    }
+
     @Test
     fun `没有配对码时构造就失败，不留一个能监听的半成品`() {
         assertThrows(HostSessionException::class.java) {

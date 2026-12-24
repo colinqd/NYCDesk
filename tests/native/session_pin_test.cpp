@@ -15,6 +15,7 @@
 
 #include "fs_test_support.hpp"
 #include "mini_test.hpp"
+#include "pin_race_fixture.hpp"
 #include "nycdesk/common/hex.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/pin_store.hpp"
@@ -134,6 +135,23 @@ TEST(pin_store_record_never_overwrites) {
   std::string stored;
   CHECK_EQ(Read(store, &stored), Status::Ok);
   CHECK(stored == kStoredPin);
+  RemoveScratchDirectory(dir);
+}
+
+// NYCD-350 F-07：并发首连同一 pin 时，只有真正写入的那一方是 first_use。
+// 旧实现把 LoadOrCreate 的 matched 同时当 first_use，抢锁失败但比对通过的线程也会报
+// first_use=true（日志/语义把「别人写下的首次信任」误报成自己的）。
+TEST(pin_store_concurrent_record_same_pin_has_single_first_use) {
+  const std::filesystem::path dir = MakeScratchDirectory("session_pin_concurrent_first_use");
+  const std::string store = StorePath(dir);
+  constexpr int kThreads = 8;
+  const nycdesk::test::PinRaceOutcome race = nycdesk::test::RunConcurrentPinRace(
+      kThreads, [&store](int, bool* matched, bool* first_use) {
+        return RecordSessionPin(store, kStoredPin, matched, first_use);
+      });
+  CHECK_EQ(race.ok, kThreads);
+  CHECK_EQ(race.matched, kThreads);  // 同一 pin：所有线程都必须比对通过
+  CHECK_EQ(race.first_use, 1);       // 首次信任只有写下去的那一方
   RemoveScratchDirectory(dir);
 }
 

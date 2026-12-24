@@ -73,6 +73,25 @@ inline bool Utf8ToWide(std::string_view utf8, std::vector<wchar_t>* out) {
   return true;
 }
 
+// 桌面句柄的名字（GetUserObjectInformation(UOI_NAME)）。空 = 读不到。
+// 两个助手各写过一份（一份 UTF-8 转换、一份 ASCII 折叠）；桌面名只有 Default/Winlogon
+// 这类 ASCII，收敛到一处（NYCD-352 F-10）。
+inline std::string DesktopNameOf(HANDLE desktop) {
+  if (desktop == nullptr) {
+    return std::string();
+  }
+  wchar_t buffer[128] = L"";
+  DWORD needed = 0;
+  if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed) == FALSE) {
+    return std::string();
+  }
+  std::string name;
+  for (const wchar_t* p = buffer; *p != 0; ++p) {
+    name.push_back(*p < 128 ? static_cast<char>(*p) : '?');
+  }
+  return name;
+}
+
 // 「<做什么>（win32=<码>）<系统消息>」。系统消息由 FormatMessage 给，末尾的换行与空格去掉。
 inline std::string Win32Text(const char* what, DWORD code) {
   wchar_t buffer[192] = L"";

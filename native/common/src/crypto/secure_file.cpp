@@ -99,34 +99,20 @@ bool Utf8ToWide(const std::string& text, std::wstring* out) {
 //   (A;;FA;;;SY) LocalSystem FULL（服务/备份需要）
 //   (A;;FR;;;BA) Administrators 只读（排障可读，不能改）
 //
-// 只在 Windows 的临时文件路径上调用（写完再设 DACL）。POSIX 的临时文件创建时就是 0600，
-// 不再有「写完才 chmod」的窗口（NYCD-350 F-04）。
-Status RestrictToCurrentUser(const std::string& path) {
-  std::wstring wide;
-  if (!Utf8ToWide(path, &wide)) {
+// 在**创建临时文件时**就通过 SECURITY_ATTRIBUTES 带上（NYCD-350 F-04）：先按父目录
+// 继承 ACL 建出来、写完再 SetNamedSecurityInfoW 的旧做法，在 ProgramData 这类
+// 「Users 可读」的父目录下会留一个同机其他用户可读的窗口（崩溃残留则长期可读）。
+// POSIX 的临时文件创建时就是 0600，同一口径。
+Status BuildRestrictedDescriptor(PSECURITY_DESCRIPTOR* out) {
+  if (out == nullptr) {
     return Status::InvalidArgument;
   }
-
-  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  *out = nullptr;
   if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(
-          L"D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FR;;;BA)", SDDL_REVISION_1, &descriptor, nullptr)) {
+          L"D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FR;;;BA)", SDDL_REVISION_1, out, nullptr)) {
     return Status::IoError;
   }
-  BOOL dacl_present = FALSE;
-  BOOL dacl_defaulted = FALSE;
-  PACL dacl = nullptr;
-  Status result = Status::IoError;
-  if (::GetSecurityDescriptorDacl(descriptor, &dacl_present, &dacl, &dacl_defaulted) &&
-      dacl_present != FALSE && dacl != nullptr) {
-    const DWORD applied = ::SetNamedSecurityInfoW(
-        wide.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-        nullptr, nullptr, dacl, nullptr);
-    if (applied == ERROR_SUCCESS) {
-      result = Status::Ok;
-    }
-  }
-  ::LocalFree(descriptor);
-  return result;
+  return Status::Ok;
 }
 #endif
 
@@ -315,32 +301,46 @@ Status WriteFileAtomically(const std::string& path, std::string_view content) {
   }
 
 #if defined(_WIN32)
-  {
-    std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-      return Status::IoError;
-    }
-    if (!content.empty()) {
-      output.write(content.data(), static_cast<std::streamsize>(content.size()));
-    }
-    output.flush();
-    if (!output) {
-      output.close();
-      RemoveQuietly(temp_path);
-      return Status::IoError;
-    }
-    output.close();
-    if (!output) {
-      RemoveQuietly(temp_path);
-      return Status::IoError;
-    }
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  const Status built = BuildRestrictedDescriptor(&descriptor);
+  if (!IsOk(built)) {
+    return built;
   }
-
-  // 先收窄再替换：目标路径上永远不会出现一个「权限还没设好」的窗口。
-  const Status permissions = RestrictToCurrentUser(temp_path);
-  if (!IsOk(permissions)) {
+  std::wstring wide_temp;
+  if (!Utf8ToWide(temp_path, &wide_temp)) {
+    ::LocalFree(descriptor);
+    return Status::InvalidArgument;
+  }
+  SECURITY_ATTRIBUTES attributes{};
+  attributes.nLength = sizeof(attributes);
+  attributes.lpSecurityDescriptor = descriptor;
+  attributes.bInheritHandle = FALSE;
+  // CREATE_NEW = O_CREAT|O_EXCL：不复用/截断别人预建的同名临时文件。
+  const HANDLE handle = ::CreateFileW(wide_temp.c_str(), GENERIC_WRITE, 0, &attributes, CREATE_NEW,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+  ::LocalFree(descriptor);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return Status::IoError;
+  }
+  bool write_ok = true;
+  std::size_t offset = 0;
+  while (offset < content.size()) {
+    const std::size_t remaining = content.size() - offset;
+    const DWORD chunk = static_cast<DWORD>(remaining > (1u << 20) ? (1u << 20) : remaining);
+    DWORD written = 0;
+    if (::WriteFile(handle, content.data() + offset, chunk, &written, nullptr) == FALSE ||
+        written == 0) {
+      write_ok = false;
+      break;
+    }
+    offset += written;
+  }
+  if (::CloseHandle(handle) == FALSE) {
+    write_ok = false;
+  }
+  if (!write_ok) {
     RemoveQuietly(temp_path);
-    return permissions;
+    return Status::IoError;
   }
 
   const Status replaced = ReplaceAtomically(temp_path, path);

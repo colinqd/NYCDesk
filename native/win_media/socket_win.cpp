@@ -57,7 +57,7 @@ NetError ClassifyWsa(int code) {
   }
 }
 
-bool WaitReady(NetHandle handle, bool writable, std::uint32_t timeout_ms) {
+NetWaitResult WaitReady(NetHandle handle, bool writable, std::uint32_t timeout_ms) {
   const SOCKET socket_handle = static_cast<SOCKET>(handle);
   fd_set read_set;
   fd_set write_set;
@@ -69,7 +69,13 @@ bool WaitReady(NetHandle handle, bool writable, std::uint32_t timeout_ms) {
   timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
   const int ready = writable ? ::select(0, nullptr, &write_set, nullptr, &timeout)
                              : ::select(0, &read_set, nullptr, nullptr, &timeout);
-  return ready > 0;
+  if (ready > 0) {
+    return NetWaitResult::kReady;
+  }
+  if (ready == 0) {
+    return NetWaitResult::kTimeout;
+  }
+  return NetWaitResult::kError;  // SOCKET_ERROR：句柄失效等，不能当成超时
 }
 
 void SetOption(SOCKET handle, int level, int name, int value) {
@@ -114,9 +120,10 @@ Status ConnectTcp(const char* host, std::uint16_t port, std::uint32_t timeout_ms
       ::closesocket(handle);
       return ClassifyWsa(code) == NetError::kTimedOut ? Status::Timeout : Status::IoError;
     }
-    if (!WaitReady(static_cast<NetHandle>(handle), true, timeout_ms)) {
+    const NetWaitResult waited = WaitReady(static_cast<NetHandle>(handle), true, timeout_ms);
+    if (waited != NetWaitResult::kReady) {
       ::closesocket(handle);
-      return Status::Timeout;
+      return waited == NetWaitResult::kError ? Status::IoError : Status::Timeout;
     }
     int error = 0;
     int length = static_cast<int>(sizeof(error));

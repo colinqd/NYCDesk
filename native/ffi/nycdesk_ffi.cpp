@@ -170,7 +170,9 @@ struct State {
   std::atomic<bool> stop_requested{false};
   std::condition_variable session_done;
 
-  LocalInputSource* input{nullptr};
+  // shared_ptr：nycdesk_input_release_all 与并发 enable(0)/destroy 各自持有一份引用，
+  // 解锁后调用 Stop/ReleaseAll 时对象不会在另一条线程里被 delete（NYCD-351 N-06）。
+  std::shared_ptr<LocalInputSource> input{nullptr};
   // v1.5 锁定态：Raw Input 的鼠标位移直送会话（不经过 Dart），键盘在 sink 里丢弃。
   std::atomic<bool> forward_relative{false};
   // 采集是否是本模式启动的：只有本模式启动的才由本模式停，否则会把调用方自己的采集掐掉。
@@ -500,13 +502,17 @@ void ReleaseTexture(State* state) noexcept {
 }
 
 void ReleaseInput(State* state) noexcept {
-  if (state->input == nullptr) {
+  std::shared_ptr<LocalInputSource> source;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    source.swap(state->input);
+  }
+  if (source == nullptr) {
     return;
   }
-  state->input->Stop();
-  state->input->ReleaseAll();
-  delete state->input;
-  state->input = nullptr;
+  // Stop/ReleaseAll 会经 sink 回调，必须在锁外调用（回调要同一把锁）。
+  source->Stop();
+  source->ReleaseAll();
 }
 
 void FinishSession(const std::shared_ptr<State>& state) noexcept {
@@ -2236,7 +2242,7 @@ void nycdesk_renderer_destroy(NycdeskRenderer renderer) {
   try {
     auto* self = reinterpret_cast<VideoRenderer*>(renderer);
     self->Shutdown();
-    delete self;
+    nycdesk::ffi_platform::DestroyRenderer(self);
   } catch (...) {
   }
 }
@@ -2346,21 +2352,29 @@ int32_t nycdesk_input_enable(NycdeskInstance* instance, int32_t enable) {
         return NYCDESK_ERR_BUSY;
       }
     }
-    LocalInputSource* source = nullptr;
-    const Status created = nycdesk::media::CreateLocalInputSource(&source);
-    if (!nycdesk::IsOk(created) || source == nullptr) {
+    LocalInputSource* raw = nullptr;
+    const Status created = nycdesk::media::CreateLocalInputSource(&raw);
+    if (!nycdesk::IsOk(created) || raw == nullptr) {
       return ToFfi(created);
     }
+    std::shared_ptr<LocalInputSource> source(raw);
     // Start 之后采集线程可能立刻回调；持锁调用会与 sink 抢同一把锁，必须锁外启动。
     const Status started = source->Start(&InputSink, instance->state.get());
     if (!nycdesk::IsOk(started)) {
-      delete source;
       SetError(instance->state, ToFfi(started), "本地输入采集启动失败");
       return ToFfi(started);
     }
+    bool installed = false;
     {
       std::lock_guard<std::mutex> lock(instance->state->mutex);
-      instance->state->input = source;
+      if (instance->state->input == nullptr) {
+        instance->state->input = source;
+        installed = true;
+      }
+    }
+    if (!installed) {
+      source->Stop();
+      return NYCDESK_ERR_BUSY;
     }
     return NYCDESK_OK;
   } catch (...) {
@@ -2428,24 +2442,31 @@ int32_t nycdesk_input_forward_relative(NycdeskInstance* instance, int32_t enable
         return NYCDESK_OK;
       }
     }
-    LocalInputSource* source = nullptr;
-    const Status created = nycdesk::media::CreateLocalInputSource(&source);
-    if (!nycdesk::IsOk(created) || source == nullptr) {
+    LocalInputSource* raw = nullptr;
+    const Status created = nycdesk::media::CreateLocalInputSource(&raw);
+    if (!nycdesk::IsOk(created) || raw == nullptr) {
       state->forward_relative.store(false);
       SetError(instance->state, ToFfi(created), "本地输入采集启动失败");
       return ToFfi(created);
     }
+    std::shared_ptr<LocalInputSource> source(raw);
     const Status started = source->Start(&InputSink, state);
     if (!nycdesk::IsOk(started)) {
-      delete source;
       state->forward_relative.store(false);
       SetError(instance->state, ToFfi(started), "本地输入采集启动失败");
       return ToFfi(started);
     }
+    bool installed = false;
     {
       std::lock_guard<std::mutex> lock(state->mutex);
-      state->input = source;
-      state->forward_relative_started_input = true;
+      if (state->input == nullptr) {
+        state->input = source;
+        state->forward_relative_started_input = true;
+        installed = true;
+      }
+    }
+    if (!installed) {
+      source->Stop();
     }
     return NYCDESK_OK;
   } catch (...) {
@@ -2457,7 +2478,7 @@ void nycdesk_input_release_all(NycdeskInstance* instance) {
   if (instance == nullptr) {
     return;
   }
-  LocalInputSource* source = nullptr;
+  std::shared_ptr<LocalInputSource> source;
   {
     std::lock_guard<std::mutex> lock(instance->state->mutex);
     source = instance->state->input;
@@ -2472,11 +2493,12 @@ int32_t nycdesk_input_capturing(NycdeskInstance* instance) {
   if (instance == nullptr) {
     return 0;
   }
-  std::lock_guard<std::mutex> lock(instance->state->mutex);
-  if (instance->state->input == nullptr) {
-    return 0;
+  std::shared_ptr<LocalInputSource> source;
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    source = instance->state->input;
   }
-  return instance->state->input->capturing() ? 1 : 0;
+  return source != nullptr && source->capturing() ? 1 : 0;
 }
 
 int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t kind, uint16_t x_norm,
@@ -2634,8 +2656,13 @@ int32_t nycdesk_send_text(NycdeskInstance* instance, const char* utf8, uint32_t 
 namespace {
 
 // 拿桥：调用方随后只调它的线程安全 Request*（内部互斥），不碰会话线程状态。
+// 会话没在跑时返回空：桥在会话结束后仍挂在 State 上，但请求入队也永远等不到应答
+// （NYCD-351 N-18）。
 std::shared_ptr<nycdesk::session::FileManagerBridge> FileManagerBridgeOf(
     const std::shared_ptr<State>& state) {
+  if (!state->session_running.load()) {
+    return nullptr;
+  }
   std::lock_guard<std::mutex> lock(state->mutex);
   return state->file_manager;
 }
@@ -2857,7 +2884,14 @@ int32_t nycdesk_audio_status(NycdeskInstance* instance, NycdeskAudioStatus* out)
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
-  if (out == nullptr || out->struct_size < sizeof(NycdeskAudioStatus)) {
+  if (out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  // 结构体只在末尾追加字段：按 offsetof 前缀阈值判最小尺寸，旧调用方不会因 DLL 变新失败。
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskAudioStatus, error_code) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
   try {
@@ -2928,7 +2962,13 @@ int32_t nycdesk_host_audio_status(NycdeskInstance* instance, NycdeskHostAudioSta
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
-  if (out == nullptr || out->struct_size < sizeof(NycdeskHostAudioStatus)) {
+  if (out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskHostAudioStatus, error_code) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
   try {
@@ -3212,13 +3252,30 @@ int32_t nycdesk_transfer_snapshot(NycdeskInstance* instance, NycdeskTransferInfo
   if (instance == nullptr || out == nullptr) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
-  if (out->struct_size != sizeof(NycdeskTransferInfo)) {
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskTransferInfo, transferred) + sizeof(std::uint64_t);
+  if (reported < kBaseSize) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
   const std::shared_ptr<State> state = instance->state;
   std::lock_guard<std::mutex> lock(state->mutex);
-  *out = state->transfer_snapshot;
-  out->struct_size = sizeof(NycdeskTransferInfo);
+  const NycdeskTransferInfo& info = state->transfer_snapshot;
+  out->id = info.id;
+  out->event = info.event;
+  out->outcome = info.outcome;
+  out->outgoing = info.outgoing;
+  out->total = info.total;
+  out->transferred = info.transferred;
+  constexpr std::size_t kRateEnd =
+      offsetof(NycdeskTransferInfo, rate_bps) + sizeof(std::uint64_t);
+  if (reported >= kRateEnd) {
+    out->rate_bps = info.rate_bps;
+  }
+  constexpr std::size_t kPausedEnd = offsetof(NycdeskTransferInfo, paused) + sizeof(std::int32_t);
+  if (reported >= kPausedEnd) {
+    out->paused = info.paused;
+  }
   return NYCDESK_OK;
 }
 
@@ -3241,29 +3298,38 @@ int32_t nycdesk_clipboard_status(NycdeskInstance* instance, NycdeskClipboardStat
   if (instance == nullptr || out == nullptr) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
-  if (out->struct_size != sizeof(NycdeskClipboardStatus)) {
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskClipboardStatus, applied_seq) + sizeof(std::uint32_t);
+  if (reported < kBaseSize) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
   const std::shared_ptr<State> state = instance->state;
   const std::shared_ptr<nycdesk::session::ClipboardBridge> bridge = ClipboardBridgeOf(state);
-  NycdeskClipboardStatus status{};
-  status.struct_size = sizeof(NycdeskClipboardStatus);
+  out->local_available = 0;
+  out->has_remote = 0;
+  out->remote_seq = 0;
+  out->remote_formats = 0;
+  out->remote_sensitive = 0;
+  out->pending_ready = 0;
+  out->assembling_total = 0;
+  out->assembling_received = 0;
+  out->applied_seq = 0;
   if (bridge) {
     const nycdesk::session::ClipboardBridge::Snapshot snapshot = bridge->Get();
-    status.local_available = snapshot.local_available ? 1 : 0;
-    status.has_remote = snapshot.has_remote ? 1 : 0;
-    status.remote_seq = snapshot.remote_seq;
-    status.remote_formats = snapshot.remote_formats;
-    status.remote_sensitive = snapshot.remote_sensitive ? 1 : 0;
-    status.pending_ready = snapshot.pending_ready ? 1 : 0;
-    status.assembling_total = snapshot.assembling_total;
-    status.assembling_received = snapshot.assembling_received;
-    status.applied_seq = snapshot.applied_seq;
+    out->local_available = snapshot.local_available ? 1 : 0;
+    out->has_remote = snapshot.has_remote ? 1 : 0;
+    out->remote_seq = snapshot.remote_seq;
+    out->remote_formats = snapshot.remote_formats;
+    out->remote_sensitive = snapshot.remote_sensitive ? 1 : 0;
+    out->pending_ready = snapshot.pending_ready ? 1 : 0;
+    out->assembling_total = snapshot.assembling_total;
+    out->assembling_received = snapshot.assembling_received;
+    out->applied_seq = snapshot.applied_seq;
     std::lock_guard<std::mutex> lock(state->mutex);
     state->clipboard_hint = snapshot.remote_hint;
     state->clipboard_detail = snapshot.detail;
   }
-  *out = status;
   return NYCDESK_OK;
 }
 

@@ -31,6 +31,12 @@ inline FrameStats MeasureFrameStats(const std::uint32_t* pixels, std::uint32_t w
   return stats;
 }
 
+// 全黑帧判据只在**普通桌面**上生效：安全桌面上 BitBlt 必然全黑，那是采集路径的固有属性，
+// 不是故障（NYCD-352 F-10 从 lock_helper_win.cpp 抽出）。
+inline bool IsBlackFrameFailure(double spread, bool secure_desktop, double threshold) noexcept {
+  return !secure_desktop && spread < threshold;
+}
+
 }  // namespace unlock
 }  // namespace nycdesk
 

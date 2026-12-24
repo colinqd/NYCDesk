@@ -20,7 +20,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include "x11_display_opener.hpp"
 #include "x11_internal.hpp"
+#include "x11_io_guard.hpp"
 
 namespace nycdesk {
 namespace linux_media {
@@ -63,12 +65,20 @@ int OpenRenderNode(char* node, std::size_t capacity) noexcept {
 }  // namespace
 
 Status ProbeX11Capture() noexcept {
-  Display* display = XOpenDisplay(nullptr);
+  InstallXioHandler();
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    NoteDetail("X IO error during probe");
+    return Status::NotSupported;
+  }
+  Display* display = OpenDisplayOnce();
   if (display == nullptr) {
     // DISPLAY 未设置，或 X server 拒绝连接。两者都是「本机现在抓不了屏」。
     NoteDetail("XOpenDisplay failed");
     return Status::NotSupported;
   }
+  // 真发一次请求再关：只 XOpenDisplay 成功不代表连接还能用（X server 可能刚消失）。
+  XSync(display, False);
   XCloseDisplay(display);
   NoteDetail("x11 ok");
   return Status::Ok;
@@ -145,7 +155,13 @@ Status ProbeVaapiEncoder() noexcept {
 Status ProbeXTestInjection() noexcept {
   // 真的开一条 X 连接去问扩展：容器里 libXtst 链上了不代表这台机器的 X server 有它
   // （远程 X、最小化 Xvfb、部分 Wayland 转发的 X 都没有）。
-  Display* display = XOpenDisplay(nullptr);
+  InstallXioHandler();
+  XioGuard guard;
+  if (sigsetjmp(*guard.buffer(), 1) != 0) {
+    NoteDetail("X IO error during probe");
+    return Status::NotSupported;
+  }
+  Display* display = OpenDisplayOnce();
   if (display == nullptr) {
     NoteDetail("XOpenDisplay failed (no DISPLAY / server refused)");
     return Status::NotSupported;

@@ -423,7 +423,9 @@ class MainActivity : Activity() {
     internal val filePanel: LinearLayout? get() = filePane.panel
     /// SAF 选文件后的打开 + 建源在后台线程做：`openFileDescriptor` 是 I/O，主线程碰它就是
     /// 一次 StrictMode 违规（NYCD-100 的同一类病）。
-    private val fileIo: ExecutorService = Executors.newSingleThreadExecutor()
+    private val fileIo: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "nycdesk-file-io").apply { isDaemon = true }
+    }
     // 被控端设备 id（短指纹显示用）：扫码/配对回包里拿到，断开就清。
     internal var peerDeviceId: String? = null
     // COL-86：「发出过 down、还没 up」的远端按键账本。任何中断都靠它判断要不要清空远端。
@@ -1722,6 +1724,7 @@ class MainActivity : Activity() {
         videoDiagHandler.removeCallbacks(videoDiagTick)
         cameraWatchHandler.removeCallbacks(cameraWatchTick)
         inputExecutor.shutdownNow()
+        fileIo.shutdownNow()
         super.onDestroy()
     }
 

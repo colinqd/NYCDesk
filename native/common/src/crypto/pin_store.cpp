@@ -79,11 +79,15 @@ Status LoadNormalized(const std::string& path, std::string* out) {
 
 }  // namespace
 
-Status LoadOrCreate(const std::string& path, std::string_view observed_hex, bool* matched) {
+Status LoadOrCreate(const std::string& path, std::string_view observed_hex, bool* matched,
+                    bool* created) {
   if (matched == nullptr) {
     return Status::InvalidArgument;
   }
   *matched = false;
+  if (created != nullptr) {
+    *created = false;
+  }
   std::string observed;
   Status status = NormalizePin(observed_hex, &observed);
   if (!IsOk(status)) {
@@ -121,6 +125,9 @@ Status LoadOrCreate(const std::string& path, std::string_view observed_hex, bool
     return status;
   }
   *matched = true;  // 首次信任
+  if (created != nullptr) {
+    *created = true;  // 只有真正写入的这一方才是首次信任
+  }
   return Status::Ok;
 }
 

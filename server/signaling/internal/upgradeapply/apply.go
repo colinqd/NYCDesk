@@ -708,14 +708,23 @@ type ProbeHealth struct {
 	EntryAddr    string
 	RelayAddr    string
 	HTTP         *http.Client
-	Timeout      time.Duration
+	// Timeout 是单次探针的超时（HTTP 请求与 TCP 拨号/读写的 deadline）；<=0 用 5s。
+	// 它必须真正生效：以前字段被忽略、三处都写死 5s，配置项只是装饰（S-15③）。
+	Timeout time.Duration
+}
+
+func (p ProbeHealth) timeout() time.Duration {
+	if p.Timeout > 0 {
+		return p.Timeout
+	}
+	return 5 * time.Second
 }
 
 func (p ProbeHealth) client() *http.Client {
 	if p.HTTP != nil {
 		return p.HTTP
 	}
-	return &http.Client{Timeout: 5 * time.Second}
+	return &http.Client{Timeout: p.timeout()}
 }
 
 func (p ProbeHealth) Signaling(ctx context.Context) error {
@@ -735,7 +744,7 @@ func (p ProbeHealth) Signaling(ctx context.Context) error {
 }
 
 func (p ProbeHealth) Entry(ctx context.Context) error {
-	return dialOnce(ctx, p.EntryAddr, nil)
+	return dialOnce(ctx, p.EntryAddr, p.timeout(), nil)
 }
 
 // Relay 写一行中继前导，期望拿到 `ERR bad_token`。
@@ -744,7 +753,7 @@ func (p ProbeHealth) Entry(ctx context.Context) error {
 // 反过来 `OK` 需要一个真票据，而为了健康检查去签一张票，等于让检查自己变成一个
 // 能开会话的东西。错误码是这条路径上最强的"我还活着"证据。
 func (p ProbeHealth) Relay(ctx context.Context) error {
-	return dialOnce(ctx, p.RelayAddr, func(conn net.Conn) error {
+	return dialOnce(ctx, p.RelayAddr, p.timeout(), func(conn net.Conn) error {
 		if _, err := conn.Write([]byte("NYCDESK-RELAY/1 host healthcheck invalid-token\n")); err != nil {
 			return err
 		}
@@ -759,15 +768,21 @@ func (p ProbeHealth) Relay(ctx context.Context) error {
 	})
 }
 
-func dialOnce(ctx context.Context, addr string, handshake func(net.Conn) error) error {
-	dialer := net.Dialer{Timeout: 3 * time.Second}
+func dialOnce(ctx context.Context, addr string, timeout time.Duration, handshake func(net.Conn) error) error {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	dialTimeout := 3 * time.Second
+	if timeout < dialTimeout {
+		dialTimeout = timeout
+	}
+	dialer := net.Dialer{Timeout: dialTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	_ = conn.SetDeadline(deadline)
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if handshake == nil {
 		return nil
 	}

@@ -148,6 +148,31 @@ TEST(log_event_summary_is_human_readable) {
   CHECK(summary.find("dropped=0") != std::string::npos);
 }
 
+// NYCD-350 F-13：摘要是一行一条，对端可控文本里的换行/控制字符必须转义，不能破坏
+// 单行格式或伪造一行摘要；JSON 路径保持原样（由 json::Write 转义）。
+TEST(log_event_summary_escapes_control_characters) {
+  Event event("session.error");
+  event.Text("detail", "a\nb\rc\td\x01");
+  const std::string summary = event.ToSummary();
+  CHECK(summary.find('\n') == std::string::npos);
+  CHECK(summary.find('\r') == std::string::npos);
+  CHECK(summary.find("detail=a\\x0ab\\x0dc\\x09d\\x01") != std::string::npos);
+
+  const std::string json = event.ToJson();
+  CHECK(json.find("\\n") != std::string::npos);
+  CHECK(json.find("\\u0001") != std::string::npos);
+
+  std::ostringstream out;
+  EventSink sink(out);
+  sink.Write(event);
+  const std::string text = out.str();
+  const std::size_t first_newline = text.find('\n');
+  CHECK(first_newline != std::string::npos);
+  // 恰好两行：JSON 行 + 摘要行（注入的换行没有多出一行）。
+  CHECK_EQ(text.size() - 1, text.rfind('\n'));
+  CHECK_EQ(text.find('\n', first_newline + 1), text.size() - 1);
+}
+
 TEST(log_event_sink_writes_json_then_summary) {
   std::ostringstream out;
   EventSink sink(out);

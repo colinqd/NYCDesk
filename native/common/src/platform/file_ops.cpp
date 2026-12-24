@@ -342,6 +342,57 @@ Status OpenFile(const std::string& path, FileOpenMode mode, std::FILE** file,
 #endif
 }
 
+Status QueryEntryInfo(const std::string& path, EntryInfo* info) {
+  if (info == nullptr || path.empty()) {
+    return Status::InvalidArgument;
+  }
+  *info = EntryInfo{};
+#if defined(_WIN32)
+  const std::wstring wide = ToWide(path);
+  if (wide.empty()) {
+    return Status::InvalidArgument;
+  }
+  // OPEN_REPARSE_POINT 打开的是目录项本身：悬空链接也能打开，且能问出 reparse tag。
+  HANDLE handle = ::CreateFileW(wide.c_str(), FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    const DWORD error = ::GetLastError();
+    const Status classified = ClassifyWin32(error);
+    if (classified == Status::NotFound) {
+      return Status::Ok;
+    }
+    return classified;
+  }
+  FILE_ATTRIBUTE_TAG_INFO tag{};
+  const BOOL ok = ::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag, sizeof(tag));
+  ::CloseHandle(handle);
+  if (!ok) {
+    return Status::IoError;
+  }
+  info->exists = true;
+  info->is_dir = (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  info->is_reparse = (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+                     (tag.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
+                      tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT);
+  return Status::Ok;
+#else
+  struct ::stat entry {};
+  if (::lstat(path.c_str(), &entry) != 0) {
+    const int error = errno;
+    if (error == ENOENT || error == ENOTDIR) {
+      return Status::Ok;
+    }
+    return ClassifyErrno(error);
+  }
+  info->exists = true;
+  info->is_reparse = S_ISLNK(entry.st_mode);
+  info->is_dir = S_ISDIR(entry.st_mode);
+  return Status::Ok;
+#endif
+}
+
 Status MoveFileNoReplace(const std::string& from, const std::string& to) {
 #if defined(_WIN32)
   const std::wstring source = ToWide(from);

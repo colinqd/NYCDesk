@@ -11,9 +11,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <utility>
 
@@ -28,9 +25,32 @@ namespace nycdesk {
 namespace session {
 namespace {
 
-namespace fs = std::filesystem;
-
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
+
+void UpsertPublishedTask(std::vector<FileTask>& tasks, const FileTask& task) {
+  for (auto& item : tasks) {
+    if (item.transfer_id == task.transfer_id) {
+      item = task;
+      return;
+    }
+  }
+  tasks.push_back(task);
+  while (tasks.size() > kFileChannelMaxRetainedTasks) {
+    bool erased = false;
+    for (auto it = tasks.begin(); it != tasks.end(); ++it) {
+      if (it->state == protocol::FileTaskState::Done ||
+          it->state == protocol::FileTaskState::Failed ||
+          it->state == protocol::FileTaskState::Cancelled) {
+        tasks.erase(it);
+        erased = true;
+        break;
+      }
+    }
+    if (!erased) {
+      break;
+    }
+  }
+}
 
 void SleepMs(std::uint32_t ms) {
   std::this_thread::sleep_for(std::chrono::milliseconds(ms));
@@ -38,10 +58,6 @@ void SleepMs(std::uint32_t ms) {
 
 constexpr std::uint64_t kDropLogWindowMs = 1000;
 constexpr std::uint32_t kDropLogBurst = 5;
-
-std::string_view TaskStateName(protocol::FileTaskState state) {
-  return protocol::FileTaskStateName(state);
-}
 
 // 速率：滑动窗口（最近 1 秒的字节增量）。窗口内没有样本时返回 0（= 未知/暂停），
 // 而不是拿"上一次的速率"继续显示 —— 暂停之后界面还写着 12 MB/s 是最坏的一种假状态。
@@ -153,26 +169,35 @@ FileChannelSession::FileChannelSession(transport::Channel& channel, Clock& clock
       }
       Publish(task, false);
     });
-    receiver->set_result_handler([this, raw_receiver](const FileReceiveResult& result) {
-      // 结果回调里拿不到 transfer_id（Deliver 已经清空），只能按名字 + 方向找最近的任务。
-      // 名字在同一个连接里可能重复（同名文件两次），所以优先用"状态仍是 Active 且同名"的那条。
-      for (auto& entry : tasks_) {
-        FileTask& task = entry.second;
-        if (task.sending || task.name != result.name) {
-          continue;
+    receiver->set_result_handler([this](const FileReceiveResult& result) {
+      // 结果按 transfer_id 归属：同名文件并发时按名字找会记到另一条任务上（S-13）。
+      FileTask* matched = nullptr;
+      if (!result.transfer_id.empty()) {
+        matched = FindTask(result.transfer_id);
+      }
+      if (matched == nullptr) {
+        for (auto& entry : tasks_) {
+          FileTask& task = entry.second;
+          if (task.sending || task.name != result.name) {
+            continue;
+          }
+          if (task.state == protocol::FileTaskState::Done ||
+              task.state == protocol::FileTaskState::Failed ||
+              task.state == protocol::FileTaskState::Cancelled) {
+            continue;
+          }
+          matched = &task;
+          break;
         }
-        if (task.state == protocol::FileTaskState::Done ||
-            task.state == protocol::FileTaskState::Failed ||
-            task.state == protocol::FileTaskState::Cancelled) {
-          continue;
-        }
-        task.transferred = result.ok ? result.size : task.transferred;
-        task.state = result.ok ? protocol::FileTaskState::Done : protocol::FileTaskState::Failed;
+      }
+      if (matched != nullptr && !matched->sending) {
+        matched->transferred = result.ok ? result.size : matched->transferred;
+        matched->state =
+            result.ok ? protocol::FileTaskState::Done : protocol::FileTaskState::Failed;
         if (!result.ok) {
-          task.error_code = result.error.empty() ? "FILE_IO_ERROR" : result.error;
+          matched->error_code = result.error.empty() ? "FILE_IO_ERROR" : result.error;
         }
-        Publish(task, true);
-        break;
+        Publish(*matched, true);
       }
       if (receive_result_sink_) {
         try {
@@ -315,6 +340,23 @@ bool FileChannelSession::Pause(std::string_view transfer_id) {
       return true;
     }
   }
+  for (auto& receiver : receivers_) {
+    if (receiver->active() && receiver->transfer_id() == transfer_id) {
+      // 接收侧暂停：本地停发新信用（对端窗口耗尽后自然停下），同时通知对端发送端。
+      receiver->Pause();
+      FileTask& task = UpsertTask(transfer_id);
+      task.state = protocol::FileTaskState::Paused;
+      task.rate_bps = 0;
+      Publish(task, true);
+      protocol::FileTaskControl control{};
+      control.transfer_id = std::string(transfer_id);
+      control.action = protocol::FileTaskAction::Pause;
+      const std::string body = protocol::EncodeFileTaskControl(control);
+      (void)channel_.SendMessage(
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+      return true;
+    }
+  }
   return false;
 }
 
@@ -324,6 +366,22 @@ bool FileChannelSession::Resume(std::string_view transfer_id) {
       slot->paused = false;
       slot->last_sample_ms = 0;
       slot->sender->ResetStreamTimeout();
+      FileTask& task = UpsertTask(transfer_id);
+      task.state = protocol::FileTaskState::Active;
+      Publish(task, true);
+      protocol::FileTaskControl control{};
+      control.transfer_id = std::string(transfer_id);
+      control.action = protocol::FileTaskAction::Resume;
+      const std::string body = protocol::EncodeFileTaskControl(control);
+      (void)channel_.SendMessage(
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+      return true;
+    }
+  }
+  for (auto& receiver : receivers_) {
+    if (receiver->active() && receiver->transfer_id() == transfer_id) {
+      // 接收侧继续：先补一条 accept 把窗口重新打开，再通知对端发送端恢复。
+      receiver->Resume();
       FileTask& task = UpsertTask(transfer_id);
       task.state = protocol::FileTaskState::Active;
       Publish(task, true);
@@ -420,15 +478,10 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       }
       break;
     }
-    case protocol::FileMessageKind::Resume: {
-      protocol::FileResume message{};
-      if (IsOk(protocol::DecodeFileResumeEx(text, &message))) {
-        HandleResume(message);
-      } else {
-        LogDropped("file_resume", root);
-      }
+    case protocol::FileMessageKind::Resume:
+      // file_resume 当前不发送也不处理：跨会话自动续传未实现（见头文件），同名文件重发时
+      // 靠接收端 .part 实际长度续传。收到时忽略，不建任务。
       break;
-    }
     case protocol::FileMessageKind::TaskStatus: {
       protocol::FileTaskStatus message{};
       if (IsOk(protocol::DecodeFileTaskStatusEx(text, &message))) {
@@ -483,9 +536,26 @@ void FileChannelSession::HandleOffer(const protocol::FileOffer& offer) {
     }
     return;
   }
+  // 同一 transfer_id 的重发是续传/重试：先放弃旧接收槽（保留 .part），再按新 offer 重开。
+  // 否则同名检查会把它当成并发冲突回 Busy，续传路径永远走不到。
+  for (auto& slot : receivers_) {
+    if (slot->active() && slot->transfer_id() == offer.transfer_id) {
+      slot->Abandon("superseded by a new offer");
+    }
+  }
   FileTransferReceiver* receiver = IdleReceiver();
   if (receiver == nullptr) {
     // 池满：如实回 Busy（可重试），而不是静默丢弃 —— 丢弃会让发送端等到超时。
+    protocol::FileReject reject{};
+    reject.transfer_id = offer.transfer_id;
+    reject.reason = protocol::FileRejectReason::Busy;
+    const std::string body = protocol::EncodeFileReject(reject);
+    (void)channel_.SendMessage(
+        MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+    return;
+  }
+  if (ReceiverNameActive(offer.name)) {
+    // 同名并发会打开同一个 .part 交错写入（S-08）：直接回 Busy，让用户稍后重试。
     protocol::FileReject reject{};
     reject.transfer_id = offer.transfer_id;
     reject.reason = protocol::FileRejectReason::Busy;
@@ -518,12 +588,14 @@ void FileChannelSession::HandleOffer(const protocol::FileOffer& offer) {
 }
 
 bool FileChannelSession::AcceptOffer(std::string_view transfer_id, const std::string& directory) {
-  const auto fail = [this](const std::string& name, const std::string& error) {
+  const auto fail = [this](const std::string& id, const std::string& name,
+                           const std::string& error) {
     if (!receive_result_sink_) {
       return;
     }
     FileReceiveResult result;
     result.ok = false;
+    result.transfer_id = id;
     result.name = name;
     result.error = error;
     try {
@@ -533,17 +605,27 @@ bool FileChannelSession::AcceptOffer(std::string_view transfer_id, const std::st
   };
   const auto found = pending_offers_.find(std::string(transfer_id));
   if (found == pending_offers_.end()) {
-    fail(std::string(), "offer not found");
+    fail(std::string(transfer_id), std::string(), "offer not found");
     return false;
   }
   const protocol::FileOffer offer = found->second;
+  for (auto& slot : receivers_) {
+    if (slot->active() && slot->transfer_id() == offer.transfer_id) {
+      slot->Abandon("superseded by a new offer");
+    }
+  }
   FileTransferReceiver* receiver = IdleReceiver();
   if (receiver == nullptr) {
     // 先让 RejectOffer 从 pending_offers_ 里取到这条 offer 并真的把 Busy 发出去，
     // 再回一条接收结果：RejectOffer 只推任务状态（终态被 OnFileTask 忽略），
     // 没有结果回调的话上层（FileTransferBridge）的 active_recv_id_ 永远不复位。
     RejectOffer(transfer_id, protocol::FileRejectReason::Busy);
-    fail(offer.name, "busy");
+    fail(offer.transfer_id, offer.name, "busy");
+    return false;
+  }
+  if (ReceiverNameActive(offer.name)) {
+    RejectOffer(transfer_id, protocol::FileRejectReason::Busy);
+    fail(offer.transfer_id, offer.name, "busy");
     return false;
   }
   pending_offers_.erase(found);
@@ -579,39 +661,8 @@ bool FileChannelSession::RejectOffer(std::string_view transfer_id,
   return true;
 }
 
-void FileChannelSession::HandleResume(const protocol::FileResume& resume) {
-  // 续传由**接收端**发起：它手里有 .part，知道断在哪。发送端按任务表找回源文件，
-  // 重新走一次 offer（resume_from = 对端说的偏移），接收端再以 .part 实际长度为准。
-  // 为什么不是"直接接着发"：发送端的文件句柄在断链时已经关了，重新打开必须重新算
-  // sha256（文件可能在这期间被改过），而 sha256 是整条传输的验收依据。
-  std::string path;
-  FileDirection direction = FileDirection::HostToClient;
-  for (const auto& slot : senders_) {
-    if (slot->sender->transfer_id() != resume.transfer_id) {
-      continue;
-    }
-    if (slot->sender->active()) {
-      return;  // 已经在发：对端的 resume 是迟到的，忽略
-    }
-    path = slot->path;
-    direction = FileDirection::HostToClient;
-    break;
-  }
-  if (path.empty()) {
-    return;
-  }
-  // 先把旧的槽摘掉再重新 offer：Offer 会新建一个发送端，旧槽留着会占并行额度。
-  senders_.erase(std::remove_if(senders_.begin(), senders_.end(),
-                                [&](const std::unique_ptr<SenderSlot>& item) {
-                                  return item->sender->transfer_id() == resume.transfer_id;
-                                }),
-                 senders_.end());
-  (void)Offer(path, direction, resume.offset);
-}
-
 void FileChannelSession::HandleTaskControl(const protocol::FileTaskControl& control) {
-  // 对端要求暂停/继续。只有**发送端**能真的停下（接收端停不了对方的读盘），
-  // 所以这里只对本地发送槽生效；接收方向的控制消息由发送端处理，本端忽略。
+  // 对端要求暂停/继续。发送端停 Pump；接收端停发新信用（并在恢复时补一条 accept）。
   if (control.transfer_id.empty()) {
     return;
   }
@@ -634,6 +685,22 @@ void FileChannelSession::HandleTaskControl(const protocol::FileTaskControl& cont
     }
     return;
   }
+  for (auto& receiver : receivers_) {
+    if (!receiver->active() || receiver->transfer_id() != control.transfer_id) {
+      continue;
+    }
+    FileTask& task = UpsertTask(control.transfer_id);
+    if (control.action == protocol::FileTaskAction::Pause) {
+      receiver->Pause();
+      task.state = protocol::FileTaskState::Paused;
+      task.rate_bps = 0;
+    } else {
+      receiver->Resume();
+      task.state = protocol::FileTaskState::Active;
+    }
+    Publish(task, true);
+    return;
+  }
 }
 
 void FileChannelSession::HandleTaskStatus(const protocol::FileTaskStatus& status) {
@@ -642,6 +709,24 @@ void FileChannelSession::HandleTaskStatus(const protocol::FileTaskStatus& status
   // 表现是"暂停按钮点了没反应"，日志里只有一行"没有这条在途任务"。
   if (status.transfer_id.empty()) {
     return;
+  }
+  // 表已满且全是在途任务时忽略对端新 id：否则对端持续发 Active 状态就能让任务表
+  // 无限增长（S-13）。有终态任务时照常插入，由 UpsertTask 的 PruneTasks 淘汰最旧终态。
+  if (FindTask(status.transfer_id) == nullptr &&
+      tasks_.size() >= kFileChannelMaxRetainedTasks) {
+    bool has_terminal = false;
+    for (const auto& entry : tasks_) {
+      const protocol::FileTaskState state = entry.second.state;
+      if (state == protocol::FileTaskState::Done ||
+          state == protocol::FileTaskState::Failed ||
+          state == protocol::FileTaskState::Cancelled) {
+        has_terminal = true;
+        break;
+      }
+    }
+    if (!has_terminal) {
+      return;
+    }
   }
   // 对端推来的状态只用于**显示**：本端任务表是权威（它由本地状态机驱动）。
   // 对端没有的任务（例如它刚重启）就建一条，让界面能看到"对方那边还有这条任务"。
@@ -784,17 +869,67 @@ const FileTask* FileChannelSession::FindTask(std::string_view transfer_id) const
 
 FileTask& FileChannelSession::UpsertTask(std::string_view transfer_id) {
   const std::string key(transfer_id);
-  FileTask& task = tasks_[key];
-  // 任务表以 map 的键为准，但 FileTask 自己也带一份 transfer_id —— 它要进
-  // file_task_status，也是上层按 id 找任务的唯一依据。
-  //
-  // 不在这里补上的后果（NYCD-328 阶段三实测）：任务表里每一条的 transfer_id 都是空串，
-  // 状态消息发出去没有 id，对端建出一条不可寻址的幽灵任务，暂停/取消按 id 全部落空 ——
-  // 而日志里只有一行"没有这条在途任务"，看起来像按钮没接上。
-  if (task.transfer_id.empty()) {
+  auto found = tasks_.find(key);
+  if (found == tasks_.end()) {
+    FileTask& task = tasks_[key];
+    // 任务表以 map 的键为准，但 FileTask 自己也带一份 transfer_id —— 它要进
+    // file_task_status，也是上层按 id 找任务的唯一依据。
+    //
+    // 不在这里补上的后果（NYCD-328 阶段三实测）：任务表里每一条的 transfer_id 都是空串，
+    // 状态消息发出去没有 id，对端建出一条不可寻址的幽灵任务，暂停/取消按 id 全部落空 ——
+    // 而日志里只有一行"没有这条在途任务"，看起来像按钮没接上。
     task.transfer_id = key;
+    task_order_.push_back(key);
+    PruneTasks();
+    return task;
   }
-  return task;
+  if (found->second.transfer_id.empty()) {
+    found->second.transfer_id = key;
+  }
+  return found->second;
+}
+
+void FileChannelSession::PruneTasks() {
+  while (tasks_.size() > kFileChannelMaxRetainedTasks) {
+    bool erased = false;
+    for (auto it = task_order_.begin(); it != task_order_.end(); ++it) {
+      auto found = tasks_.find(*it);
+      if (found == tasks_.end()) {
+        task_order_.erase(it);
+        erased = true;
+        break;
+      }
+      const protocol::FileTaskState state = found->second.state;
+      if (state == protocol::FileTaskState::Done ||
+          state == protocol::FileTaskState::Failed ||
+          state == protocol::FileTaskState::Cancelled) {
+        last_publish_ms_.erase(*it);
+        tasks_.erase(found);
+        task_order_.erase(it);
+        erased = true;
+        break;
+      }
+    }
+    if (!erased) {
+      break;  // 全是在途任务：不淘汰
+    }
+  }
+  for (auto it = last_publish_ms_.begin(); it != last_publish_ms_.end();) {
+    if (tasks_.find(it->first) == tasks_.end()) {
+      it = last_publish_ms_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+bool FileChannelSession::ReceiverNameActive(const std::string& name) const {
+  for (const auto& receiver : receivers_) {
+    if (receiver->active() && receiver->name() == name) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void FileChannelSession::Publish(const FileTask& task, bool force) {
@@ -1030,17 +1165,7 @@ void FileChannelServer::PublishStatus(const FileTask& task) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     // 任务表快照：会话线程读它来回答"现在有哪些任务"（FFI 的 snapshot 接口）。
-    bool replaced = false;
-    for (auto& item : last_tasks_) {
-      if (item.transfer_id == task.transfer_id) {
-        item = task;
-        replaced = true;
-        break;
-      }
-    }
-    if (!replaced) {
-      last_tasks_.push_back(task);
-    }
+    UpsertPublishedTask(last_tasks_, task);
     sink = status_sink_;
   }
   if (sink) {
@@ -1324,6 +1449,10 @@ Status FileChannelClient::Start(const FileChannelClientConfig& config) {
   if (running_.load()) {
     return Status::InvalidArgument;
   }
+  // 文件通道协议没有 SRP：TLS 开启时必须钉宿主身份，空 pin 的 TLS 等于接受任意证书。
+  if (config.tls.enabled && config.tls.peer_spki_pin_sha256_hex.empty()) {
+    return Status::InvalidArgument;
+  }
   config_ = config;
   failed_.store(false);
   connected_.store(false);
@@ -1449,17 +1578,7 @@ void FileChannelClient::PublishStatus(const FileTask& task) {
   FileChannelSession::StatusSink sink;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    bool replaced = false;
-    for (auto& item : last_tasks_) {
-      if (item.transfer_id == task.transfer_id) {
-        item = task;
-        replaced = true;
-        break;
-      }
-    }
-    if (!replaced) {
-      last_tasks_.push_back(task);
-    }
+    UpsertPublishedTask(last_tasks_, task);
     sink = status_sink_;
   }
   if (sink) {
@@ -1629,94 +1748,6 @@ void FileChannelClient::DrainRequests(FileChannelSession& session) {
         break;
     }
   }
-}
-
-// ---------------------------------------------------------------------------
-// 任务日志
-// ---------------------------------------------------------------------------
-
-bool WriteFileTaskJournal(const std::string& path, const std::vector<FileTask>& tasks) {
-  if (path.empty()) {
-    return true;
-  }
-  json::Value root = json::Value::MakeArray();
-  for (const FileTask& task : tasks) {
-    json::Value item = json::Value::MakeObject();
-    item.Set("transfer_id", json::Value::MakeString(task.transfer_id));
-    item.Set("direction", json::Value::MakeString(FileDirectionWireName(task.direction)));
-    item.Set("name", json::Value::MakeString(task.name));
-    item.Set("total", json::Value::MakeU64(task.total));
-    item.Set("transferred", json::Value::MakeU64(task.transferred));
-    item.Set("state", json::Value::MakeString(TaskStateName(task.state)));
-    item.Set("error_code", json::Value::MakeString(task.error_code));
-    item.Set("sending", json::Value::MakeBool(task.sending));
-    root.Push(std::move(item));
-  }
-  const std::string text = json::Write(root);
-  // 用 std::ofstream 而不是 std::FILE：MSVC 的 /W4 /WX 把 fopen 判成 C4996（不安全），
-  // 而这条路径不是热路径（只在启动/结束时读写几十条），流式 IO 的代价可以忽略。
-  std::ofstream out(fs::u8path(path), std::ios::binary | std::ios::trunc);
-  if (!out) {
-    std::fprintf(stderr, "file_channel: 任务日志写入失败（%s）\n", path.c_str());
-    return false;
-  }
-  out.write(text.data(), static_cast<std::streamsize>(text.size()));
-  return static_cast<bool>(out);
-}
-
-std::vector<FileTask> ReadFileTaskJournal(const std::string& path) {
-  std::vector<FileTask> tasks;
-  if (path.empty()) {
-    return tasks;
-  }
-  std::ifstream in(fs::u8path(path), std::ios::binary);
-  if (!in) {
-    return tasks;
-  }
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  json::Value root;
-  if (!IsOk(json::Parse(text, &root))) {
-    return tasks;
-  }
-  for (std::size_t index = 0; index < root.size(); ++index) {
-    const json::Value* item = nullptr;
-    if (!root.TryAt(index, &item) || item == nullptr) {
-      continue;
-    }
-    FileTask task;
-    std::string_view value;
-    if (const json::Value* node = item->Find("transfer_id"); node != nullptr && node->AsString(&value)) {
-      task.transfer_id = std::string(value);
-    }
-    if (const json::Value* node = item->Find("name"); node != nullptr && node->AsString(&value)) {
-      task.name = std::string(value);
-    }
-    if (const json::Value* node = item->Find("direction"); node != nullptr && node->AsString(&value)) {
-      (void)ParseFileDirection(value, &task.direction);
-    }
-    if (const json::Value* node = item->Find("total"); node != nullptr) {
-      (void)node->AsU64(&task.total);
-    }
-    if (const json::Value* node = item->Find("transferred"); node != nullptr) {
-      (void)node->AsU64(&task.transferred);
-    }
-    if (const json::Value* node = item->Find("state"); node != nullptr && node->AsString(&value)) {
-      protocol::FileTaskState state{};
-      if (protocol::ParseFileTaskState(value, &state)) {
-        task.state = state;
-      }
-    }
-    if (const json::Value* node = item->Find("error_code"); node != nullptr && node->AsString(&value)) {
-      task.error_code = std::string(value);
-    }
-    if (const json::Value* node = item->Find("sending"); node != nullptr) {
-      (void)node->AsBool(&task.sending);
-    }
-    if (!task.transfer_id.empty()) {
-      tasks.push_back(std::move(task));
-    }
-  }
-  return tasks;
 }
 
 }  // namespace session

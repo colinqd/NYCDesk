@@ -515,9 +515,12 @@ func Verify(doc []byte, keys *pinmanifest.KeySet) (Verified, error) {
 		return Verified{}, fmt.Errorf("%w: %q", ErrUnknownKey, manifest.SigningKeyID)
 	}
 	// 作废线按**清单版本**判定：与 pinmanifest 里"按内容版本"同一个口径。
-	if revokedFrom, revoked := keys.RevokedFrom(key.ID); revoked && versionKey(manifest.Version) >= revokedFrom {
-		return Verified{}, fmt.Errorf("%w: %s 自版本 %d 起作废，本清单 version=%s",
-			ErrKeyRevoked, key.ID, revokedFrom, manifest.Version.String())
+	// 阈值是 pinmanifest.KeySet 的 int64（major*1e6 + minor*1e3 + patch），这里还原成
+	// Version 再用 Version.Compare：预发布版本（0.5.0-rc1）低于同号正式版（0.5.0），
+	// 旧的整数压缩会把它误判成 >= 作废线（S-14⑥）。
+	if revokedFrom, revoked := keys.RevokedFrom(key.ID); revoked && manifest.Version.Compare(revokedVersion(revokedFrom)) >= 0 {
+		return Verified{}, fmt.Errorf("%w: %s 自版本 %s 起作废，本清单 version=%s",
+			ErrKeyRevoked, key.ID, revokedVersion(revokedFrom).String(), manifest.Version.String())
 	}
 	digest := sha256.Sum256(manifest.SigningScope())
 	if err := ecdsasig.Verify(key.Public, digest[:], manifest.Signature); err != nil {
@@ -526,10 +529,14 @@ func Verify(doc []byte, keys *pinmanifest.KeySet) (Verified, error) {
 	return Verified{Manifest: manifest, KeyID: key.ID, KeyFingerprint: key.Fingerprint()}, nil
 }
 
-// versionKey 把 semver 压成可比较的整数（major*1e6 + minor*1e3 + patch），只用于
-// 与作废线这种整数阈值比较；真正的排序永远走 Version.Compare。
-func versionKey(v Version) int64 {
-	return int64(v.Major)*1_000_000 + int64(v.Minor)*1_000 + int64(v.Patch)
+// revokedVersion 把作废线整数（major*1e6 + minor*1e3 + patch）还原成 Version。
+// 只用于与 Version.Compare 配合；minor/patch 超过 999 时编码本身会碰撞（当前版本号远小于此）。
+func revokedVersion(key int64) Version {
+	return Version{
+		Major: int(key / 1_000_000),
+		Minor: int((key / 1_000) % 1_000),
+		Patch: int(key % 1_000),
+	}
 }
 
 // Options 一次判定的输入。

@@ -161,7 +161,7 @@ type Options struct {
 	// MaxAttemptsPerCode 单个配对码允许的失败尝试次数（P1-1，默认 5）。
 	// 与 MaxFailPerIP 是**两个维度**：前者防"盯着一个码猜"，后者防"换码扫库"。
 	MaxAttemptsPerCode int
-	// CodeLock 单码失败达上限后的锁定时长（P1-1，默认 10 分钟 = 默认 TTL）。
+	// CodeLock 单码失败达上限后的锁定时长（P1-1，默认 10 分钟）。
 	CodeLock time.Duration
 	// Identity 是跨会话的设备身份信任记录（device_id → 公钥）。
 	//
@@ -238,7 +238,7 @@ func newError(code protocol.ErrorCode, format string, args ...any) *Error {
 	return &Error{Code: code, Msg: fmt.Sprintf(format, args...)}
 }
 
-// 默认值。心跳超时来自协议生成物（3s × 3 次），不在这里写死 9s。
+// 默认值。心跳超时来自协议生成物（signaling_heartbeat_timeout_ms，默认 30s），不在这里写死。
 const (
 	defaultMaxDevices = 10000
 	// DefaultMaxFailPerIP 单来源失败默认上限（次 / 窗口）。
@@ -541,7 +541,8 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 // **完全不可区分**：三者回同一个错误码 + 同一段文案 + 同一个 retry_after（0）。
 // 区分它们等于免费告诉攻击者"这个码存在过"——那会把 10^6 的搜索空间
 // 缩小成"最近注册过的码"，爆破成本降一到两个数量级。
-// 唯一例外是 PAIR_CODE_EXPIRED（协议冻结码，见 Lookup 里的说明）。
+// PAIR_CODE_EXPIRED 是协议冻结码（保留编号与客户端兼容分支），rev 19 起配对码长期有效，
+// 服务端不再产生它 —— 所以这里没有例外，三种情况一律回同一个码与文案。
 const invalidPairCodeMessage = "配对码无效或不可用"
 
 func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, error) {

@@ -93,7 +93,6 @@ void HostFileSession::Wire(PeerSession& session) {
     file_config.port = config.file_port;
     file_config.tls_identity = config.tls_identity;
     file_config.max_bytes = config.file_max_bytes;
-    file_config.journal_path = config.file_channel_journal;
     if (IsOk(owned_file_server.Open(file_config))) {
       file_server = &owned_file_server;
     }

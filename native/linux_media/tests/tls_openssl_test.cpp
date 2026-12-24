@@ -42,6 +42,7 @@
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
+#include "openssl_internal.hpp"
 
 namespace {
 
@@ -1281,6 +1282,118 @@ TEST(tls_openssl_pinned_ca_accepts_pfx_identity_with_chain) {
 
   // 收尾：删掉自己建的临时文件与目录（失败路径也要走到）。
   (void)::unlink(pfx_path.c_str());
+  (void)::rmdir(directory.c_str());
+}
+
+
+// 建连与握手共用一个预算（NYCD-352 F-05）。
+//
+// 红证：旧实现把 Deadline 放在 Dial 之后才起算，建连吃掉 400ms 后握手仍拿到整份 600ms，
+// 总耗时 ~1000ms；修好之后握手只剩 ~200ms，总耗时 ~600ms。
+int g_slow_dial_sleep_ms = 0;
+std::uint32_t g_slow_dial_timeout_ms = 0;
+
+Status SlowDial(const Endpoint& endpoint, std::uint32_t timeout_ms,
+                nycdesk::transport::Socket** out) {
+  g_slow_dial_timeout_ms = timeout_ms;
+  std::this_thread::sleep_for(std::chrono::milliseconds(g_slow_dial_sleep_ms));
+  return Dial(endpoint, timeout_ms, out);
+}
+
+TEST(tls_openssl_dial_time_counts_against_handshake_budget) {
+  TlsServerIdentity* raw_identity = nullptr;
+  TlsServerIdentityOptions options;
+  CHECK_EQ(CreateTlsServerIdentity(options, &raw_identity), Status::Ok);
+  if (raw_identity == nullptr) {
+    return;
+  }
+  std::unique_ptr<TlsServerIdentity> identity(raw_identity);
+  std::uint16_t port = 0;
+  const auto listener = MakeListener(&port);
+  CHECK(listener != nullptr);
+  CHECK(port != 0);
+  // 服务端只 accept TCP、不做 TLS 握手：客户端握手必然等到预算耗尽。
+  std::atomic<bool> stop{false};
+  std::thread server([&]() {
+    nycdesk::transport::Socket* raw = nullptr;
+    if (nycdesk::IsOk(listener->Accept(&raw, 5000)) && raw != nullptr) {
+      std::unique_ptr<nycdesk::transport::Socket> accepted(raw);
+      for (int i = 0; i < 300 && !stop.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    }
+  });
+  const Endpoint endpoint = MakeEndpoint(port);
+  g_slow_dial_sleep_ms = 400;
+  g_slow_dial_timeout_ms = 0;
+  nycdesk::transport::Socket* socket = nullptr;
+  const auto started = std::chrono::steady_clock::now();
+  const Status status = nycdesk::transport::DialTlsWithDialer(
+      endpoint, identity->SpkiPin(), 600, &socket, nullptr, PeerPinSubject::kLeaf, nullptr, &SlowDial);
+  const long elapsed = static_cast<long>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
+          .count());
+  stop.store(true);
+  server.join();
+  std::fprintf(stdout, "  dial+handshake elapsed=%ldms dial_timeout=%ums status=%s\n", elapsed,
+               g_slow_dial_timeout_ms, nycdesk::StatusName(status));
+  CHECK(socket == nullptr);
+  CHECK_EQ(status, Status::Timeout);
+  // 总耗时受 600ms 预算约束（旧实现 ~1000ms）；下限只防「根本没等」的假实现。
+  CHECK(elapsed >= 550);
+  CHECK(elapsed < 850);
+  CHECK(g_slow_dial_timeout_ms <= 600);
+}
+
+// 设备身份的权限边界（NYCD-352 F-06）：已存在的目录/文件权限过宽时必须收窄到 0700/0600。
+TEST(tls_openssl_device_identity_tightens_loose_permissions) {
+  char pattern[] = "/tmp/nycdesk-device-perm-XXXXXX";
+  const char* created_dir = ::mkdtemp(pattern);
+  CHECK(created_dir != nullptr);
+  if (created_dir == nullptr) {
+    return;
+  }
+  const std::string directory(created_dir);
+  // 模拟手工拷贝/旧版本留下的过宽权限。
+  CHECK_EQ(::chmod(directory.c_str(), 0755), 0);
+  const auto first = LoadOrCreateDeviceIdentity(directory);
+  CHECK_EQ(static_cast<int>(first.status), static_cast<int>(nycdesk::platform::IdentityStatus::kCreated));
+  struct stat dir_info;
+  CHECK_EQ(::stat(directory.c_str(), &dir_info), 0);
+  CHECK_EQ(static_cast<int>(dir_info.st_mode & 0777), 0700);
+
+  const std::string key_path = directory + "/device.key";
+  CHECK_EQ(::chmod(key_path.c_str(), 0644), 0);
+  const auto second = LoadOrCreateDeviceIdentity(directory);
+  CHECK_EQ(static_cast<int>(second.status), static_cast<int>(nycdesk::platform::IdentityStatus::kLoaded));
+  CHECK(second.identity.fingerprint_sha256_hex == first.identity.fingerprint_sha256_hex);
+  struct stat key_info;
+  CHECK_EQ(::stat(key_path.c_str(), &key_info), 0);
+  CHECK_EQ(static_cast<int>(key_info.st_mode & 0777), 0600);
+
+  std::string error;
+  (void)DeleteDeviceIdentity(directory, &error);
+  (void)::rmdir(directory.c_str());
+}
+
+// 临时名必须唯一：固定 `.tmp` 被占（残留/攻击者放的目录）时不能挡住身份创建，
+// 也不能让并发首建互相截断（NYCD-352 F-06）。
+TEST(tls_openssl_device_identity_ignores_occupied_fixed_tmp_path) {
+  char pattern[] = "/tmp/nycdesk-device-tmp-XXXXXX";
+  const char* created_dir = ::mkdtemp(pattern);
+  CHECK(created_dir != nullptr);
+  if (created_dir == nullptr) {
+    return;
+  }
+  const std::string directory(created_dir);
+  const std::string stale_tmp = directory + "/device.key.tmp";
+  CHECK_EQ(::mkdir(stale_tmp.c_str(), 0700), 0);
+  const auto created = LoadOrCreateDeviceIdentity(directory);
+  CHECK_EQ(static_cast<int>(created.status), static_cast<int>(nycdesk::platform::IdentityStatus::kCreated));
+  CHECK_EQ(created.identity.fingerprint_sha256_hex.size(), static_cast<std::size_t>(64));
+  std::string error;
+  (void)DeleteDeviceIdentity(directory, &error);
+  (void)::rmdir(stale_tmp.c_str());
   (void)::rmdir(directory.c_str());
 }
 

@@ -8,6 +8,7 @@
 #ifndef NYCDESK_TRANSPORT_NET_LOCAL_HPP_
 #define NYCDESK_TRANSPORT_NET_LOCAL_HPP_
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -24,6 +25,15 @@ struct LocalIpv4 {
 // 枚举**已启用**网卡上的 IPv4。回环也在内：被控端用 --advertise 127.0.0.1 做本机自测时，
 // 候选就在回环上，主控端必须认得出这是「自己这台机器」。
 Status EnumerateLocalIpv4(std::vector<LocalIpv4>* out);
+
+// 同上，但允许指定初始缓冲区字节数（0 = 缺省 16 KiB）。
+//
+// 存在的理由只有一个：Windows 的 GetAdaptersAddresses 在缓冲区不够时返回
+// ERROR_BUFFER_OVERFLOW，正常调用要等网卡特别多才会走到；单测传 1 字节就能把
+// 「按返回的新尺寸重试」这条路径逼出来（NYCD-350 F-09）。POSIX 忽略该参数
+// （getifaddrs 自己分配内存）。
+Status EnumerateLocalIpv4WithInitialBuffer(std::vector<LocalIpv4>* out,
+                                            std::size_t initial_buffer_bytes);
 
 }  // namespace transport
 }  // namespace nycdesk

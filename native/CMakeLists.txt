@@ -239,6 +239,8 @@ set(NYCDESK_TEST_SOURCES
   # schema_rev 34（NYCD-328 阶段二）：剪贴板延迟渲染 —— 通知只带格式、seq 一致性、
   # 分块与拼装、UTF-8 切点、三种失败码、三条消息的键集合判别。
   ${NYCDESK_TEST_DIR}/clipboard_channel_test.cpp
+  # 剪贴板图片头解析（NYCD-351 N-05）：Describe 只读头不整块复制，头解析必须自己站得住。
+  ${NYCDESK_TEST_DIR}/clipboard_header_test.cpp
   # 宿主侧「拉取对端剪贴板」入口（NYCD-332）：真 RunHost + 真 SRP，客户端发通知并应答内容。
   ${NYCDESK_TEST_DIR}/host_clipboard_test.cpp
   # 宿主 --send-file 走独立文件通道的收口（NYCD-349 S-05）：文件送达、宿主返回 Ok。
@@ -261,6 +263,8 @@ set(NYCDESK_TEST_SOURCES
   # 端口映射（NYCD-146）：PCP / NAT-PMP / UPnP 的报文布局 + 真 loopback 假服务器 +
   # 续租/回收 + CGNAT 不登记。假服务器验的是 port_map_net.cpp 的真 UDP/HTTP。
   ${NYCDESK_TEST_DIR}/port_map_test.cpp
+  # 宿主注册 capabilities 与授权一致（NYCD-351 N-11）。
+  ${NYCDESK_TEST_DIR}/host_capabilities_test.cpp
   # 端口映射与竞速的**产品源码**（薄壳目标里也编同一份）。
   ${CMAKE_CURRENT_SOURCE_DIR}/host/port_map.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/host/port_map_net.cpp
@@ -603,6 +607,8 @@ add_test(NAME host_audio COMMAND viewport_ack_truth_tests --filter=host_audio)
 # 雪崩防线必须留着）。
 add_test(NAME host_idr_recovery COMMAND viewport_ack_truth_tests --filter=host_idr_recovery)
 add_test(NAME host_idr_gap_backoff COMMAND viewport_ack_truth_tests --filter=host_idr_gap)
+# 摄像头编码器失败必须回 Error/CAPTURE_FAILED（NYCD-349 S-16）：用例名前缀即过滤词。
+add_test(NAME camera_encoder_failure COMMAND viewport_ack_truth_tests --filter=camera_encoder_failure)
 endif()  # WIN32
 
 # ---------------------------------------------------------------------------

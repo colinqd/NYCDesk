@@ -209,10 +209,17 @@ class FakeFileManagerLauncher implements FileManagerWindowLauncher {
   /// 每次 open 收到的被控端通道（null = 这一侧本来就没有接上）。
   final List<RemoteFilesBinding?> opened = <RemoteFilesBinding?>[];
 
+  /// 非 null 时 open 拒绝（模拟原生 createWindow / 插件失败）。
+  Object? failWith;
+
   int closeAllCalls = 0;
 
   @override
   Future<void> open(RemoteFilesBinding? remote) async {
+    final Object? failure = failWith;
+    if (failure != null) {
+      throw failure;
+    }
     opened.add(remote);
   }
 

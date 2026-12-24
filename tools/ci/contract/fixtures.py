@@ -64,8 +64,8 @@ def check_required_struct_fields(
 
     这就是把 FieldSpec.required 从「只解析」变成「可证伪断言」的地方：
       * 生成物侧：C++ `Decode<Msg>Ex` / Go `Validate` / Dart `validate` 至少要有一端
-        引用该字段（当前 C++ 已生成结构体必填校验；Go/Dart 靠 fixture 与 e2e 兜底，
-        详情里逐语言列出 ✓/✗，不靠「三端都很完美」这种不可验证的说法）；
+        引用该字段（当前三端都生成结构体必填校验：C++ 检查键存在并解出结构体，
+        Go/Dart 调用结构体自己的 `Validate()`；详情里逐语言列出 ✓/✗）；
       * fixture 侧：`tests/contract/fixtures/<message.name>.json` 必须真实带这个键，
         否则「Alice 的 fixture 自己都缺必填字段」就说明契约样例本身不可信。
     """

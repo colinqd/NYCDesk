@@ -108,6 +108,12 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
   /// 队满重试的待发内容；null 表示没有待发。
   String? _pending;
 
+  /// 待发内容对应的 coveredKey（0 = 不是物理键副本）。
+  ///
+  /// 必须跟待发内容一起记：首次带凭据发送遇 BUSY 后，重试若把凭据丢了，
+  /// 被控端会把同一字符再插一遍（扫描码通道已经注入过），远端出现「aa」。
+  int _pendingCoveredKey = 0;
+
   /// 待发内容（页面据此判断要不要继续重试）；null = 没有待发。
   String? get pendingText => _pending;
 
@@ -118,6 +124,7 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
       // 会话断开：清空本地基准，避免重连后差分把旧内容当成「已发」而漏掉新输入。
       _sent = '';
       _pending = null;
+      _pendingCoveredKey = 0;
       widget.composing?.value = false;
       widget.onPendingChanged?.call(false);
       _controller.clear();
@@ -201,14 +208,14 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
   ///
   /// [notifyPending] 只在「用户又输入了」这条路径上为 true：重试失败不能反过来
   /// 通知页面「又出现待发了」，否则页面每次重试都会重置退避计数，上限就形同虚设。
-  void _dispatch(String current, {bool notifyPending = true}) {
+  void _dispatch(String current, {bool notifyPending = true, int coveredKey = 0}) {
     if (current.startsWith(_sent)) {
       // 纯追加：最常见路径（正常打字、选字上屏）。
       final String added = current.substring(_sent.length);
       if (added.isEmpty) {
         return;
       }
-      _send(added, 0, notifyPending: notifyPending);
+      _send(added, 0, coveredKey: coveredKey, notifyPending: notifyPending);
       return;
     }
     // 不是前缀 → IME 回改了已上屏内容。找公共前缀，把后面不同的部分替换掉。
@@ -218,7 +225,7 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     if (removed == 0 && added.isEmpty) {
       return;
     }
-    _send(added, removed, notifyPending: notifyPending);
+    _send(added, removed, coveredKey: coveredKey, notifyPending: notifyPending);
   }
 
   /// 发送并更新基准；遇 BUSY 记下来等下一拍重试。
@@ -230,6 +237,7 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
       _sent = _controller.text;
       if (_pending != null) {
         _pending = null;
+        _pendingCoveredKey = 0;
         widget.onPendingChanged?.call(false);
       }
       return;
@@ -238,6 +246,7 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     // 这样下一次 _onChanged 的差分仍然相对「远端真实已有的内容」计算，不会漏字。
     final bool hadPending = _pending != null;
     _pending = _controller.text;
+    _pendingCoveredKey = coveredKey;
     if (notifyPending && !hadPending) {
       widget.onPendingChanged?.call(true);
     }
@@ -251,7 +260,7 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     if (target == null || !widget.enabled) {
       return false;
     }
-    _dispatch(target, notifyPending: false);
+    _dispatch(target, notifyPending: false, coveredKey: _pendingCoveredKey);
     return _pending != null;
   }
 

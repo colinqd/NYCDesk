@@ -169,5 +169,7 @@ Status CreateVideoRenderer(VideoRenderer** out) {
   return Status::Ok;
 }
 
+void DestroyVideoRenderer(VideoRenderer* renderer) { delete renderer; }
+
 }  // namespace media
 }  // namespace nycdesk

@@ -1,6 +1,7 @@
 package endpointconfig
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,6 +229,10 @@ func TestEndpointPinSet(t *testing.T) {
 	}
 	if set.Len() != 2 {
 		t.Fatalf("PinSet 条数 = %d，期望 2", set.Len())
+	}
+	// S-14③：空 pins 必须在构造 PinSet 时就报 ErrNoPin，而不是拖到握手时（注释承诺的语义）。
+	if _, err := (Endpoint{Host: "a.example.com", Port: 3000}).PinSet(); !errors.Is(err, secure.ErrNoPin) {
+		t.Fatalf("空 pins 必须报 ErrNoPin，实际 %v", err)
 	}
 }
 

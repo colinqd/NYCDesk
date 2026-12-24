@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #include "mini_test.hpp"
@@ -316,6 +317,42 @@ TEST(display_map_virtual_bounds_covers_negative_and_positive) {
   CHECK_EQ(bounds.y, -400);
   CHECK_EQ(bounds.w, static_cast<std::uint32_t>(1920 + 1920 + 1280));
   CHECK_EQ(bounds.h, static_cast<std::uint32_t>(400 + 1080));
+}
+
+// NYCD-350 F-12：对端屏表的极端几何。SetDisplays 必须拒掉装不进 int32 的虚拟桌面，
+// ToPhysical 的 int32 加法必须夹住而不是溢出回绕。
+TEST(display_map_rejects_geometry_that_overflows_virtual_bounds) {
+  DisplayMap map;
+  CHECK_EQ(map.SetDisplays({MakeDisplay(1, 0, 0, 1920, 1080, 1.0f, true)}), Status::Ok);
+  // x=INT32_MAX + width=100 → 右边界越过 int32。
+  CHECK_EQ(map.SetDisplays({MakeDisplay(2, std::numeric_limits<std::int32_t>::max(), 0, 100, 100,
+                                        1.0f, true)}),
+           Status::InvalidArgument);
+  // 失败保持旧布局不变。
+  CHECK_EQ(map.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(map.selected()->id, static_cast<std::uint32_t>(1));
+  // 正对照：贴着 int32 下界（x=INT32_MIN，width=100）装得下，必须接受。
+  CHECK_EQ(map.SetDisplays({MakeDisplay(3, std::numeric_limits<std::int32_t>::min(), 0, 100, 100,
+                                        1.0f, true)}),
+           Status::Ok);
+  const Rect bounds = map.VirtualBounds();
+  CHECK_EQ(bounds.x, std::numeric_limits<std::int32_t>::min());
+  CHECK_EQ(bounds.w, static_cast<std::uint32_t>(100));
+}
+
+TEST(display_map_to_physical_clamps_instead_of_overflowing) {
+  DisplayMap map;
+  // 直接给 ToPhysical 一个越界 DisplayInfo（绕过 SetDisplays）：x=INT32_MAX、width=100，
+  // u=1.0 时 x + 99 在 int32 里会回绕成负数；必须夹到 INT32_MAX。
+  const DisplayInfo extreme =
+      MakeDisplay(1, std::numeric_limits<std::int32_t>::max(), 0, 100, 100, 1.0f, true);
+  const AbsPoint point = map.ToPhysical(extreme, NormPoint{1.0f, 0.0f});
+  CHECK_EQ(point.x, std::numeric_limits<std::int32_t>::max());
+  CHECK_EQ(point.y, 0);
+  const DisplayInfo low =
+      MakeDisplay(2, std::numeric_limits<std::int32_t>::min(), 0, 100, 100, 1.0f, true);
+  CHECK_EQ(map.ToPhysical(low, NormPoint{0.0f, 0.0f}).x,
+           std::numeric_limits<std::int32_t>::min());
 }
 
 TEST(display_map_empty_state_is_safe) {

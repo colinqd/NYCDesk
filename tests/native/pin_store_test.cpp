@@ -12,6 +12,7 @@
 
 #include "fs_test_support.hpp"
 #include "mini_test.hpp"
+#include "pin_race_fixture.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/pin_store.hpp"
 #include "nycdesk/crypto/secure_file.hpp"
@@ -204,49 +205,15 @@ TEST(pin_store_concurrent_first_use_same_pin) {
   const std::string path = (directory / "pin.txt").string();
 
   constexpr int kThreads = 8;
-  std::atomic<int> ready{0};
-  std::atomic<bool> go{false};
-  std::atomic<int> ok_count{0};
-  std::atomic<int> matched_count{0};
-  // 第一个非 Ok 的 Status（0 = 没有）。断言失败时把状态名打出来——
-  // 上一轮偶发红只报了「7 != 8」，查不出是哪个阶段失败，白跑一轮。
-  std::atomic<int> first_error{0};
-  std::vector<std::thread> threads;
-  threads.reserve(kThreads);
-  for (int index = 0; index < kThreads; ++index) {
-    threads.emplace_back([&path, &ready, &go, &ok_count, &matched_count, &first_error]() {
-      ready.fetch_add(1);
-      while (!go.load()) {
-        std::this_thread::yield();
-      }
-      bool matched = false;
-      const Status status = LoadOrCreate(path, kPinA, &matched);
-      if (IsOk(status)) {
-        ok_count.fetch_add(1);
-        if (matched) {
-          matched_count.fetch_add(1);
-        }
-      } else {
-        int expected = 0;
-        first_error.compare_exchange_strong(expected, static_cast<int>(status));
-      }
-    });
-  }
-  while (ready.load() < kThreads) {
-    std::this_thread::yield();
-  }
-  go.store(true);
-  for (std::thread& thread : threads) {
-    thread.join();
-  }
-
-  const Status thread_error = static_cast<Status>(first_error.load());
+  const nycdesk::test::PinRaceOutcome race = nycdesk::test::RunConcurrentPinRace(
+      kThreads, [&path](int, bool* matched, bool*) { return LoadOrCreate(path, kPinA, matched); });
+  const Status thread_error = static_cast<Status>(race.first_error);
   if (thread_error != Status::Ok) {
     ::nycdesk::test::Fail(__FILE__, __LINE__,
                           std::string("有线程返回 ") + nycdesk::StatusName(thread_error));
   }
-  CHECK_EQ(ok_count.load(), kThreads);
-  CHECK_EQ(matched_count.load(), kThreads);  // 同一 pin：无论是首写者还是后来者都必须匹配
+  CHECK_EQ(race.ok, kThreads);
+  CHECK_EQ(race.matched, kThreads);  // 同一 pin：无论是首写者还是后来者都必须匹配
 
   bool matched = false;
   CHECK_EQ(Verify(path, kPinA, &matched), Status::Ok);
@@ -272,47 +239,17 @@ TEST(pin_store_concurrent_first_use_conflict_does_not_overwrite) {
     pins.emplace_back(buffer);
   }
 
-  std::atomic<int> ready{0};
-  std::atomic<bool> go{false};
-  std::atomic<int> ok_count{0};
-  std::atomic<int> matched_count{0};
-  std::atomic<int> first_error{0};
-  std::vector<std::thread> threads;
-  threads.reserve(kThreads);
-  for (const std::string& pin : pins) {
-    threads.emplace_back([&path, &pin, &ready, &go, &ok_count, &matched_count, &first_error]() {
-      ready.fetch_add(1);
-      while (!go.load()) {
-        std::this_thread::yield();
-      }
-      bool matched = false;
-      const Status status = LoadOrCreate(path, pin, &matched);
-      if (IsOk(status)) {
-        ok_count.fetch_add(1);
-        if (matched) {
-          matched_count.fetch_add(1);
-        }
-      } else {
-        int expected = 0;
-        first_error.compare_exchange_strong(expected, static_cast<int>(status));
-      }
-    });
-  }
-  while (ready.load() < kThreads) {
-    std::this_thread::yield();
-  }
-  go.store(true);
-  for (std::thread& thread : threads) {
-    thread.join();
-  }
-
-  const Status thread_error = static_cast<Status>(first_error.load());
+  const nycdesk::test::PinRaceOutcome race = nycdesk::test::RunConcurrentPinRace(
+      kThreads, [&path, &pins](int index, bool* matched, bool*) {
+        return LoadOrCreate(path, pins[static_cast<std::size_t>(index)], matched);
+      });
+  const Status thread_error = static_cast<Status>(race.first_error);
   if (thread_error != Status::Ok) {
     ::nycdesk::test::Fail(__FILE__, __LINE__,
                           std::string("有线程返回 ") + nycdesk::StatusName(thread_error));
   }
-  CHECK_EQ(ok_count.load(), kThreads);
-  CHECK_EQ(matched_count.load(), 1);  // 胜者唯一：没有「先写 A 再被 B 覆盖」
+  CHECK_EQ(race.ok, kThreads);
+  CHECK_EQ(race.matched, 1);  // 胜者唯一：没有「先写 A 再被 B 覆盖」
   CHECK_EQ(CountEntries(directory), static_cast<std::size_t>(1));
 
   // 文件内容必须是某个候选 pin，且只有它匹配。

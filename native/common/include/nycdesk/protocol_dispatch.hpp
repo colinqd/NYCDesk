@@ -438,6 +438,12 @@ inline bool IsCameraStartJson(const json::Value& root) noexcept {
   if (root.Find("left") != nullptr || root.Find("top") != nullptr) {
     return false;
   }
+  // camera_state 同样带 width/height/kbps（状态推送里描述当前流），而它必带 `state`
+  // （required enum，生成器恒写出），start 没有这个键。不排除的话状态推送会被当成
+  // 「本端发起摄像头请求」——今天只靠 peer_session 先判 state 侥幸不炸，那是顺序的巧合。
+  if (root.Find("state") != nullptr) {
+    return false;
+  }
   return root.Find("width") != nullptr && root.Find("height") != nullptr;
 }
 
@@ -456,9 +462,10 @@ inline bool IsCameraStopJson(const json::Value& root) noexcept {
 //      不能靠 state 的取值与 camera_state 区分，只能靠 `audio_id` 这个键 —— 反过来，
 //      IsCameraStateJson 也必须显式排除「带 audio_id」的消息。
 //   2. `audio_start.audio_id` 为空时生成器**省略该键**（空串不写），所以「有没有 audio_id」
-//      不是 start 的判据。start 的判据是 `kbps`（u32，必写）且没有 width/height/detail；
+//      不是 start 的判据。start 的判据是 `kbps`（u32，必写）且没有 width/height/detail/state；
 //      stop 的判据是「有 audio_id 且没有 kbps」。两条互斥，且都不与 camera_* 相交：
 //      camera_start 必有 width+height，camera_stop 必有 camera_id。
+//      `state` 必须排除：audio_state 也带 kbps（数值字段恒写出），不排除就会被当成 start。
 inline bool IsAudioListJson(const json::Value& root) noexcept {
   return root.IsObject() && root.Find("devices") != nullptr &&
          root.Find("cameras") == nullptr;
@@ -501,6 +508,10 @@ inline bool IsAudioStartJson(const json::Value& root) noexcept {
       root.Find("detail") != nullptr || root.Find("kind") != nullptr ||
       root.Find("session_id") != nullptr || root.Find("role") != nullptr ||
       root.Find("profile") != nullptr) {
+    return false;
+  }
+  // audio_state 必带 `state`（required enum，恒写出）且同样带 kbps；start 没有 state。
+  if (root.Find("state") != nullptr) {
     return false;
   }
   return true;

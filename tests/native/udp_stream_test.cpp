@@ -63,6 +63,26 @@ TEST(udp_stream_rto_derived_from_measured_rtt) {
   CHECK_EQ(DeriveInitialRtoMs(5000), 2000u);
 }
 
+// 零初始化的 UdpStreamConfig（mtu == 0）必须按缺省 MTU 分片，而不是 1 字节一片
+// （NYCD-350 F-08）。判据用 segments_sent：1000 字节在 1200 MTU 下是 1 片，
+// 旧实现 payload_per_segment_=1 时第一拍就会发满 cwnd=10 片。
+TEST(udp_stream_zero_mtu_uses_default_segment_size) {
+  FakeClock clock;
+  VirtualNet net(clock);
+  UdpStreamConfig config{};
+  config.mtu = 0;
+  StreamPair duo = MakePair(net, 0x350008ULL, config);
+  duo.a->SetTimeout(0, 0);
+  duo.b->SetTimeout(0, 0);
+  std::vector<std::uint8_t> payload(1000, 0x5A);
+  std::size_t accepted = 0;
+  CHECK_EQ(duo.a->SendSome(MakeSpan(payload.data(), payload.size()), &accepted), Status::Ok);
+  CHECK_EQ(accepted, static_cast<std::size_t>(1000));
+  CHECK_EQ(duo.a->stats().segments_sent, static_cast<std::uint64_t>(1));
+  CHECK_EQ(duo.a->stats().bytes_sent,
+           static_cast<std::uint64_t>(nycdesk::transport::kUdpStreamHeaderBytes + 1000));
+}
+
 // SendSome 的契约（NYCD-331）：缓冲满时只收下能收的部分并返回 Ok，*sent 是已收下的字节数。
 // 旧实现返回 Busy，调用方（Channel / TLS 记录层）把 Busy 当硬错误且不消费 *sent，
 // 下一拍重发已经收下的半条 TLS 记录 → 对端记录 MAC 失败。

@@ -28,6 +28,7 @@
 
 #include "nycdesk/session/clipboard_channel.hpp"
 
+#include "clipboard_win_support.hpp"
 #include "win_test_support.hpp"
 
 namespace {
@@ -38,58 +39,10 @@ using nycdesk::session::ClipboardDescription;
 using nycdesk::session::ClipboardKind;
 using nycdesk::session::ClipboardPayload;
 using nycdesk::session::CreateClipboardBackend;
-
-// 读当前剪贴板的文本（没有文本时返回 false）。
-bool ReadClipboardText(std::wstring* out) {
-  if (::OpenClipboard(nullptr) == 0) {
-    return false;
-  }
-  bool ok = false;
-  if (HANDLE handle = ::GetClipboardData(CF_UNICODETEXT)) {
-    if (const auto* text = static_cast<const wchar_t*>(::GlobalLock(handle))) {
-      *out = text;
-      ::GlobalUnlock(handle);
-      ok = true;
-    }
-  }
-  ::CloseClipboard();
-  return ok;
-}
-
-// 把文本写回剪贴板（恢复用）。
-bool WriteClipboardText(const std::wstring& text) {
-  if (::OpenClipboard(nullptr) == 0) {
-    return false;
-  }
-  bool ok = false;
-  if (::EmptyClipboard() != 0) {
-    const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    if (HGLOBAL handle = ::GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-      if (void* pointer = ::GlobalLock(handle)) {
-        std::memcpy(pointer, text.c_str(), bytes);
-        ::GlobalUnlock(handle);
-        if (::SetClipboardData(CF_UNICODETEXT, handle) != nullptr) {
-          ok = true;
-        } else {
-          ::GlobalFree(handle);
-        }
-      } else {
-        ::GlobalFree(handle);
-      }
-    }
-  }
-  ::CloseClipboard();
-  return ok;
-}
-
-// 剪贴板能不能用（CI 的 Session 0 里不能）。不能时整条用例跳过。
-bool ClipboardUsable() {
-  if (::OpenClipboard(nullptr) == 0) {
-    return false;
-  }
-  ::CloseClipboard();
-  return true;
-}
+using nycdesk::test_support::ClipboardUsable;
+using nycdesk::test_support::ReadClipboardTextWithRetry;
+using nycdesk::test_support::RestoreClipboardText;
+using nycdesk::test_support::RetryBusy;
 
 std::unique_ptr<ClipboardBackend> MakeBackend() {
   ClipboardBackend* raw = nullptr;
@@ -115,7 +68,7 @@ int main() {
 
   // 保存原内容：这是用户的工作机，用例结束必须放回去。
   std::wstring original;
-  const bool had_text = ReadClipboardText(&original);
+  const bool had_text = ReadClipboardTextWithRetry(&original);
 
   // 1) 写 → 读回逐字节相同。
   //    唯一标记：万一恢复失败，用户看到的是一个明显是测试留下的串，而不是一段陌生文字。
@@ -123,16 +76,16 @@ int main() {
   ClipboardPayload payload{};
   payload.kind = ClipboardKind::Text;
   payload.text = marker;
-  EXPECT(IsOk(backend->Write(payload)));
+  EXPECT(IsOk(RetryBusy([&] { return backend->Write(payload); })));
 
   ClipboardPayload read{};
-  EXPECT(IsOk(backend->Read(ClipboardKind::Text, &read)));
+  EXPECT(IsOk(RetryBusy([&] { return backend->Read(ClipboardKind::Text, &read); })));
   EXPECT(read.text == marker);
 
   // 2) Describe 必须报出 Text，且序号非 0。
   //    序号是延迟渲染的一致性凭据：它恒为 0 的话 Poll 永远看不到"用户复制了新东西"。
   ClipboardDescription description{};
-  EXPECT(IsOk(backend->Describe(&description)));
+  EXPECT(IsOk(RetryBusy([&] { return backend->Describe(&description); })));
   bool has_text = false;
   for (const ClipboardKind kind : description.kinds) {
     if (kind == ClipboardKind::Text) {
@@ -154,17 +107,11 @@ int main() {
   ClipboardPayload second{};
   second.kind = ClipboardKind::Text;
   second.text = "NYCD-328 seq probe";
-  EXPECT(IsOk(backend->Write(second)));
+  EXPECT(IsOk(RetryBusy([&] { return backend->Write(second); })));
   EXPECT(backend->SequenceNumber() != before);
 
   // 4) 恢复。恢复失败也要说出来 —— 静默留下测试串比失败更糟。
-  if (had_text) {
-    if (!WriteClipboardText(original)) {
-      std::printf("clipboard_win: restore=failed\n");
-    }
-  } else {
-    std::printf("clipboard_win: restore=skipped reason=original_not_text\n");
-  }
+  RestoreClipboardText(original, had_text, "clipboard_win");
 
   return win_test::Finish("clipboard_win");
 }

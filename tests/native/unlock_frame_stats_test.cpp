@@ -12,6 +12,7 @@
 namespace {
 
 using nycdesk::unlock::FrameStats;
+using nycdesk::unlock::IsBlackFrameFailure;
 using nycdesk::unlock::MeasureFrameStats;
 
 std::uint32_t Gray(std::uint8_t value) {
@@ -60,4 +61,12 @@ TEST(unlock_frame_stats_subsamples_large_frames) {
   const FrameStats stats = MeasureFrameStats(alternating.data(), 128, 64);
   CHECK(stats.mean > 254.9);
   CHECK(stats.spread < 0.001);
+}
+
+// 全黑帧判据只在普通桌面上生效（NYCD-352 F-10）：安全桌面上 BitBlt 必然全黑，不是故障。
+TEST(unlock_frame_stats_black_frame_failure_ignores_secure_desktop) {
+  CHECK(IsBlackFrameFailure(0.0, /*secure_desktop=*/false, 3.0));
+  CHECK(!IsBlackFrameFailure(0.0, /*secure_desktop=*/true, 3.0));
+  CHECK(!IsBlackFrameFailure(3.0, /*secure_desktop=*/false, 3.0));
+  CHECK(!IsBlackFrameFailure(27.0, /*secure_desktop=*/false, 3.0));
 }

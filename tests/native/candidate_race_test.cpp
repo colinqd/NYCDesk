@@ -191,6 +191,40 @@ TEST(candidate_race_refused_candidate_does_not_block_the_winner) {
   CHECK(result.winner.addr == "203.0.113.7");
 }
 
+// NYCD-350 F-06：Endpoint::host 是 char[64]，装不下的候选必须在归类阶段判不可用，
+// 不能拨出去换一个 InvalidArgument 把整轮竞速一票否决。
+TEST(candidate_race_overlong_addr_is_unusable_and_not_dialed) {
+  const std::string overlong(64, 'a');
+  const auto bad = AssessCandidate(MakeCandidate(overlong, 7812, 100, "host"), LocalHome());
+  CHECK(bad.family == CandidateFamily::kUnusable);
+  CHECK(bad.reason.find("过长") != std::string::npos);
+  // 正对照：63 字节仍装得下，按公网候选处理。
+  const auto good = AssessCandidate(MakeCandidate(std::string(63, 'a'), 7812, 100, "host"), LocalHome());
+  CHECK(good.family == CandidateFamily::kWan);
+
+  ScriptedDialer dialer;
+  dialer.Set("203.0.113.7", {true, 10, Status::Timeout});
+  const std::vector<Candidate> candidates{MakeCandidate(overlong, 7812, 100, "host"),
+                                          MakeCandidate("203.0.113.7", 7812, 50, "wan")};
+  const RaceResult result = RaceCandidates(candidates, LocalHome(), RaceOptions{}, &dialer);
+  CHECK(result.connected());
+  CHECK(result.winner.addr == "203.0.113.7");
+  CHECK_EQ(dialer.calls(), 1);  // 过长的那条根本没拨
+  CHECK_EQ(result.trace.size(), static_cast<std::size_t>(2));
+}
+
+// 单条候选参数坏（InvalidArgument，如主机名解析不了）不是身份错误：其余候选照跑。
+TEST(candidate_race_invalid_argument_candidate_does_not_abort_race) {
+  ScriptedDialer dialer;
+  dialer.Set("192.168.110.228", {false, 0, Status::InvalidArgument});
+  dialer.Set("203.0.113.7", {true, 10, Status::Timeout});
+  const std::vector<Candidate> candidates = LanAndWan();
+  const RaceResult result = RaceCandidates(candidates, LocalHome(), RaceOptions{}, &dialer);
+  CHECK(result.connected());
+  CHECK(result.winner.addr == "203.0.113.7");
+  CHECK_EQ(result.trace.size(), static_cast<std::size_t>(2));
+}
+
 // ---------------------------------------------------------------------------
 // 真 socket：回环监听端充当"路由器外部端口"
 // ---------------------------------------------------------------------------

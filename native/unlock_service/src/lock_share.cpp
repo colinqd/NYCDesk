@@ -141,6 +141,30 @@ std::int32_t ToSendInputAbsolute(std::int32_t point, std::int32_t origin, std::u
       (offset * std::int64_t{65535} + max_offset / 2) / max_offset);
 }
 
+LockInputBatch PlanInputDrain(std::uint32_t head, std::uint32_t tail,
+                              std::uint32_t capacity) noexcept {
+  LockInputBatch batch;
+  if (capacity == 0) {
+    // 共享内存被改坏：不能除零，直接把尾指针追到 head。
+    batch.tail = head;
+    return batch;
+  }
+  const std::uint32_t pending = head - tail;
+  if (pending == 0) {
+    batch.tail = tail;
+    return batch;
+  }
+  if (pending > capacity) {
+    // 宿主侧写入前会检查 head - tail >= capacity 并拒绝，所以超过容量只可能是
+    // 伪造/损坏的头：丢弃全部积压并重同步，绝不迭代几十亿次。
+    batch.tail = head;
+    return batch;
+  }
+  batch.tail = tail;
+  batch.count = pending;
+  return batch;
+}
+
 bool IsValidLockShareToken(std::string_view token) {
   if (token.size() != kLockTokenChars) {
     return false;

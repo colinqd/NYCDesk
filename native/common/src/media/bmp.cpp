@@ -21,6 +21,11 @@ namespace {
 constexpr std::size_t kFileHeaderBytes = 14;
 constexpr std::size_t kInfoHeaderBytes = 40;
 constexpr std::size_t kBmpHeaderBytes = kFileHeaderBytes + kInfoHeaderBytes;
+// 尺寸上限（NYCD-350 F-05）：头里的宽高是 32 位有符号数，直接参与 `width * bpp + 31`
+// 会在 uint32 里回绕（row_bytes 变成 0/很小 → required 校验被绕过 → 越界读/巨额分配）。
+// 8K 屏也只有 7680×4320，32768 与 2^28 像素给足余量，同时让后续所有乘法留在 64 位安全区。
+constexpr std::uint64_t kMaxBmpDimension = 32768;
+constexpr std::uint64_t kMaxBmpPixels = 1u << 28;
 
 std::uint16_t GetU16(const std::uint8_t* bytes) noexcept {
   return static_cast<std::uint16_t>(static_cast<std::uint16_t>(bytes[0]) |
@@ -96,29 +101,36 @@ Status ReadBmpBgra32(const std::string& path, std::vector<std::uint8_t>* bgra, i
   const std::uint16_t bits_per_pixel = GetU16(file.data() + 28);
   const std::uint32_t compression = GetU32(file.data() + 30);
   if (info_bytes < kInfoHeaderBytes || planes != 1 || compression != 0 ||
-      (bits_per_pixel != 24 && bits_per_pixel != 32) || bmp_width <= 0 || bmp_height == 0) {
+      (bits_per_pixel != 24 && bits_per_pixel != 32) || bmp_width <= 0 || bmp_height == 0 ||
+      bmp_height == std::numeric_limits<std::int32_t>::min()) {
     return Status::InvalidArgument;
   }
 
+  // 全部用 64 位算：bmp_height == INT32_MIN 的取负、width * bpp 的回绕都在这里消失。
   const bool top_down = bmp_height < 0;
-  const std::uint32_t rows = top_down ? static_cast<std::uint32_t>(-bmp_height)
-                                      : static_cast<std::uint32_t>(bmp_height);
-  const std::uint32_t row_bytes =
-      ((static_cast<std::uint32_t>(bmp_width) * bits_per_pixel + 31u) / 32u) * 4u;
-  const std::uint64_t required = static_cast<std::uint64_t>(pixel_offset) +
-                                 static_cast<std::uint64_t>(row_bytes) * rows;
+  const std::uint64_t rows =
+      top_down ? static_cast<std::uint64_t>(-static_cast<std::int64_t>(bmp_height))
+               : static_cast<std::uint64_t>(bmp_height);
+  const std::uint64_t pixel_width = static_cast<std::uint64_t>(bmp_width);
+  if (pixel_width > kMaxBmpDimension || rows > kMaxBmpDimension ||
+      pixel_width * rows > kMaxBmpPixels) {
+    return Status::InvalidArgument;
+  }
+  const std::uint64_t row_bytes = ((pixel_width * bits_per_pixel + 31u) / 32u) * 4u;
+  const std::uint64_t required =
+      static_cast<std::uint64_t>(pixel_offset) + row_bytes * rows;
   if (required > static_cast<std::uint64_t>(file.size())) {
     return Status::InvalidArgument;
   }
 
-  bgra->assign(static_cast<std::size_t>(bmp_width) * rows * 4u, 0xFF);
+  bgra->assign(static_cast<std::size_t>(pixel_width * rows * 4u), 0xFF);
   const std::uint32_t bytes_per_pixel = bits_per_pixel / 8u;
-  for (std::uint32_t row = 0; row < rows; ++row) {
-    const std::uint32_t source_row = top_down ? row : (rows - 1u - row);
+  for (std::uint64_t row = 0; row < rows; ++row) {
+    const std::uint64_t source_row = top_down ? row : (rows - 1u - row);
     const std::uint8_t* source =
-        file.data() + pixel_offset + static_cast<std::size_t>(source_row) * row_bytes;
+        file.data() + pixel_offset + static_cast<std::size_t>(source_row * row_bytes);
     std::uint8_t* target =
-        bgra->data() + static_cast<std::size_t>(row) * static_cast<std::size_t>(bmp_width) * 4u;
+        bgra->data() + static_cast<std::size_t>(row * pixel_width * 4u);
     for (std::int32_t col = 0; col < bmp_width; ++col) {
       const std::uint8_t* pixel = source + static_cast<std::size_t>(col) * bytes_per_pixel;
       target[col * 4 + 0] = pixel[0];
@@ -137,10 +149,10 @@ Status WriteBmpBgra32(const std::string& path, const std::vector<std::uint8_t>& 
   if (width <= 0 || height <= 0) {
     return Status::InvalidArgument;
   }
-  const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
-  const std::size_t image_bytes = row_bytes * static_cast<std::size_t>(height);
-  if (bgra.size() < image_bytes ||
-      image_bytes > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max() - 54u)) {
+  const std::uint64_t image_bytes = static_cast<std::uint64_t>(width) * 4u *
+                                    static_cast<std::uint64_t>(height);
+  if (image_bytes > static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max() - 54u) ||
+      bgra.size() < image_bytes) {
     return Status::InvalidArgument;
   }
 

@@ -351,5 +351,32 @@ void main() {
 
       expect(sent.items, isEmpty, reason: '归因不了就不发，避免把副本留在远端');
     });
+
+    testWidgets('BUSY 重试仍带同一个 coveredKey（凭据不丢）', (WidgetTester tester) async {
+      final Sent sent = Sent()..busyTimes = 1;
+      await pumpForwarder(
+        tester,
+        sent: sent,
+        takePhysicalKeyMark: () => 0x1E,
+        dedupKeyEchoOnHost: true,
+      );
+
+      await commit(tester, 'a');
+      expect(sent.items, isEmpty, reason: '第一次 BUSY，未发出');
+
+      final State<ImeTextForwarder> state = tester.state(
+        find.byType(ImeTextForwarder),
+      );
+      expect((state as dynamic).retryPending(), isFalse);
+      await tester.pump();
+
+      expect(sent.items.length, 1);
+      expect(sent.items.single.text, 'a');
+      expect(
+        sent.items.single.coveredKey,
+        0x1E,
+        reason: '重试丢了 coveredKey 会让被控端再插一遍，远端出现「aa」',
+      );
+    });
   });
 }

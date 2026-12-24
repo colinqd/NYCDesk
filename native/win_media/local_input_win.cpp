@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <set>
@@ -59,11 +60,12 @@ bool IsVirtualKeyDown(int virtual_key) noexcept {
 
 }  // namespace
 
-class WinLocalInput final : public LocalInputSource {
+// 线程与回调栈共享的状态。**必须由 shared_ptr 持有**：sink 回调里调 Stop 时线程要
+// detach，而调用方随后就会 delete LocalInputSource；线程与仍在栈上的 HandleMouse 都
+// 还在这份状态上跑（NYCD-351 N-07）。对象本身只是这层状态的薄壳。
+class LocalInputCore : public std::enable_shared_from_this<LocalInputCore> {
  public:
-  ~WinLocalInput() override { Stop(); }
-
-  Status Start(Sink sink, void* ctx) override {
+  Status Start(LocalInputSource::Sink sink, void* ctx) {
     if (sink == nullptr) {
       return Status::InvalidArgument;
     }
@@ -75,10 +77,12 @@ class WinLocalInput final : public LocalInputSource {
       sink_ = sink;
       ctx_ = ctx;
     }
+    const std::uint64_t generation = generation_.fetch_add(1) + 1;
     std::promise<Status> ready;
     std::future<Status> future = ready.get_future();
     try {
-      thread_ = std::thread(&WinLocalInput::ThreadMain, this, &ready);
+      auto self = shared_from_this();
+      thread_ = std::thread([self, &ready, generation]() { self->ThreadMain(&ready, generation); });
     } catch (...) {
       const std::lock_guard<std::mutex> lock(sink_mutex_);
       sink_ = nullptr;
@@ -99,7 +103,7 @@ class WinLocalInput final : public LocalInputSource {
     return Status::Ok;
   }
 
-  void Stop() override {
+  void Stop() {
     if (!capturing_.exchange(false, std::memory_order_acq_rel)) {
       return;  // 幂等
     }
@@ -111,12 +115,12 @@ class WinLocalInput final : public LocalInputSource {
   }
 
   // 契约要求：ReleaseAll 后必须回到未捕获态，所以语义上等同 Stop + 逐个抬起。
-  Status ReleaseAll() override {
+  Status ReleaseAll() {
     Stop();
     return Status::Ok;
   }
 
-  bool capturing() const override { return capturing_.load(std::memory_order_acquire); }
+  bool capturing() const { return capturing_.load(std::memory_order_acquire); }
 
   void OnRawInput(LPARAM lparam) {
     RAWINPUT raw{};
@@ -143,7 +147,7 @@ class WinLocalInput final : public LocalInputSource {
     std::call_once(once, [] {
       WNDCLASSEXW wc{};
       wc.cbSize = sizeof(wc);
-      wc.lpfnWndProc = &WinLocalInput::WindowProc;
+      wc.lpfnWndProc = &LocalInputCore::WindowProc;
       wc.hInstance = ::GetModuleHandleW(nullptr);
       wc.lpszClassName = kWindowClass;
       ::RegisterClassExW(&wc);  // 已注册（返回 0 且 ERROR_CLASS_ALREADY_EXISTS）不影响使用
@@ -151,30 +155,32 @@ class WinLocalInput final : public LocalInputSource {
   }
 
   static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-    WinLocalInput* self = nullptr;
+    // WM_CLOSE/WM_DESTROY 必须在取 self 之前处理：自线程 Stop 会先把 GWLP_USERDATA
+    // 清空再 detach，线程随后仍要能靠这两条消息退出消息循环。
+    if (msg == WM_CLOSE) {
+      ::DestroyWindow(hwnd);
+      return 0;
+    }
+    if (msg == WM_DESTROY) {
+      ::PostQuitMessage(0);
+      return 0;
+    }
+    LocalInputCore* self = nullptr;
     if (msg == WM_NCCREATE) {
       auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
-      self = static_cast<WinLocalInput*>(create->lpCreateParams);
+      self = static_cast<LocalInputCore*>(create->lpCreateParams);
       ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
     } else {
-      self = reinterpret_cast<WinLocalInput*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+      self = reinterpret_cast<LocalInputCore*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
-    if (self != nullptr) {
-      if (msg == WM_INPUT) {
-        self->OnRawInput(lparam);
-      } else if (msg == WM_CLOSE) {
-        ::DestroyWindow(hwnd);
-        return 0;
-      } else if (msg == WM_DESTROY) {
-        ::PostQuitMessage(0);
-        return 0;
-      }
+    if (self != nullptr && msg == WM_INPUT) {
+      self->OnRawInput(lparam);
     }
     (void)wparam;
     return ::DefWindowProcW(hwnd, msg, wparam, lparam);
   }
 
-  void ThreadMain(std::promise<Status>* ready) {
+  void ThreadMain(std::promise<Status>* ready, std::uint64_t generation) {
     EnsureWindowClass();
     // 必须是**顶层**隐藏窗口（WS_POPUP，从不 ShowWindow），不能是 HWND_MESSAGE 消息窗口：
     // 实测（本机 Win11 26200）消息窗口能注册成功但收不到任何 WM_INPUT，
@@ -185,7 +191,7 @@ class WinLocalInput final : public LocalInputSource {
       ready->set_value(win::StatusFromHr(HRESULT_FROM_WIN32(::GetLastError())));
       return;
     }
-    hwnd_ = hwnd;
+    hwnd_.store(hwnd);
 
     RAWINPUTDEVICE devices[2]{};
     devices[0].usUsagePage = 0x01;
@@ -199,7 +205,7 @@ class WinLocalInput final : public LocalInputSource {
     if (::RegisterRawInputDevices(devices, 2, sizeof(RAWINPUTDEVICE)) == FALSE) {
       const HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
       ::DestroyWindow(hwnd);
-      hwnd_ = nullptr;
+      hwnd_.store(nullptr);
       ready->set_value(win::StatusFromHr(hr));
       return;
     }
@@ -212,6 +218,11 @@ class WinLocalInput final : public LocalInputSource {
       ::DispatchMessageW(&msg);
     }
 
+    // 只有仍是当前这一代才清共享状态：自线程 Stop 后调用方可能已经重新 Start，
+    // 旧线程的收尾不能把新窗口的句柄/设备注册抹掉（HWND 值可能被系统复用）。
+    if (generation_.load() != generation) {
+      return;
+    }
     // 注销：hwndTarget 置空 + RIDEV_REMOVE，避免窗口销毁后系统还往无效句柄投递。
     RAWINPUTDEVICE remove[2]{};
     remove[0].usUsagePage = 0x01;
@@ -223,17 +234,21 @@ class WinLocalInput final : public LocalInputSource {
     remove[1].dwFlags = RIDEV_REMOVE;
     remove[1].hwndTarget = nullptr;
     ::RegisterRawInputDevices(remove, 2, sizeof(RAWINPUTDEVICE));
-    hwnd_ = nullptr;
+    hwnd_.store(nullptr);
   }
 
   void StopThread() {
-    if (hwnd_ != nullptr) {
-      ::PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    const HWND hwnd = hwnd_.load();
+    if (hwnd != nullptr) {
+      // 先摘掉 this：自线程 Stop 会 detach，线程随后处理 WM_CLOSE 时不能再经
+      // WindowProc 回到可能已被 delete 的对象（NYCD-351 N-07）。
+      ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+      ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
     if (thread_.joinable()) {
       if (std::this_thread::get_id() == thread_.get_id()) {
         // 从 sink 回调里调 Stop 会走到这里：自己 join 自己必死锁，改为 detach；
-        // 线程随后处理 WM_CLOSE 退出，sink 已被置空，不会再回调。
+        // 线程与回调栈共享 shared_ptr<LocalInputCore>，对象析构不会带走它。
         thread_.detach();
       } else {
         thread_.join();
@@ -384,7 +399,7 @@ class WinLocalInput final : public LocalInputSource {
   }
 
   void Emit(const LocalInputEvent& event) {
-    Sink sink = nullptr;
+    LocalInputSource::Sink sink = nullptr;
     void* ctx = nullptr;
     {
       const std::lock_guard<std::mutex> lock(sink_mutex_);
@@ -430,15 +445,34 @@ class WinLocalInput final : public LocalInputSource {
     Emit(marker);
   }
 
-  Sink sink_{nullptr};
+  LocalInputSource::Sink sink_{nullptr};
   void* ctx_{nullptr};
   std::mutex sink_mutex_;
   std::atomic<bool> capturing_{false};
-  HWND hwnd_{nullptr};
+  std::atomic<HWND> hwnd_{nullptr};
+  std::atomic<std::uint64_t> generation_{0};
   std::thread thread_;
   std::mutex held_mutex_;
   std::set<ScanCode> held_keys_;
   std::set<int> held_buttons_;
+};
+
+// 对外仍是 LocalInputSource 的裸指针契约；内部状态由 shared_ptr 续命（见 LocalInputCore）。
+class WinLocalInput final : public LocalInputSource {
+ public:
+  WinLocalInput() : core_(std::make_shared<LocalInputCore>()) {}
+  ~WinLocalInput() override { core_->Stop(); }
+
+  Status Start(Sink sink, void* ctx) override { return core_->Start(sink, ctx); }
+  void Stop() override { core_->Stop(); }
+  Status ReleaseAll() override { return core_->ReleaseAll(); }
+  bool capturing() const override { return core_->capturing(); }
+
+  void FeedRawMouse(const RAWMOUSE& mouse) { core_->FeedRawMouse(mouse); }
+  void FeedRawKeyboard(const RAWKEYBOARD& keyboard) { core_->FeedRawKeyboard(keyboard); }
+
+ private:
+  std::shared_ptr<LocalInputCore> core_;
 };
 
 }  // namespace detail

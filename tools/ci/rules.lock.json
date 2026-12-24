@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a60ad35a9bde1f92",
-          "value": 30022,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "20f02e900bdbb7de",
+          "value": 30474,
+          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
         },
         "abs_headroom": {
-          "digest": "d26eae87829adde5",
-          "value": 403,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "9e6a72557ada15d0",
+          "value": 262,
+          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "26d0b5a182fc2e9f",
-          "value": 29619,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "afd860c42eed0a7a",
+          "value": 30212,
+          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
         },
         "files": {
-          "digest": "a478642504ac5d83",
-          "value": 1424,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存"
+          "digest": "1e656185f98ed3a3",
+          "value": 1437,
+          "why": "NYCD-385 整合 6 个线程分支（NYCD-378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30078 cap=30375 headroom=297（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0eacebbd6756a1b2",
-          "value": "ab05c3045623e793db7ec482f7b475d6daf3aba6f5d6c56a1392e0ae405d801e",
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "5470949604931e0d",
+          "value": "82f08113045e9c6b5adabedf86a1946eb1d4de9485019e2fb311cf01dbd06446",
+          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4c45da18115a405d",
-          "value": 2001452,
-          "why": "NYCD-371 合并 main（NYCD-372）后刷新 dup 基线并重签：MainActivity 拆分锚点 + NYCD-372 原生拆分锚点并存；抽公共段（确认框/TextWatcher）后 dup 29619"
+          "digest": "e6e2bbef83d70b63",
+          "value": 2031593,
+          "why": "NYCD-385 整合 7 个线程分支（NYCD-377/378/379/380/381/383/384）后刷新 dup 基线并重签：dup=30212 cap=30474 headroom=262（阈值未改；file_ops 复用 ClassifyWin32 收窄重复段）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -1,9 +1,14 @@
+#ifdef _MSC_VER
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 // 会话密钥文件单测：生成 → 读回、损坏文件不被"修补"、缺失是 NotFound 而不是崩溃。
 //
 // 这一层的关键不是「能读能写」，而是**失败时不许猜**：16 字节的文件既可能是写了一半，
 // 也可能是别人放的；补齐/截断都会把「身份不可用」变成一个看起来正常的密钥。
 
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 
@@ -87,4 +92,64 @@ TEST(unlock_keyfile_default_path_is_per_session) {
   CHECK(first != second);
   CHECK(first.find("session-1.key") != std::string::npos);
   CHECK(!DefaultKeyDirectory().empty());
+}
+
+namespace {
+
+// 作用域内改一个环境变量，析构还原（断言失败提前 return 也不会污染后续用例）。
+class ScopedEnvVar {
+ public:
+  explicit ScopedEnvVar(const char* name) : name_(name) {
+    const char* value = std::getenv(name);
+    had_value_ = value != nullptr;
+    if (had_value_) {
+      saved_ = value;
+    }
+  }
+  ~ScopedEnvVar() { Assign(had_value_ ? saved_.c_str() : nullptr); }
+  ScopedEnvVar(const ScopedEnvVar&) = delete;
+  ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
+
+  void Clear() { Assign(nullptr); }
+
+ private:
+  void Assign(const char* value) {
+#ifdef _WIN32
+    const std::string entry =
+        name_ + "=" + (value == nullptr ? std::string() : std::string(value));
+    _putenv(entry.c_str());
+#else
+    if (value == nullptr) {
+      unsetenv(name_.c_str());
+    } else {
+      setenv(name_.c_str(), value, 1);
+    }
+#endif
+  }
+
+  std::string name_;
+  std::string saved_;
+  bool had_value_{false};
+};
+
+}  // namespace
+
+// 缺 ProgramData 时不能回退 LOCALAPPDATA（NYCD-352 F-11）：SYSTEM 与用户看到的不是
+// 同一份文件，回退只会把「环境缺变量」变成每帧 BadMac 的静默故障。
+TEST(unlock_keyfile_missing_program_data_is_an_error_not_localappdata) {
+#ifdef _WIN32
+  ScopedEnvVar base("ProgramData");
+#else
+  ScopedEnvVar base("HOME");
+#endif
+  base.Clear();
+  CHECK(DefaultKeyDirectory().empty());
+  CHECK(KeyPathForSession(1).empty());
+  HmacKey key;
+  std::string detail;
+  CHECK(LoadOrCreateSessionKey(1, &key, &detail) != Status::Ok);
+  CHECK(!detail.empty());
+#ifdef _WIN32
+  CHECK(detail.find("ProgramData") != std::string::npos);
+#endif
 }

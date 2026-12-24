@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 // schema_rev 35：required 只要求键存在；allow_empty 的列表允许空表。
 func TestValidateRequiredEmptyLists(t *testing.T) {
@@ -24,5 +27,24 @@ func TestValidateFileMoveModeOptional(t *testing.T) {
 	}
 	if err := (&FileMove{From: "a", To: "b", Mode: FileMoveModeCopyDelete}).Validate(); err != nil {
 		t.Fatalf("file_move 合法 mode 应通过：%v", err)
+	}
+}
+
+// S-13：lookup_reply.device 是 required 结构体，缺键（回落成零值 DeviceInfo）必须被 Validate 拒。
+func TestValidateRequiredStructField(t *testing.T) {
+	var missing SignalingLookupReply
+	if err := json.Unmarshal([]byte(`{"candidates":[]}`), &missing); err != nil {
+		t.Fatalf("缺 device 的 JSON 应能解成零值结构体：%v", err)
+	}
+	if err := missing.Validate(); err == nil {
+		t.Fatal("lookup_reply 缺 device 必须被 Validate 拒")
+	}
+	valid := SignalingLookupReply{Device: DeviceInfo{DeviceID: "dev-1"}}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("带合法 device 的 lookup_reply 应通过：%v", err)
+	}
+	empty := SignalingLookupReply{Device: DeviceInfo{}}
+	if err := empty.Validate(); err == nil {
+		t.Fatal("device 为空结构体（缺 device_id）必须被拒")
 	}
 }

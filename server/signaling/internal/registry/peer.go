@@ -353,13 +353,12 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 
 	grants := make([]RelayGrant, 0, len(targets))
 	var requesterGrant RelayGrant
-	viewerDevice := ""
 	for _, target := range targets {
 		role := relaytoken.RoleViewer
+		viewerDevice := string(target.Device)
 		if target.Device != "" && target.Device == hostDevice {
 			role = relaytoken.RoleHost
-		} else if viewerDevice == "" {
-			viewerDevice = string(target.Device)
+			viewerDevice = ""
 		}
 		token, claims, err := r.relayIssuer.Issue(relaytoken.Claims{
 			SessionID:    string(sid),

@@ -84,6 +84,18 @@ struct PathInfo {
 
 Status QueryPathInfo(const std::string& path, PathInfo* info);
 
+// 一个**目录项本身**的存在性与类型（不跟随链接）。与 FinalPathOfExisting 的分工：
+// 后者跟随链接、悬空链接报 NotFound；这里回答「这个名字在不在、它自己是不是链接」。
+// 目标侧 Overwrite 必须靠它才能在不跟随链接的前提下处理悬空链接（否则 fopen("wb")
+// 会顺着悬空链接在根外创建目标文件）。
+struct EntryInfo {
+  bool exists{false};
+  bool is_reparse{false};
+  bool is_dir{false};
+};
+
+Status QueryEntryInfo(const std::string& path, EntryInfo* info);
+
 // std::error_code → Status。供只拿到 error_code 的调用方（std::filesystem）使用；分类口径
 // 必须与上面几个 OS 级函数一致，否则同一件事在两条路径上会得到不同的用户提示。
 Status StatusFromErrorCode(const std::error_code& error);

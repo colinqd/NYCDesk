@@ -143,11 +143,12 @@ void DialLoop(Shared& shared, int index, const protocol::Candidate& candidate,
     if (dialed == Status::Timeout) {
       continue;
     }
-    // 只有身份/策略类失败才中止整轮：pin 不符、证书链不全、参数错都不是"这条候选不可达"，
+    // 只有身份/策略类失败才中止整轮：pin 不符、证书链不全都不是"这条候选不可达"，
     // 而是"这台设备不对"，换下一条继续拨会把身份错误洗成"连不上"（CREW 2026-11-26 的老路）。
     // 连接被拒 / 对端不可达（IoError）是正常的"这条死了"，继续跑剩下的候选。
-    const bool fatal = dialed == Status::PinMismatch || dialed == Status::ChainIncomplete ||
-                       dialed == Status::InvalidArgument;
+    // InvalidArgument 也归"这条候选参数坏"（如主机名解析不了/过长）：它是单条候选的
+    // 属性，不是设备身份，不能一票否决其余可用候选（NYCD-350 F-06）。
+    const bool fatal = dialed == Status::PinMismatch || dialed == Status::ChainIncomplete;
     if (!fatal) {
       // 连接被拒 / 对端不可达：这条候选到此为止（不再在预算里反复重连），
       // 其余候选照跑。全部死了才由主线程收尾。
@@ -264,6 +265,13 @@ CandidateAssessment AssessCandidate(const protocol::Candidate& candidate,
   }
   if (IsWildcardText(candidate.addr)) {
     assessment.reason = "通配地址 " + candidate.addr + " 只能连到本机自己";
+    return assessment;
+  }
+  // Endpoint::host 是 char[64]：装不下的候选在拨号层必然返回 InvalidArgument。
+  // 在归类阶段就判不可用，既不浪费一次拨号，也不会让失败文案把它写成"网络不通"
+  // （合法 DNS 名最长 253 字符，被控端上报的主机名可能超过 63）。
+  if (candidate.addr.size() >= sizeof(transport::Endpoint::host)) {
+    assessment.reason = "地址过长（≥64 字节），拨号层装不下：" + EndpointText(candidate);
     return assessment;
   }
   // 中继候选是**另一条腿**（服务器分配的中继入口），不参与"同网段/公网"的地址判定：

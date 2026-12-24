@@ -12,12 +12,18 @@
 
 #include "nycdesk/transport/net_local.hpp"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX  // MinGW 的 c++config.h 已预定义；MSVC 需要显式关掉 min/max 宏
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
@@ -76,7 +82,8 @@ Status ResolveUdpAddress(const char* host, std::uint16_t port, bool passive, Res
   return ResolveAddress(host, port, passive, SOCK_DGRAM, IPPROTO_UDP, out);
 }
 
-Status EnumerateLocalIpv4(std::vector<LocalIpv4>* out) {
+Status EnumerateLocalIpv4WithInitialBuffer(std::vector<LocalIpv4>* out,
+                                            std::size_t initial_buffer_bytes) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -87,34 +94,56 @@ Status EnumerateLocalIpv4(std::vector<LocalIpv4>* out) {
     WSADATA data{};
     (void)::WSAStartup(MAKEWORD(2, 2), &data);
   });
-  ULONG size = 16 * 1024;
-  std::vector<char> buffer(size);
-  auto* addresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
   const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-  if (::GetAdaptersAddresses(AF_INET, flags, nullptr, addresses, &size) != NO_ERROR) {
-    return Status::IoError;
-  }
-  for (auto* adapter = addresses; adapter != nullptr; adapter = adapter->Next) {
-    if (adapter->OperStatus != IfOperStatusUp) {
-      continue;
+  constexpr std::size_t kDefaultBufferBytes = 16u * 1024u;
+  constexpr std::size_t kMaxBufferBytes = 4u * 1024u * 1024u;
+  const std::size_t wanted =
+      initial_buffer_bytes == 0 ? kDefaultBufferBytes : std::min(initial_buffer_bytes, kMaxBufferBytes);
+  ULONG size = static_cast<ULONG>(wanted);
+  // 两段式（NYCD-350 F-09）：网卡/地址多的机器上 16 KiB 不够时，GetAdaptersAddresses
+  // 返回 ERROR_BUFFER_OVERFLOW 并把所需字节数写回 size —— 按新尺寸重分配再调一次，
+  // 而不是把「适配器多」报成 IoError。最多 3 次（两次调用之间表还在长就再试）。
+  // 缓冲区用 std::max_align_t 元素分配：转成 IP_ADAPTER_ADDRESSES* 需要指针对齐，
+  // 裸 char/uint8 向量不保证对齐。
+  IP_ADAPTER_ADDRESSES* addresses = nullptr;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    const std::size_t elements =
+        (static_cast<std::size_t>(size) + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t);
+    std::vector<std::max_align_t> buffer(elements);
+    addresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+    const ULONG result = ::GetAdaptersAddresses(AF_INET, flags, nullptr, addresses, &size);
+    if (result == ERROR_BUFFER_OVERFLOW) {
+      continue;  // size 已更新为所需字节数，下一轮按它重分配
     }
-    for (auto* unicast = adapter->FirstUnicastAddress; unicast != nullptr;
-         unicast = unicast->Next) {
-      if (unicast->Address.lpSockaddr == nullptr ||
-          unicast->Address.lpSockaddr->sa_family != AF_INET) {
+    if (result != NO_ERROR) {
+      return Status::IoError;
+    }
+    // 适配器链表的节点指向 buffer 内部：遍历必须在 buffer 还活着的这一轮里做完。
+    for (auto* adapter = addresses; adapter != nullptr; adapter = adapter->Next) {
+      if (adapter->OperStatus != IfOperStatusUp) {
         continue;
       }
-      const sockaddr_in* address = reinterpret_cast<const sockaddr_in*>(unicast->Address.lpSockaddr);
-      LocalIpv4 entry;
-      if (::inet_ntop(AF_INET, &address->sin_addr, entry.addr, sizeof(entry.addr)) == nullptr) {
-        continue;
+      for (auto* unicast = adapter->FirstUnicastAddress; unicast != nullptr;
+           unicast = unicast->Next) {
+        if (unicast->Address.lpSockaddr == nullptr ||
+            unicast->Address.lpSockaddr->sa_family != AF_INET) {
+          continue;
+        }
+        const sockaddr_in* address =
+            reinterpret_cast<const sockaddr_in*>(unicast->Address.lpSockaddr);
+        LocalIpv4 entry;
+        if (::inet_ntop(AF_INET, &address->sin_addr, entry.addr, sizeof(entry.addr)) == nullptr) {
+          continue;
+        }
+        entry.prefix = unicast->OnLinkPrefixLength;
+        out->push_back(entry);
       }
-      entry.prefix = unicast->OnLinkPrefixLength;
-      out->push_back(entry);
     }
+    return Status::Ok;
   }
-  return Status::Ok;
+  return Status::IoError;  // 连续 3 次都 overflow：表一直在长，按 IO 故障上报
 #else
+  (void)initial_buffer_bytes;
   ifaddrs* list = nullptr;
   if (::getifaddrs(&list) != 0) {
     return Status::IoError;
@@ -141,6 +170,10 @@ Status EnumerateLocalIpv4(std::vector<LocalIpv4>* out) {
   ::freeifaddrs(list);
   return Status::Ok;
 #endif
+}
+
+Status EnumerateLocalIpv4(std::vector<LocalIpv4>* out) {
+  return EnumerateLocalIpv4WithInitialBuffer(out, 0);
 }
 
 }  // namespace transport

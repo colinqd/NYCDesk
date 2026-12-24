@@ -3,14 +3,16 @@
 // 为什么需要它（用户三条硬要求：不依靠远程画面的通道 / 双向 / 断链续传 / 实时状态）：
 //   rev 21 把 file_offer/chunk/done 塞进会话通道，与视频、输入共用一条 TCP 和同一个发送
 //   队列。传大文件时那条队列就是画面卡顿的来源；反过来画面重连会把一次传输打断在中间，
-//   而"断在哪"只有接收端的 .part 知道。独立连接把两件事彻底解耦：文件通道断了不影响画面，
-//   画面重连也不影响文件任务（任务表在两端各自持有，重连后按 transfer_id 续）。
+//   而"断在哪"只有接收端的 .part 知道。独立连接把两件事彻底解耦：文件通道断了不影响画面。
+//   续传的当前口径：接收端保留 .part，同名文件再次 offer 时按 .part 实际长度续传；
+//   **跨会话自动续传（file_resume / 任务日志）未实现**（NYCD-349 S-11），任务表只活在
+//   当前连接，断链后随会话销毁。
 //
 // 边界（与 rev 21 的两个状态机的关系）：
 //   * 本层**不重写**窗口信用 / CRC / 整文件 sha256 —— 那些在 file_transfer.cpp 里，
 //     这里只是把同一组 FileTransferSender / FileTransferReceiver 挂到**另一条** Channel 上。
 //     两份实现必然分歧，而分歧的表现是"同一份文件在两条路径上校验结果不同"。
-//   * 本层负责的是 rev 21 没有的三件事：一次性令牌、任务表（含续传与状态推送）、
+//   * 本层负责的是 rev 21 没有的三件事：一次性令牌、任务表（状态推送 + 并行上限）、
 //     多任务并行（每连接上限 4）。
 //
 // 线程模型：
@@ -73,9 +75,13 @@ inline constexpr std::uint32_t kFileChannelTokenTtlMs = 30000;
 // 为什么不是每条 chunk 都推：64 KB 一块在千兆链路上是 0.5ms 一块，逐块推会把状态消息
 // 变成第二个数据流；而 250ms 对人眼已经是"实时"。
 inline constexpr std::uint32_t kFileTaskStatusIntervalMs = 250;
+// 任务表保留上限：长会话里对端不断发新 transfer_id 会让任务表与 UI 快照无限增长。
+// 超过上限时按插入顺序淘汰最旧的终态任务（Done/Failed/Cancelled），在途任务永不淘汰。
+inline constexpr std::size_t kFileChannelMaxRetainedTasks = 128;
 
 // 一条传输任务在两端各自持有的状态。字段与 file_task_status 一一对应，
-// 但**不是**同一条消息：任务表是本地的（断链后仍然在），消息是推给对端的快照。
+// 但**不是**同一条消息：任务表是本地的（只活在当前连接，断链后随会话销毁），
+// 消息是推给对端的快照。
 struct FileTask {
   std::string transfer_id;
   FileDirection direction{FileDirection::ClientToHost};
@@ -179,7 +185,6 @@ class FileChannelSession {
   };
 
   void HandleOffer(const protocol::FileOffer& offer);
-  void HandleResume(const protocol::FileResume& resume);
   void HandleTaskControl(const protocol::FileTaskControl& control);
   void HandleTaskStatus(const protocol::FileTaskStatus& status);
   void HandleAccept(const protocol::FileAccept& accept);
@@ -193,9 +198,11 @@ class FileChannelSession {
   FileTask& UpsertTask(std::string_view transfer_id);
   void Publish(const FileTask& task, bool force);
   void PublishAll(bool force);
+  void PruneTasks();
   void ReapFinished();
   std::size_t ActiveCount() const;
   FileTransferReceiver* IdleReceiver();
+  bool ReceiverNameActive(const std::string& name) const;
 
   transport::Channel& channel_;
   Clock& clock_;
@@ -209,6 +216,7 @@ class FileChannelSession {
   std::vector<std::unique_ptr<FileTransferReceiver>> receivers_;
   std::vector<std::unique_ptr<SenderSlot>> senders_;
   std::map<std::string, FileTask> tasks_;
+  std::deque<std::string> task_order_;
   std::map<std::string, std::uint64_t> last_publish_ms_;
   std::map<std::string, protocol::FileOffer> pending_offers_;
 
@@ -237,9 +245,6 @@ struct FileChannelServerConfig {
   std::uint32_t token_ttl_ms{kFileChannelTokenTtlMs};
   std::uint8_t max_tasks{kFileChannelMaxTasks};
   std::uint64_t max_bytes{kFileMaxBytes};
-  // 任务日志落盘路径（空 = 只存内存）。当前仅测试使用：生产路径尚未读写它，
-  // 断链/进程重启续传未接线（NYCD-349 S-11）。
-  std::string journal_path;
 };
 
 class FileChannelServer {
@@ -326,7 +331,6 @@ struct FileChannelClientConfig {
   FileReceivePolicy policy{};
   std::uint8_t max_tasks{kFileChannelMaxTasks};
   std::uint64_t max_bytes{kFileMaxBytes};
-  std::string journal_path;
 };
 
 class FileChannelClient {
@@ -395,12 +399,6 @@ class FileChannelClient {
 
 // 令牌生成（32 字节 CSPRNG → 64 位小写 hex）。空串 = CSPRNG 不可用。
 std::string NewFileChannelToken();
-
-// 任务日志（两端共用）：把任务表写成 JSON 数组。当前仅测试调用，生产路径尚未接线续传
-// （NYCD-349 S-11）。为什么不用二进制：它只有几十条、只在启动/结束时读写，可读性比几个字节更值钱。
-// 写失败**不**让传输失败（日志是辅助，不是数据本身），但必须留一行 stderr。
-bool WriteFileTaskJournal(const std::string& path, const std::vector<FileTask>& tasks);
-std::vector<FileTask> ReadFileTaskJournal(const std::string& path);
 
 }  // namespace session
 }  // namespace nycdesk

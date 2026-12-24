@@ -173,18 +173,23 @@ def _case_required_missing(root: Path, expected: Expected, artifacts: Artifacts)
 
     两段断言（缺一不可，避免只测「fixture 少个键」这种与生成物无关的恒真式）：
       1. 真实仓库必须通过 required_struct_fields（否则夹具在测一个本来就红的门禁）；
-      2. fixture 换成缺 device 的 required_missing.json，同时把 C++ 解码路径里的 device
-         引用抹掉（模拟「生成器不再生成结构体必填校验」）-> required_struct_fields 必须 FAIL。
+      2. fixture 换成缺 device 的 required_missing.json，同时把三端生成物校验路径里的
+         device 引用抹掉（模拟「生成器不再生成结构体必填校验」）-> required_struct_fields
+         必须 FAIL。
     """
     real = check_required_struct_fields(root, expected, artifacts)
     if not real.ok:
         return False, f"真实仓库的 required 断言本应为 PASS，实际 FAIL：{real.detail}"
     fixture = root / REQUIRED_MISSING_FIXTURE
-    codec = artifacts.cpp_codec
     if not fixture.is_file():
         return False, f"夹具 {REQUIRED_MISSING_FIXTURE.as_posix()} 缺失"
-    if not codec.is_file():
-        return False, f"样本 {codec.name} 缺失"
+    for label, path in (
+        ("C++ 解码器", artifacts.cpp_codec),
+        ("Go 生成物", artifacts.go_messages),
+        ("Dart 生成物", artifacts.dart_messages),
+    ):
+        if not path.is_file():
+            return False, f"{label} {path.name} 缺失"
     try:
         payload = json.loads(fixture.read_text(encoding="utf-8"))
     except ValueError:
@@ -193,13 +198,22 @@ def _case_required_missing(root: Path, expected: Expected, artifacts: Artifacts)
         return False, "夹具仍含 device（测不到「必填字段缺失」）"
 
     with tempfile.TemporaryDirectory(prefix="nycdesk-required-") as tmp:
-        stripped = Path(tmp) / "protocol_codec_gen.hpp"
-        # 只在校验路径里抹掉该标识符（大小写敏感：DeviceInfo 类型名不受影响）
-        stripped.write_text(codec.read_text(encoding="utf-8").replace("device", "dev"), encoding="utf-8")
-        probe = replace(artifacts, cpp_codec=stripped)
+        def stripped_copy(path: Path, name: str) -> Path:
+            # 大小写一起抹掉：Go 字段名是 Device、Dart/C++ 是 device；_mentions 不区分大小写。
+            text = path.read_text(encoding="utf-8").replace("device", "dev").replace("Device", "Dev")
+            target = Path(tmp) / name
+            target.write_text(text, encoding="utf-8")
+            return target
+
+        probe = replace(
+            artifacts,
+            cpp_codec=stripped_copy(artifacts.cpp_codec, "protocol_codec_gen.hpp"),
+            go_messages=stripped_copy(artifacts.go_messages, "messages_gen.go"),
+            dart_messages=stripped_copy(artifacts.dart_messages, "messages_gen.dart"),
+        )
         failed = check_required_struct_fields(root, expected, probe, fixture_override={"lookup_reply": fixture})
         if failed.ok:
-            return False, "fixture 缺 device 且 C++ 校验路径被抹掉，仍被判通过（required 断言失效）"
+            return False, "fixture 缺 device 且三端校验路径被抹掉，仍被判通过（required 断言失效）"
         return True, f"fixture 缺 device + 校验路径缺失被捕获：{failed.detail[:140]}"
 def _case_v2_early(root: Path, expected: Expected, artifacts: Artifacts) -> tuple[bool, str]:
     """夹具 v2_field_early.hpp：v2-P2 字段 target_window 在 schema_rev 未升级时偷跑必须判红。"""

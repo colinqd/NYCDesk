@@ -43,8 +43,12 @@ import (
 )
 
 // Envelope 传输封装：id 决定 body 该解成哪条消息。
+// Seq 是客户端可选的请求序号（NYCD-350 F-14）：服务端原样回显在回复信封里，
+// 客户端据此丢弃前一次超时请求的迟到回复。老客户端不发（0）→ omitempty 不写该键，
+// 老服务端不回显 → 新客户端按 seq=0 退回按 id 匹配，双向兼容。
 type Envelope struct {
 	ID   protocol.MsgID  `json:"id"`
+	Seq  uint64          `json:"seq,omitempty"`
 	Body json.RawMessage `json:"body,omitempty"`
 }
 
@@ -299,14 +303,20 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	// 升级产物托管：目录不存在只是"没发布过"，不该让信令起不来。
+	// 只在 ndjson 承载上启用：WS 的握手本身就是 GET /… Upgrade: websocket，分流会把它当静态请求（S-15①）。
 	var upgrade *upgradeHandler
 	if cfg.UpgradeDir != "" {
-		handler, upgradeErr := newUpgradeHandler(cfg.UpgradeDir, logger)
-		if upgradeErr != nil {
-			logger.Printf("event=upgrade_dir_unavailable dir=%s error=%q", cfg.UpgradeDir, upgradeErr)
+		if transport != TransportNDJSON {
+			logger.Printf("event=upgrade_disabled transport=%s dir=%s reason=ws_handshake_uses_get",
+				transport, cfg.UpgradeDir)
 		} else {
-			upgrade = handler
-			logger.Printf("upgrade_dir=%s path=%s", cfg.UpgradeDir, upgradePathPrefix)
+			handler, upgradeErr := newUpgradeHandler(cfg.UpgradeDir, logger)
+			if upgradeErr != nil {
+				logger.Printf("event=upgrade_dir_unavailable dir=%s error=%q", cfg.UpgradeDir, upgradeErr)
+			} else {
+				upgrade = handler
+				logger.Printf("upgrade_dir=%s path=%s", cfg.UpgradeDir, upgradePathPrefix)
+			}
 		}
 	}
 
@@ -568,7 +578,10 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 		},
 	}
 	defer reg.DetachPeer(ctx, peer.ID)
-	out := func(id protocol.MsgID, value any) { send(conn, id, value, logger) }
+	// replySeq 是当前请求信封的 Seq（每轮循环开头更新）；out/replyError 都在同一轮里
+	// 同步调用，所以不需要锁。推送走 peer.Deliver（seq=0），不是请求的回复。
+	var replySeq uint64
+	out := func(id protocol.MsgID, value any) { send(conn, id, replySeq, value, logger) }
 	// 限流键只认这条连接的真实来源（P0-1）：wire 上的 requester_addr 是客户端自填字段，
 	// Android 客户端至今发空串，用它做键等于把限流开关交给攻击者。
 	remote := remoteSource(conn)
@@ -592,14 +605,15 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 		}
 		var envelope Envelope
 		if err := json.Unmarshal(raw, &envelope); err != nil {
-			replyError(conn, protocol.ErrorInternal, "非法 JSON 封装", 0, logger)
+			replyError(conn, 0, protocol.ErrorInternal, "非法 JSON 封装", 0, logger)
 			continue
 		}
+		replySeq = envelope.Seq
 
 		switch envelope.ID {
 		case protocol.MsgSignalingRegister:
 			var message protocol.SignalingRegister
-			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, replySeq, envelope.Body, &message, envelope.ID, logger) || !validate(conn, replySeq, &message, logger) {
 				continue
 			}
 			reply, regErr := reg.Register(ctx, registry.RegisterRequest{
@@ -617,7 +631,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			})
 			if regErr != nil {
 				recordRegistryFailure(logger, "register", message.PairCode, regErr, logCodeDigest)
-				replyRegistryError(conn, regErr, logger)
+				replyRegistryError(conn, replySeq, regErr, logger)
 				continue
 			}
 			deviceID = reply.DeviceID
@@ -637,7 +651,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 
 		case protocol.MsgSignalingLookup:
 			var message protocol.SignalingLookup
-			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, replySeq, envelope.Body, &message, envelope.ID, logger) || !validate(conn, replySeq, &message, logger) {
 				continue
 			}
 			// requester_addr 降级为纯审计字段：只在这里比对一次并记一行日志，
@@ -653,7 +667,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			})
 			if regErr != nil {
 				recordRegistryFailure(logger, "lookup", message.Code, regErr, logCodeDigest)
-				replyRegistryError(conn, regErr, logger)
+				replyRegistryError(conn, replySeq, regErr, logger)
 				continue
 			}
 			logger.Printf("lookup device=%s", reply.Device.ID)
@@ -665,7 +679,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 
 		case protocol.MsgSignalingConnect:
 			var message protocol.SignalingConnect
-			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, replySeq, envelope.Body, &message, envelope.ID, logger) || !validate(conn, replySeq, &message, logger) {
 				continue
 			}
 			regErr := reg.ConnectWithPeer(ctx, registry.ConnectRequest{
@@ -676,7 +690,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				RequesterPubKey: message.PubKey,
 			})
 			if regErr != nil {
-				replyRegistryError(conn, regErr, logger)
+				replyRegistryError(conn, replySeq, regErr, logger)
 				continue
 			}
 			logger.Printf("connect session=%s device=%s peer=%s", message.SessionID, message.DeviceID, peer.ID)
@@ -687,7 +701,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 
 		case protocol.MsgSignalingCandidate:
 			var message protocol.SignalingCandidate
-			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, replySeq, envelope.Body, &message, envelope.ID, logger) || !validate(conn, replySeq, &message, logger) {
 				continue
 			}
 			candidate := registry.Candidate{
@@ -698,7 +712,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				Priority: message.Priority,
 			}
 			if regErr := reg.ExchangeCandidateFrom(ctx, registry.SessionID(message.SessionID), peer.ID, candidate); regErr != nil {
-				replyRegistryError(conn, regErr, logger)
+				replyRegistryError(conn, replySeq, regErr, logger)
 				continue
 			}
 			debugf(logger, "candidate_forward session=%s from=%s addr=%s:%d",
@@ -709,12 +723,12 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			// punch_offer(115)：direction=both —— 入站是「本端上报打洞端点」，
 			// 出站是服务器把**同一条消息**转给会话内另一端（由 registry 的 Deliver 完成）。
 			var message protocol.SignalingPunchOffer
-			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, replySeq, envelope.Body, &message, envelope.ID, logger) || !validate(conn, replySeq, &message, logger) {
 				continue
 			}
 			result, regErr := reg.SubmitPunch(ctx, registry.SessionID(message.SessionID), peer.ID, message.Endpoint)
 			if regErr != nil {
-				replyRegistryError(conn, regErr, logger)
+				replyRegistryError(conn, replySeq, regErr, logger)
 				continue
 			}
 			// 不把观测到的公网 IP 打进日志：它是用户出口地址，日志会落盘/被采集。
@@ -734,11 +748,11 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			// relay 的方向是 both：入站就是「申请中继」，只带 session_id；
 			// addr/port/token/expires_at_ms 由 RelayTo 生成后在推送里填满。
 			var message protocol.SignalingRelay
-			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, replySeq, envelope.Body, &message, envelope.ID, logger) || !validate(conn, replySeq, &message, logger) {
 				continue
 			}
 			if _, regErr := reg.RelayTo(ctx, registry.SessionID(message.SessionID), peer); regErr != nil {
-				replyRegistryError(conn, regErr, logger)
+				replyRegistryError(conn, replySeq, regErr, logger)
 				continue
 			}
 			// RelayTo 已经把 105 推给会话内所有连接（含请求方），这里不再额外回包。
@@ -746,7 +760,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 
 		case protocol.MsgSignalingPing:
 			var message protocol.SignalingPing
-			if !decode(conn, envelope.Body, &message, envelope.ID, logger) || !validate(conn, &message, logger) {
+			if !decode(conn, replySeq, envelope.Body, &message, envelope.ID, logger) || !validate(conn, replySeq, &message, logger) {
 				continue
 			}
 			// 已注册的连接把 ping 当心跳：设备被 Sweep 清掉后这里会回 DEVICE_OFFLINE。
@@ -755,7 +769,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				// （客户端只在失败时说话），没有这行 e2e 就没法与"注册早已过期"区分。
 				debugf(logger, "ping device=%s nonce=%d", deviceID, message.Nonce)
 				if regErr := reg.Heartbeat(ctx, deviceID); regErr != nil {
-					replyRegistryError(conn, regErr, logger)
+					replyRegistryError(conn, replySeq, regErr, logger)
 					continue
 				}
 			}
@@ -766,7 +780,7 @@ func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			})
 
 		default:
-			replyError(conn, protocol.ErrorVersionUnsupported, "未知消息 id", 0, logger)
+			replyError(conn, replySeq, protocol.ErrorVersionUnsupported, "未知消息 id", 0, logger)
 		}
 	}
 }
@@ -813,15 +827,15 @@ func unixMilli(moment time.Time) uint64 {
 // 只记消息类型、来源与错误，**不记 body**：body 里可能有配对码、口令、文件路径这类
 // 凭证/隐私内容；而 json 的错误本身已经说清了字段与期望类型（UnmarshalTypeError 带的是
 // 类型名，不是值），足够定位是哪一端把哪个字段写错了。
-func decode(conn wire.Conn, body json.RawMessage, target any, id protocol.MsgID, logger Logger) bool {
+func decode(conn wire.Conn, seq uint64, body json.RawMessage, target any, id protocol.MsgID, logger Logger) bool {
 	if len(body) == 0 {
 		logger.Printf("decode_failed msg=%s remote=%s reason=empty_body", messageKind(id), remoteSource(conn))
-		replyError(conn, protocol.ErrorInternal, "缺少 body", 0, logger)
+		replyError(conn, seq, protocol.ErrorInternal, "缺少 body", 0, logger)
 		return false
 	}
 	if err := json.Unmarshal(body, target); err != nil {
 		logger.Printf("decode_failed msg=%s remote=%s err=%v", messageKind(id), remoteSource(conn), err)
-		replyError(conn, protocol.ErrorInternal, "body 解析失败", 0, logger)
+		replyError(conn, seq, protocol.ErrorInternal, "body 解析失败", 0, logger)
 		return false
 	}
 	return true
@@ -839,9 +853,9 @@ func messageKind(id protocol.MsgID) string {
 // validator 覆盖生成物里的 Validate()（必填字段/枚举合法性），避免在 app 里再写一遍校验。
 type validator interface{ Validate() error }
 
-func validate(conn wire.Conn, message validator, logger Logger) bool {
+func validate(conn wire.Conn, seq uint64, message validator, logger Logger) bool {
 	if err := message.Validate(); err != nil {
-		replyError(conn, protocol.ErrorInternal, err.Error(), 0, logger)
+		replyError(conn, seq, protocol.ErrorInternal, err.Error(), 0, logger)
 		return false
 	}
 	return true
@@ -889,21 +903,21 @@ func codeFingerprint(raw string) (length int, digest string) {
 	return len(canonical), hex.EncodeToString(sum[:4])
 }
 
-func replyRegistryError(conn wire.Conn, err error, logger Logger) {
+func replyRegistryError(conn wire.Conn, seq uint64, err error, logger Logger) {
 	var registryErr *registry.Error
 	if errors.As(err, &registryErr) {
 		retryMs := uint32(0)
 		if registryErr.RetryAfter > 0 {
 			retryMs = uint32(registryErr.RetryAfter / time.Millisecond)
 		}
-		replyError(conn, registryErr.Code, registryErr.Msg, retryMs, logger)
+		replyError(conn, seq, registryErr.Code, registryErr.Msg, retryMs, logger)
 		return
 	}
-	replyError(conn, protocol.ErrorInternal, err.Error(), 0, logger)
+	replyError(conn, seq, protocol.ErrorInternal, err.Error(), 0, logger)
 }
 
-func replyError(conn wire.Conn, code protocol.ErrorCode, message string, retryAfterMs uint32, logger Logger) {
-	send(conn, protocol.MsgSignalingError, protocol.SignalingError{
+func replyError(conn wire.Conn, seq uint64, code protocol.ErrorCode, message string, retryAfterMs uint32, logger Logger) {
+	send(conn, protocol.MsgSignalingError, seq, protocol.SignalingError{
 		Code:         string(code),
 		Message:      message,
 		RetryAfterMs: retryAfterMs,
@@ -912,12 +926,14 @@ func replyError(conn wire.Conn, code protocol.ErrorCode, message string, retryAf
 
 // send 序列化并写出一条消息。写失败必须留痕（QA F3）：连接已断时上层靠这条日志定位，
 // 吞掉错误会让「服务器以为回了、客户端永远等」变成无法排查的静默故障。
-func send(conn wire.Conn, id protocol.MsgID, value any, logger Logger) {
+// seq 是请求信封的序号（0 = 不写该键）：回复原样回显，客户端据此丢弃迟到回复。
+func send(conn wire.Conn, id protocol.MsgID, seq uint64, value any, logger Logger) {
 	envelope, err := NewEnvelope(id, value)
 	if err != nil {
 		errorf(logger, "encode id=%d failed: %v", id, err)
 		return
 	}
+	envelope.Seq = seq
 	raw, err := json.Marshal(envelope)
 	if err != nil {
 		errorf(logger, "encode envelope id=%d failed: %v", id, err)

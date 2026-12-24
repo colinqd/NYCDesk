@@ -257,3 +257,60 @@ func TestRestartInvalidatesOldSessionAndLookupStillWorks(t *testing.T) {
 		t.Fatalf("重启后新 session 应可交换候选：%v", err)
 	}
 }
+
+// S-15②：多 viewer 会话里每张 viewer 票的 ViewerDevice 必须是它自己的设备，
+// 不能都写成第一个 viewer 的设备（审计日志会标错设备）。
+func TestRelayToUsesPerViewerDeviceInClaims(t *testing.T) {
+	ctx := context.Background()
+	reg, clock := newTestRegistry(t, withRelay)
+	registerDevice(t, reg, "dev-host")
+	var hostGot, viewer1Got, viewer2Got []any
+	host := collectPeer("p-host", "dev-host", &hostGot)
+	viewer1 := collectPeer("p-view-1", "dev-view-1", &viewer1Got)
+	viewer2 := collectPeer("p-view-2", "dev-view-2", &viewer2Got)
+	if err := reg.AttachPeer(ctx, host); err != nil {
+		t.Fatalf("AttachPeer(host): %v", err)
+	}
+	for _, viewer := range []Peer{viewer1, viewer2} {
+		if err := reg.ConnectWithPeer(ctx, ConnectRequest{
+			SessionID: "sess-multi", Target: "dev-host", Requester: viewer,
+		}); err != nil {
+			t.Fatalf("ConnectWithPeer(%s): %v", viewer.ID, err)
+		}
+	}
+	if _, err := reg.RelayTo(ctx, "sess-multi", viewer1); err != nil {
+		t.Fatalf("RelayTo: %v", err)
+	}
+	verifier := relaytoken.NewVerifier(testRelaySecret, clock.Now)
+	claimsFor := func(label string, sink []any, role relaytoken.Role) relaytoken.Claims {
+		t.Helper()
+		if len(sink) != 1 {
+			t.Fatalf("%s 应收到 1 条授权，实际 %d", label, len(sink))
+		}
+		relay, ok := sink[0].(protocol.SignalingRelay)
+		if !ok {
+			t.Fatalf("%s 授权 body 类型 = %T", label, sink[0])
+		}
+		claims, err := verifier.Redeem(relay.Token, relaytoken.RedeemRequest{SessionID: "sess-multi", Role: role})
+		if err != nil {
+			t.Fatalf("%s 兑换失败：%v", label, err)
+		}
+		return claims
+	}
+	hostClaims := claimsFor("host", hostGot, relaytoken.RoleHost)
+	if hostClaims.HostDevice != "dev-host" || hostClaims.ViewerDevice != "" {
+		t.Fatalf("host 票 claims 不对：%+v", hostClaims)
+	}
+	for label, tc := range map[string]struct {
+		sink   []any
+		device string
+	}{
+		"viewer1": {viewer1Got, "dev-view-1"},
+		"viewer2": {viewer2Got, "dev-view-2"},
+	} {
+		claims := claimsFor(label, tc.sink, relaytoken.RoleViewer)
+		if claims.ViewerDevice != tc.device {
+			t.Fatalf("%s 票的 ViewerDevice = %q，期望 %q", label, claims.ViewerDevice, tc.device)
+		}
+	}
+}

@@ -12,9 +12,12 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/hex.hpp"
+#include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
 
 namespace nycdesk {
 namespace openssl_detail {
@@ -35,6 +38,19 @@ inline bool Sha256HexOfDer(ByteSpan der, std::string* out) {
 }
 
 }  // namespace openssl_detail
+
+namespace transport {
+
+using DialFunction = Status (*)(const Endpoint&, std::uint32_t, Socket**);
+
+// 与 DialTls 同语义，只把「建连」换成可注入的 dial。测试用它让建连先消耗一部分预算，
+// 验证握手拿到的是**剩余**预算而不是重新计时（NYCD-352 F-05）。
+Status DialTlsWithDialer(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex,
+                         std::uint32_t timeout_ms, Socket** out, std::string* negotiated_version,
+                         PeerPinSubject pin_subject, std::string* observed_peer_pin,
+                         DialFunction dial);
+
+}  // namespace transport
 }  // namespace nycdesk
 
 #endif  // NYCDESK_LINUX_MEDIA_OPENSSL_INTERNAL_HPP_

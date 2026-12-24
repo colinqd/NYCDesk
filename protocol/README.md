@@ -263,12 +263,13 @@ python tools/ci/runall.py
 
 | 缺口 | 现状 | 兜底位置 |
 |---|---|---|
-| `signaling.lookup_reply.device` 的结构体级 `required = true` | **文档属性，没有任何门禁约束**：schema 里已标（`protocol.toml` 该字段上方有 `generator TODO` 注释），但 `model.required_fields` 只覆盖 `string / bytes / list / enum`（结构体字段不参与生成校验），`tools/ci/contract_check.py` 也只是把 `required` 读进模型、**不做任何断言**（见该文件 `FieldSpec` 的注释） | `server/signaling/test/e2e/e2e_test.go` 的 `TestSignalingMainPath`：断言 `lookup_reply` 一定带 `device` 键，并用 `harness.AssertWireKeys` 校验 `device` 的键集合严格等于 `DeviceInfo` 的字段表 |
 | 设备身份的 TOFU **只覆盖请求方，且信任记录本机可写** | schema_rev 9 起服务端有持久信任记录（`device_id → 公钥`，`server/signaling/internal/identity`）：首次注册即绑定（`identity_bound`），之后换钥一律 `IDENTITY_CHANGED`，跨会话/跨进程重启成立；重置只能人工 `signtool identity reset`。仍存的缺口有三条：① 只有**请求方**的公钥被校验（被控端 register 只是被记录，`lookup` 回传后由主控端自行决定信不信）；② 记录是**本机文件**，能改这个文件的人就能改信任（`0600` + 部署单实例，但没有签名/审计链）；③ 条目上限 4096 且**不淘汰**，匿名注册可以把它填满（满了明确拒绝，由运维决定清哪条） | `server/signaling/internal/registry/identity.go`（注册侧判定）、`server/signaling/internal/registry/peer.go`（connect 侧同连接比对）；端到端证据 `server/signaling/test/e2e/tofu_store_test.go`（两个独立进程）与 `tools/test/e2e/device-identity-e2e.sh` |
 | `relay` 没有 `relay_reply` | 有意为之，**不是缺口**：relay 方向是 `both`，同一条消息承担「客户端申请（只带 `session_id`）」与「服务器授权推送（填满 addr/port/token/expires_at_ms）」两个动作；授权是推送而非与请求一一对应的回包，因此不另立 reply | —（若要新增 reply，等于为一个没有生产者的消息造死条目） |
 
-**纪律**：上表第一行是「元数据先行」的临时状态——生成器补上结构体非空校验后必须删掉这行说明，
-并让 `gen.py --check` 重新变成唯一判据；在那之前，删掉 e2e 兜底就等于这条约束无人执行。
+**已收口（S-13）**：`signaling.lookup_reply.device` 的结构体级 `required = true` 已进入
+`model.required_fields()`：C++ 解码器要求键存在并解出 `DeviceInfo`，Go/Dart 的 `Validate()`
+调用 `DeviceInfo.Validate()`（缺键回落成零值结构体即失败）；`tools/ci/contract_check.py`
+的 `required_struct_fields` 逐语言断言校验路径引用了该字段，wire 夹具的 `missing` 覆盖缺键反例。
 
 ## 8. 枚举零值规则（schema_rev 2 起）
 

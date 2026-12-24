@@ -1063,6 +1063,42 @@ TEST(peer_session_role_conflict_on_conflicting_start) {
   CHECK_EQ(session.errors_sent(), static_cast<std::uint64_t>(1));
 }
 
+// S-12：空方向 START（老对端/重发）不能把已绑定的方向与 roles 抹掉，否则第三条 START
+// 就能翻转控制方向。
+TEST(peer_session_empty_direction_start_keeps_binding) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  protocol::Start first;
+  first.session_id = "s-1";
+  first.role = protocol::Role::Client;
+  first.roles = {"host", "client"};
+  first.active_direction = kDirectionHostToClient;
+  first.profile = protocol::ProfileId::Office;
+  CHECK_EQ(session.Start(first), Status::Ok);
+
+  protocol::Start empty = first;
+  empty.session_id = "s-2";
+  empty.active_direction.clear();
+  empty.roles = {"client", "host"};
+  CHECK_EQ(session.Start(empty), Status::Ok);
+  CHECK_EQ(session.active_direction(), std::string(kDirectionHostToClient));
+  CHECK_EQ(session.roles().size(), static_cast<std::size_t>(2));
+  if (session.roles().size() == 2) {
+    CHECK_EQ(session.roles()[0], std::string("host"));
+  }
+
+  protocol::Start flip = first;
+  flip.session_id = "s-3";
+  flip.active_direction = kDirectionClientToHost;
+  CHECK_EQ(session.Start(flip), Status::InvalidArgument);
+  CHECK_EQ(session.last_error_code(), std::string("ROLE_CONFLICT"));
+  CHECK_EQ(session.active_direction(), std::string(kDirectionHostToClient));
+}
+
 TEST(peer_session_capability_unsupported_on_config) {
   FakeClock clock;
   ConnectedPair pair = MakePair(clock);

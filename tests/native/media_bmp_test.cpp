@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -188,6 +189,15 @@ TEST(media_bmp_malformed_headers_are_invalid_argument) {
   cases.push_back({"height-zero", MakeBmp(2, 0, 32, 40, 1, 0, 54, 16)});
   cases.push_back({"pixel-data-truncated", MakeBmp(4, -4, 32, 40, 1, 0, 54, 10)});
   cases.push_back({"pixel-offset-past-eof", MakeBmp(2, -2, 32, 40, 1, 0, 4096, 16)});
+  // NYCD-350 F-05：32 位算术溢出/UB。宽 0x08000001 时 `width * 32 + 31` 在 uint32 里
+  // 回绕成 63 → row_bytes=4，required 校验被绕过；旧实现随后按 134M 列越界读并分配 512 MB。
+  cases.push_back({"width-row-bytes-overflow", MakeBmp(0x08000001, -1, 32, 40, 1, 0, 54, 4)});
+  // 高度 INT32_MIN：旧实现 `-bmp_height` 是有符号溢出 UB。
+  cases.push_back({"height-int32-min",
+                   MakeBmp(2, std::numeric_limits<std::int32_t>::min(), 32, 40, 1, 0, 54, 16)});
+  // 尺寸/像素数上限：合法头但超出防御上限，必须在分配之前拒掉。
+  cases.push_back({"width-over-limit", MakeBmp(32769, -1, 32, 40, 1, 0, 54, 4)});
+  cases.push_back({"pixel-count-over-limit", MakeBmp(32768, -32768, 32, 40, 1, 0, 54, 4)});
   for (const Case& item : cases) {
     pixels.assign(1, 0xEE);
     width = -1;
