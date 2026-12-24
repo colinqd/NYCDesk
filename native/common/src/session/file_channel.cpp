@@ -710,6 +710,24 @@ void FileChannelSession::HandleTaskStatus(const protocol::FileTaskStatus& status
   if (status.transfer_id.empty()) {
     return;
   }
+  // 表已满且全是在途任务时忽略对端新 id：否则对端持续发 Active 状态就能让任务表
+  // 无限增长（S-13）。有终态任务时照常插入，由 UpsertTask 的 PruneTasks 淘汰最旧终态。
+  if (FindTask(status.transfer_id) == nullptr &&
+      tasks_.size() >= kFileChannelMaxRetainedTasks) {
+    bool has_terminal = false;
+    for (const auto& entry : tasks_) {
+      const protocol::FileTaskState state = entry.second.state;
+      if (state == protocol::FileTaskState::Done ||
+          state == protocol::FileTaskState::Failed ||
+          state == protocol::FileTaskState::Cancelled) {
+        has_terminal = true;
+        break;
+      }
+    }
+    if (!has_terminal) {
+      return;
+    }
+  }
   // 对端推来的状态只用于**显示**：本端任务表是权威（它由本地状态机驱动）。
   // 对端没有的任务（例如它刚重启）就建一条，让界面能看到"对方那边还有这条任务"。
   FileTask& task = UpsertTask(status.transfer_id);

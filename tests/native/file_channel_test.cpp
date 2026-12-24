@@ -453,6 +453,13 @@ TEST(file_channel_task_table_is_bounded) {
     }
   }
   CHECK(newest_present);
+
+  // 对端持续发 Active 状态（没有终态可淘汰）也不能把任务表撑过上限。
+  for (std::size_t i = 0; i < total + 100; ++i) {
+    Deliver(session, nycdesk::protocol::EncodeFileTaskStatus(MakeTaskStatus(
+                         "active-" + std::to_string(i), "f.bin", FileTaskState::Active, 0, 1)));
+  }
+  CHECK(session.Tasks().size() <= nycdesk::session::kFileChannelMaxRetainedTasks);
 }
 
 // S-13：接收结果按 transfer_id 归属，同名任务不能把 Done 记到另一条上。

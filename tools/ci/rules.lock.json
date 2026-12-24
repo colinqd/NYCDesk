@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c8d9d1880d7484ed",
-          "value": 30118,
-          "why": "NYCD-377 代码变更后刷新 dup 棘轮基线（dup=29839 cap=30118 headroom=279，未改阈值）"
+          "digest": "411cd3d4ea853ee9",
+          "value": 30121,
+          "why": "NYCD-377 代码变更后刷新 dup 棘轮基线（dup=29839 cap=30121 headroom=282，未改阈值）"
         },
         "abs_headroom": {
-          "digest": "efd96aedf377e20a",
-          "value": 279,
-          "why": "NYCD-377 代码变更后刷新 dup 棘轮基线（dup=29839 cap=30118 headroom=279，未改阈值）"
+          "digest": "27e1615212f3c6ea",
+          "value": 282,
+          "why": "NYCD-377 代码变更后刷新 dup 棘轮基线（dup=29839 cap=30121 headroom=282，未改阈值）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "df042fd772379b5c",
-          "value": "7eba3bae646a2ddf1c10d6622b6400bd5440337ad69b1e9a5f5e4df410d6ab57",
-          "why": "NYCD-377 代码变更后刷新 dup 棘轮基线（dup=29839 cap=30118 headroom=279，未改阈值）"
+          "digest": "4966ebe6f31df450",
+          "value": "c7f9e8c12e08a4da5fd3142bbd184f50f10f85b282327e78c346969503a66d3d",
+          "why": "NYCD-377 代码变更后刷新 dup 棘轮基线（dup=29839 cap=30121 headroom=282，未改阈值）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "847d7292ed4c4bf9",
-          "value": 2007874,
-          "why": "NYCD-377 代码变更后刷新 dup 棘轮基线（dup=29839 cap=30118 headroom=279，未改阈值）"
+          "digest": "aca7d469f60a3e6a",
+          "value": 2008061,
+          "why": "NYCD-377 代码变更后刷新 dup 棘轮基线（dup=29839 cap=30121 headroom=282，未改阈值）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
