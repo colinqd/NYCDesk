@@ -17,7 +17,7 @@
 
 | check 名（GitHub UI 显示为 `CI / <名字>`） | runner | 步骤（steps.json id） | 超时 |
 |---|---|---|---|
-| `checks` | ubuntu-24.04 | workflow-sync、gen、runall、selftest、encoding、changelog | 22 min |
+| `checks` | ubuntu-24.04 | workflow-sync、gen、runall、selftest、encoding、verify-selftest、changelog | 22 min |
 | `go` | ubuntu-24.04 | go.vet、go.test（`-race -count=1`） | 12 min |
 | `android-unit` | ubuntu-24.04 | android.prewarm（`prewarmRobolectricDeps`）、android.unit（`:app:testDebugUnitTest --rerun-tasks --no-daemon --offline`） | 25 min |
 | `flutter-desktop` | windows-2022 | flutter.pub、analyze、test（`-j 1`） | 22 min |
@@ -444,10 +444,10 @@ Actions 在本仓库从没真正跑过。若推送后 Actions 页显示 `Actions
 ## 7. 远端首次真跑时看什么
 
 - 每个 job 的第一段日志应出现 `TOOL … expected=… OK`；出现 `MISMATCH` 说明镜像或 action 漂移。
-- `checks` job 里 `runall` 的 GATE 行应为 `11/11 gates PASS`，`selftest` 为 `49/49 detected OK`。
-- `native-msvc` 的 `msvc-build` 明细应为 `warnings=0 (/W4 /WX)`；`msvc-ctest` 的 `failed=0/33`
-  （`inject_gate` / `session_control_win` / `d3d_scale` 按环境可能记 Skipped，总数可能略少）。
-- `android-unit` 明细应为 `tests=… failed=0 skipped=3`；`flutter-test` 为 `passed=809 skipped=2 failed=0`。
+- `checks` job 里 `runall` 的 GATE 行应为 `11/11 gates PASS`，`selftest` 为 `71/71 detected OK`。
+- `native-msvc` 的 `msvc-build` 明细应为 `warnings=0 (/W4 /WX)`；`msvc-ctest` 的 `failed=0/38`
+  （`session_control_win` / `d3d_scale` 按环境可能记 Skipped，总数可能略少）。
+- `android-unit` 明细应为 `tests=… failed=0 skipped=3`；`flutter-test` 的日志 summary 应为 `1164 tests passed, 4 skipped`。
 - 任一 `FAIL`：先看该 job 的 **annotation**（§4.2，`::error title=<job>::GATE …` + 关键字段落 +
   `LOG` 路径），需要全文时用 artifact `logs-<job>`；命令可在本机用 `bash tools/ci/ci_local.sh --job <job>` 复现。
 
@@ -758,7 +758,7 @@ query-filters:
   改完自己跑一遍 `workflow_dispatch`（或推一个探测分支）看真实结果，别靠读 YAML。
 - SARIF 同时作为 artifact 保留 14 天：`codeql-sarif-<language>`。这是给「有 Actions 读权限但没有
   security-events 读权限」的人留的取证入口，不是给合并判据用的。
-- **本地能验的两条**：`python tools/ci/codeql_annotate.py --selftest`（12/12，坏输入对照：转义、
+- **本地能验的两条**：`python tools/ci/codeql_annotate.py --selftest`（17/17，坏输入对照：转义、
   档位回退、目录形态、坏 JSON、缺文件、「0 告警」与「0 文件被扫」可区分）与
   `python tools/ci/codeql_annotate.py results-go.sarif`（手上有 SARIF 时直接看注解长什么样）。
   改这个脚本先跑前一条；**注解格式是给人读的契约**，改坏了没人会发现，因为它是 exit 0 的。

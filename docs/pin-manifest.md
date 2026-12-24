@@ -475,7 +475,7 @@ manifest（继续用旧身份）；桌面老版本的公钥表本来就是空的
 
 ```bash
 python tools/ci/trust_pin_check.py               # 单独跑：PASS trustpin files=N violations=0
-python tools/ci/trust_pin_check.py --selftest    # 3 个违规夹具 + 排除规则自检
+python tools/ci/trust_pin_check.py --selftest    # 5 个违规夹具 + 排除规则自检
 python tools/ci/runall.py                        # 全部门禁一起跑（本门禁在 secret 之后、metrics 之前）
 ```
 
@@ -499,7 +499,7 @@ python tools/ci/runall.py                        # 全部门禁一起跑（本�
 - **排除**：开发专用文件（`dev_trust*.dart` / `devflags_dev*.go` / `**/src/debug/**`）按**路径**放行，
   因为三端都做到了生产不可达（build tag / debug 源集 / `kReleaseMode` 常量）；测试夹具与生成物排除
   （生成物要改源头，不在这里守）。
-- **自检必过两项**：三个违规夹具全 DETECTED（3/3），且把开发专用文件与注释放进临时树后
+- **自检必过两项**：五个违规夹具全 DETECTED（5/5），且把开发专用文件与注释放进临时树后
   **不得误报**——排除规则错一次，门禁就天天红，然后被人关掉。
 
 当前数字（文件数、门禁道数、`--selftest` 计数）看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2——
