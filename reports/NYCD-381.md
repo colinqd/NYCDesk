@@ -2,7 +2,7 @@
 
 ## Outcome
 
-**已完成（PR #180）。** 对 NYCD-355 报告（`reports/NYCD-355.md`）的 S-02…S-15 逐条核对 main `e7fabd8b`：
+**已完成（PR #180，待 Captain 整合分支合并）。** 对 NYCD-355 报告（`reports/NYCD-355.md`）的 S-02…S-15 逐条核对 main `e7fabd8b`：
 S-02…S-12 已由 #157（schema_rev 35）与 #165（批次4）修掉，代码与回归测试均在；本次只修仍未修的
 **S-13、S-14（①–⑥）、S-15（①–③）**，每条都先写反例测试看红再修绿。
 
@@ -89,7 +89,7 @@ S-02…S-12 已由 #157（schema_rev 35）与 #165（批次4）修掉，代码�
 - **S-15②**：先加双 viewer 断言 → `FAIL: viewer2 票的 ViewerDevice = "dev-view-1"，期望 "dev-view-2"`；修后 PASS。
 - **S-15③**：先加 `Timeout=50ms` 断言 → `FAIL: HTTP client 超时 = 5s，期望 50ms`；修后 PASS（僵死服务 50ms 内失败）。
 
-### 验证（本机在 head `7670b6198` 上复跑）
+### 验证（本机在 head `9a65bfb22` 上复跑）
 
 - `python tools/ci/runall.py` → **11/11 PASS**；dup `29619/2003757` ratio `0.014782` cap `30056` headroom `437` input_digest `0e65ed96b2df`；boundary violations=0（`native/win_media` 16588/16600、`native/linux_media` 7975/15100、`apps/android/app/src/main` 18263/18400）；contract 31 项 / 93 文件 / schema_rev=35（`required_struct_fields: cpp,go,dart`）；semantic 44 组 0 drift；secret 0；trustpin 0；authgate 52/52；rules_guard changed=0。
 - `python tools/ci/runall.py --selftest` → **72/72 DETECTED -> OK**。
@@ -102,9 +102,10 @@ S-02…S-12 已由 #157（schema_rev 35）与 #165（批次4）修掉，代码�
 ## PR
 
 - **colinqd/NYCDesk#180** `https://github.com/colinqd/NYCDesk/pull/180`（base `main`，head `fix/NYCD-381-signaling-protocol-p2p3`）
-  - 代码提交 `7670b6198`；报告提交见本文件所在提交。
-  - 合并判据：8 个必需 check 绿 + 无 open finding + 无冲突；达判据后按任务书直接合并。
-  - Capy 自动评审额度用尽：按 `skills/review-pr` 做人审并回帖。
+  - 提交：`7670b6198`（S-13/S-14/S-15 修复 + 测试 + 基线）、`0d2589791`（本报告）、`9a65bfb22`（人审自检：required 结构体不变量 + ws 日志文档）。
+  - CI **19/19 success**（含全部必需 check：checks / go / android-unit / flutter-desktop / native-mingw / native-msvc / linux-media-transport / flutter-build / native-common-linux 等）；`mergeable_state=clean`。
+  - Capy 自动评审 `insufficient_credits`（0 findings）；按 `skills/review-pr` 做人审并回帖 comment 8025077027（`[review] 无 finding（人审）`）。
+  - **未由本线程合并**：Captain 2026-12-24 07:30 指示「不要自己合并 PR」，由 Captain 建整合分支把各线程分支合到一起跑一次全量 CI 再合 main。
 
 ## Needs
 
