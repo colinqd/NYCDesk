@@ -16,7 +16,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 27`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改；v1.23 `nycdesk_probe_signaling_pin`：信令服务器身份探测（COL-277），供 TOFU 用，不建会话；v1.24 `nycdesk_file_*` 一组导出 + `NYCDESK_EVENT_FILE_OP`：文件管理写操作（建目录/删除/移动/改名/批量 stat/复制进度），消息以生成 codec 的 JSON 交出；v1.25 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`（中继拒票自成一码，映射到协议里早就有的 `RELAY_REJECTED` / wire 26；NYCD-252 B5 的后续）；v1.26 独立文件通道（schema_rev 33，NYCD-328）：新增 `nycdesk_transfer_pause` / `nycdesk_transfer_resume` 两个导出，`NycdeskTransferInfo` 末尾追加 `rate_bps` / `paused` 两个字段（`struct_size` 校验会拒绝旧布局，不会越界写）；v1.27 剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）：新增 `nycdesk_clipboard_*` 一组导出、`NycdeskClipboardStatus` 快照与 `NYCDESK_EVENT_CLIPBOARD_STATE` 事件） |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 27`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；v1.21 经信令服务器连接 `nycdesk_connect_via_signaling` + `nycdesk_signaling_info` / `nycdesk_signaling_server` / `nycdesk_signaling_endpoint`（NYCD-178）；v1.22 光标状态快照 `nycdesk_cursor_state` / `nycdesk_cursor_pixels` + 声音与静音 `nycdesk_audio_*` / `nycdesk_host_audio_*` 一组导出 + `AUDIO_STATE` / `HOST_AUDIO_STATE` 两个事件（schema_rev 29，COL-255）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改；v1.23 `nycdesk_probe_signaling_pin`：信令服务器身份探测（COL-277），供 TOFU 用，不建会话；v1.24 `nycdesk_file_*` 一组导出 + `NYCDESK_EVENT_FILE_OP`：文件管理写操作（建目录/删除/移动/改名/批量 stat/复制进度），消息以生成 codec 的 JSON 交出；v1.25 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`（中继拒票自成一码，映射到协议里早就有的 `RELAY_REJECTED` / wire 26；NYCD-252 B5 的后续）；v1.26 独立文件通道（schema_rev 33，NYCD-328）：新增 `nycdesk_transfer_pause` / `nycdesk_transfer_resume` 两个导出，`NycdeskTransferInfo` 末尾追加 `rate_bps` / `paused` 两个字段（`struct_size` 校验会拒绝旧布局，不会越界写）；v1.27 剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）：新增 `nycdesk_clipboard_*` 一组导出、`NycdeskClipboardStatus` 快照与 `NYCDESK_EVENT_CLIPBOARD_STATE` 事件） |
 | 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001001B`（v1.27） |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
@@ -60,6 +60,15 @@ typedef void (*NycdeskInputCallback)(void* ctx, const NycdeskInputEvent* event);
 | 5 | `NYCDESK_EVENT_TEXTURE_READY` | 8 字节小端 `texture_id` | `texture_create/resize` 成功且共享句柄非 0 |
 | 6 | `NYCDESK_EVENT_FRAME_READY` | 8 字节：小端 `uint32` 帧宽、`uint32` 帧高（v1.4） | 渲染器 `Present` 成功写完共享纹理（每帧一条） |
 | 7 | `NYCDESK_EVENT_FRAME_FAILED` | 12 字节：小端 `int32` 原因码、`uint32` 帧宽、`uint32` 帧高（v1.4） | 帧没能写进共享纹理；**只在原因变化时**发一条，成功落帧后原因清零，再次失败重新上报 |
+| 8 | `NYCDESK_EVENT_FILE_INCOMING` | 4 字节小端 `transfer id`（v1.16） | 对端要发文件：等接受/拒绝（默认拒绝）；字节数/名字/路径从 `nycdesk_transfer_snapshot` 与 `_name/_peer/_path/_detail` 取 |
+| 9 | `NYCDESK_EVENT_FILE_PROGRESS` | 4 字节小端 `transfer id`（v1.16） | 真实字节进度（快照里取 `transferred/total`） |
+| 10 | `NYCDESK_EVENT_FILE_RESULT` | 4 字节小端 `transfer id`（v1.16） | 结束：成功 / 失败 / 被拒 / 取消（快照 `outcome`） |
+| 11 | `NYCDESK_EVENT_CAMERA_STATE` | 4 字节小端 `int32` state（v1.20） | 对端回报的摄像头状态变化（`NYCDESK_CAMERA_STATE_*`） |
+| 12 | `NYCDESK_EVENT_CAMERA_FRAME_READY` | 8 字节：小端 `uint32` 宽、`uint32` 高（v1.20） | 摄像头帧写入**摄像头那块**纹理（每帧一条） |
+| 13 | `NYCDESK_EVENT_AUDIO_STATE` | 8 字节小端：`int32` state、`int32` error_code（v1.22） | 声音状态或错误码真的变了时发一条 |
+| 14 | `NYCDESK_EVENT_HOST_AUDIO_STATE` | 8 字节小端：`int32` ok、`int32` muted（v1.22） | 被控端外放的真实静音状态；按钮只跟这条走 |
+| 15 | `NYCDESK_EVENT_FILE_OP` | 4 字节小端事件类型（`NYCDESK_FILE_OP_*`）（v1.24） | 文件管理应答/进度/结束；消息原文从 `nycdesk_file_op_json` 取 |
+| 16 | `NYCDESK_EVENT_CLIPBOARD_STATE` | 4 字节小端 `remote_seq`（v1.27） | 剪贴板状态变化（对端通知到达、内容拉完、写本机完成/失败） |
 
 帧级失败原因码（`NYCDESK_FRAME_REASON_*`）：
 
@@ -77,6 +86,11 @@ typedef void (*NycdeskInputCallback)(void* ctx, const NycdeskInputEvent* event);
 > 同实例后续事件时会被改写。Dart 侧用的是 `NativeCallable.listener`（**异步**派发），所以它
 > 不能读 payload —— 需要值的地方一律调 `nycdesk_frame_status` 取快照（§3.2）。同步调用方
 > （C/C++ 嵌入）可以在回调内直接读 payload。
+>
+> v1.16 起的 `FILE_*` / `CAMERA_*` / `AUDIO_*` / `FILE_OP` / `CLIPBOARD_STATE` payload 同样只在
+> 回调执行期间有效（Dart 侧是异步派发）；需要值的地方走对应快照：`nycdesk_transfer_snapshot` /
+> `nycdesk_camera_status` / `nycdesk_audio_status` / `nycdesk_host_audio_status` /
+> `nycdesk_file_op_json` / `nycdesk_clipboard_status`。
 
 输入事件**只**经 `NycdeskInputCallback` 传递，不进通用事件通道（避免同一事件两条路径）。
 
@@ -145,6 +159,42 @@ int32_t     nycdesk_last_error_code(NycdeskInstance*);  // 与 §4 错误码同�
   `sizeof(NycdeskFrameStatus)`。为什么要这个函数：`FRAME_READY` 的 payload 只在回调期间
   有效，而 Dart 的回调是**异步**派发；异步消费者必须用快照，不能读 payload 指针。
 
+#### 3.2.1 光标状态快照（v1.22）
+
+```c
+typedef struct NycdeskCursorState {
+  uint32_t struct_size;
+  int32_t  enabled;           /* 1 = 应该画本地合成光标（被控端 cursor_baked=false 且已收到可画的形状） */
+  int32_t  visible;           /* 1 = 这一条要画；0 = 隐藏 / 形状还没到 / 烘焙着 */
+  uint32_t x_norm;            /* 归一坐标 0..10000，相对被控端目标屏 */
+  uint32_t y_norm;
+  uint32_t shape_id;          /* 内容哈希；0 = 没有形状 */
+  uint32_t transform_version; /* 几何版本（与视频帧同一口径） */
+  uint32_t display_id;
+  int32_t  width;             /* 位图尺寸（桌面物理像素） */
+  int32_t  height;
+  int32_t  hotspot_x;         /* 热点（桌面物理像素，左上为原点） */
+  int32_t  hotspot_y;
+  uint32_t pixels_len;        /* 位图字节数（BGRA，width*height*4）；用 nycdesk_cursor_pixels 取 */
+  uint64_t revision;          /* 单调计数：变了就重绘（不必逐字段比较） */
+} NycdeskCursorState;
+
+int32_t nycdesk_cursor_state(NycdeskInstance* instance, NycdeskCursorState* out);
+int32_t nycdesk_cursor_pixels(NycdeskInstance* instance, uint8_t* out,
+                              uint32_t capacity, uint32_t* out_len);
+```
+
+- 为什么轮询快照而不是事件：光标是 60 Hz 的连续状态，事件回调会把 Dart 侧的异步派发压垮；
+  而且「最新一条覆盖上一条」本来就是它的语义（单槽只保留最新，见 `docs/session-channels.md` §4）。
+  画不画、画在哪由调用方决定；本结构只回答「现在是哪一条、长什么样」。
+- 两条调用分开是为了让「形状没变」这一最常见的情形只花一次状态查询（位图只在 `shape_id`
+  真的切换时才拷）。
+- 字段只在 `struct_size` 覆盖到时才写（老调用方拿不到新字段，不会读越界）；`struct_size`
+  至少要覆盖到 `pixels_len`，否则返回 `NYCDESK_ERR_INVALID_ARGUMENT`。
+- `nycdesk_cursor_pixels`：没有可画的形状时返回 `NYCDESK_OK` 且 `*out_len = 0`（不是错误）；
+  `out == NULL` 或 `capacity < pixels_len` 时返回 `NYCDESK_ERR_INVALID_ARGUMENT` 并回填
+  `*out_len`（不写半张位图，调用方按 `pixels_len` 重试）。
+
 ### 3.3 会话（复用 `RunHost` / `RunClient`）
 
 ```c
@@ -155,8 +205,19 @@ int32_t nycdesk_connect_ex(NycdeskInstance*, const char* host, uint16_t port,
 int32_t nycdesk_connect_persistent(NycdeskInstance*, const char* host,
                                    uint16_t port, const char* code,
                                    uint32_t timeout_ms);              // [v1.1 追加]
+int32_t nycdesk_connect_tls(NycdeskInstance*, const char* host, uint16_t port,
+                            const char* code, const char* peer_spki_pin_sha256_hex,
+                            uint32_t messages, uint32_t timeout_ms);   // [v1.9 追加]
+int32_t nycdesk_connect_persistent_tls(NycdeskInstance*, const char* host, uint16_t port,
+                                       const char* code, const char* peer_spki_pin_sha256_hex,
+                                       uint32_t timeout_ms);           // [v1.9 追加]
 int32_t nycdesk_listen(NycdeskInstance*, const char* bind_addr,
-                       uint16_t port, int32_t allow_control);         // [v1 追加]
+                       uint16_t port, int32_t allow_control);         // [v1 追加；v1.17 起恒拒绝]
+int32_t nycdesk_listen_tls(NycdeskInstance*, const char* bind_addr, uint16_t port,
+                           int32_t allow_control, const char* pfx_path,
+                           const char* pfx_password,
+                           const char* required_client_spki_pin_sha256_hex,
+                           char* out_spki_pin, uint32_t out_spki_pin_capacity); // [v1.9 追加；v1.17 起恒拒绝]
 void    nycdesk_disconnect(NycdeskInstance*);                         // [spec §6.2] 异步
 int32_t nycdesk_session_running(NycdeskInstance*);                    // [v1 追加] 1/0
 /* v1.3 主控端运行时输入注入：入队一条 session.input，由会话线程泵出并发送。 */
@@ -164,6 +225,8 @@ int32_t nycdesk_send_input(NycdeskInstance*, int32_t kind, uint16_t x_norm,
                            uint16_t y_norm, int32_t dx, int32_t dy,
                            int32_t button, int32_t down, int32_t wheel,
                            uint32_t scan_code, uint32_t modifiers);   // [v1.3 追加]
+int32_t nycdesk_send_text(NycdeskInstance*, const char* utf8, uint32_t utf8_len,
+                          uint32_t replace_len, uint32_t covered_key); // [v1.4 追加；v1.15 加 covered_key]
 ```
 
 - `nycdesk_connect` 的 `endpoint`：`"host:port"` 或 `"host:port:配对码"`。
@@ -193,12 +256,102 @@ int32_t nycdesk_send_input(NycdeskInstance*, int32_t kind, uint16_t x_norm,
   （拨号 → 可选 SRP 配对 → 消息回声闭环），不是新写的会话逻辑。
 - `nycdesk_listen` 运行既有 `RunHost`（`echo_only = 1`，绝不注入本机键鼠）。
   v1 的 `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`（平台注入后端尚未接线，
-  见 §8 的 DEFERRED 清单），不会静默降级成“看起来有控制”。
+  见 §8 的 DEFERRED 清单），不会静默降级成“看起来有控制”。**v1.17 起 `nycdesk_listen` /
+  `nycdesk_listen_tls` 恒拒绝**（`NYCDESK_ERR_UNSUPPORTED`，文案指向 `nycdesk_listen_auth`），
+  改用 §3.3.1 的 `nycdesk_listen_auth` / `nycdesk_listen_tls_auth`。
 - `nycdesk_disconnect` 只置状态并唤醒等待者，**不 join**；它**不保证**立即中断
   正在阻塞的 dial（既有 runner 无 cancel 参数），因此 `destroy` 的阻塞上限 =
   最近一次 `timeout_ms`。Dart 侧不要把它放在 UI 帧回调里等待。
 - 监听端口 0 = 内核分配，真实端口通过 `CONNECTING` 前的 `last_error` 不可得；
   v1 的 UI 不使用 `listen`，联调用 `nycdesk_peer --listen`。
+
+#### 3.3.1 监听认证方式（v1.17）
+
+```c
+int32_t nycdesk_listen_auth(NycdeskInstance* instance, const char* bind_addr,
+                            uint16_t port, int32_t allow_control,
+                            const char* require_code,
+                            int32_t allow_unauthenticated);
+int32_t nycdesk_listen_tls_auth(
+    NycdeskInstance* instance, const char* bind_addr, uint16_t port, int32_t allow_control,
+    const char* pfx_path, const char* pfx_password,
+    const char* required_client_spki_pin_sha256_hex, char* out_spki_pin,
+    uint32_t out_spki_pin_capacity, const char* require_code, int32_t allow_unauthenticated);
+```
+
+- v1.17 起**认证方式必须表态**：`require_code` 非空 → 会话前强制 SRP-6a；`require_code` 为空
+  且 `allow_unauthenticated != 0` → 明确不认证（启动行打 `auth mode=unauthenticated`，每条会话
+  再打一行带 `peer=` 的）；两者都没有 → `NYCDESK_ERR_INVALID_ARGUMENT`，不监听、不建线程。
+  **没有默认放行**（2026-12-02 起「空码」不再等于「跳过认证」）。
+- 为什么是新增导出而不是给老签名加参数：C ABI 上加参数，用旧头文件编出来的调用方会把
+  寄存器/栈上的垃圾当成新参数传进来；一个能开监听的入口读到垃圾指针，后果比「调用失败」
+  严重得多。
+- 老的 `nycdesk_listen` / `nycdesk_listen_tls` **保留符号但恒拒绝**（`NYCDESK_ERR_UNSUPPORTED`，
+  错误文案指向 `nycdesk_listen_auth`）：它们没有「用什么认证」的位置，继续能开监听就等于
+  给一个无法表态的入口留了一条不认证的路。`nycdesk_listen_tls_auth` 的其余参数含义同
+  `nycdesk_listen_tls`（`pfx_path` 空 = 进程内生成一次性自签证书；`required_client_spki_pin_sha256_hex`
+  非空 = 双向认证；`out_spki_pin` 写回本端叶子证书 pin，容量至少 65 字节）。
+
+#### 3.3.2 经信令服务器连接（v1.21）
+
+```c
+int32_t nycdesk_connect_via_signaling(NycdeskInstance* instance,
+                                      const char* server_host, uint16_t server_port,
+                                      const char* pair_code,
+                                      const char* server_spki_pin_sha256_hex,
+                                      uint32_t timeout_ms);
+
+typedef struct NycdeskSignalingInfo {
+  uint32_t struct_size;
+  int32_t  used;                   /* 1 = 本次会话经信令服务器解析 */
+  int32_t  server_pin_verified;    /* 1 = 信令 TLS 已按 pin 校验通过（0 且 used=1 = 没校验成） */
+  uint32_t lookup_ms;              /* 配对码 lookup 的往返毫秒；0 = 没走到/未测 */
+  int32_t  channel;                /* NYCDESK_CHANNEL_*：最终走的通道 */
+  uint32_t candidates;             /* 服务器给的候选条数 */
+  uint32_t candidates_dialable;    /* 其中本机判为值得拨的条数 */
+  int32_t  session_pin_from_lookup; /* 1 = 被控端会话证书的 pin 来自服务器 lookup（已严格校验） */
+} NycdeskSignalingInfo;
+
+#define NYCDESK_CHANNEL_UNKNOWN 0
+#define NYCDESK_CHANNEL_DIRECT 1  /* 直连被控端（含经服务器 lookup 后直连） */
+#define NYCDESK_CHANNEL_PUNCH 2   /* UDP 打洞出来的可靠流 */
+#define NYCDESK_CHANNEL_RELAY 3   /* 中继（服务器转发） */
+
+int32_t nycdesk_signaling_info(NycdeskInstance* instance, NycdeskSignalingInfo* out);
+const char* nycdesk_signaling_server(NycdeskInstance* instance);
+const char* nycdesk_signaling_endpoint(NycdeskInstance* instance);
+```
+
+- 与 `nycdesk_connect*` 的关系是「地址从哪来」不同：先向信令服务器 lookup 配对码，拿到被控端
+  地址（或中继票）再建会话；会话本身仍是同一个 runner。不阻塞。
+- `server_spki_pin_sha256_hex` 是信令服务器**中间 CA** 的 SPKI SHA-256（64 位 hex），**必填**：
+  没有它就没有服务端身份，而「连不上就不校验」是本项目明令禁止的降级。形状不对在入口就拒。
+- 失败分类（`nycdesk_last_error_code` + `nycdesk_last_error` 给一句话）：
+  `-11` 服务器证书与 pin 不符；`-5` 连不上信令服务器；`-8` 配对码被拒（码错，或那台被控端
+  已不在服务器上——服务端不区分）；`-3` 码有效但被控端没有上报可用地址（刚下线）；`-4`
+  服务器没在预算内回话；`-1` 参数缺失/形状不对（含空 pin、空码、地址里带端口）。
+- 诊断走 `nycdesk_signaling_info` 快照（`struct_size` 校验；只写调用方声明的那部分）：没有经
+  信令的会话（直连）时 `used=0`，其余字段为 0/空。`nycdesk_signaling_server` 返回本次会话的
+  信令服务器地址（`host:port`），`nycdesk_signaling_endpoint` 返回最终拨到的被控端地址；
+  空串 = 不适用。两者都是线程私有副本，下次同线程调用或 `destroy` 后失效。
+
+#### 3.3.3 信令服务器身份探测（v1.23）
+
+```c
+int32_t nycdesk_probe_signaling_pin(const char* server_host, uint16_t server_port,
+                                    uint32_t timeout_ms, char* out_pin,
+                                    uint32_t out_capacity);
+```
+
+- 用途（COL-277）：信令通道按 pin 校验服务端身份，而 pin 只能从服务器界面手抄；这条导出
+  握手一次，把服务器**实际出示**的 CA SPKI SHA-256（64 位小写 hex）写进 `out_pin`（容量至少
+  65），供「首次连接自动记住身份」（TOFU）用，免去用户手抄 64 位十六进制。
+- **不建立会话、不注册、不监听**，连接随即关闭；**不做信任判断**：拿到值之后由界面显示、
+  用户确认，再由调用方写进服务器条目。空 pin 走的是 `PeerPinSubject::kNone`（不校验），
+  所以这条导出**不得**被当成连接路径复用。
+- 同步调用（阻塞至握手完成或超时；`timeout_ms == 0` → 5000ms）。拿不到（超时 / 不是 TLS /
+  没给证书）返回负错误码，`out_pin` 保持空串；服务器没有随叶子发送真实签发 CA 时返回
+  `NYCDESK_ERR_UNSUPPORTED`（不退化成叶子 pin）。
 
 ### 3.4 纹理 / 渲染器
 
@@ -506,6 +659,221 @@ int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out,
 不需要为它分支。`NycdeskDisplayInfo.primary` 由原生按「虚拟桌面原点 (0,0)」算出来，
 wire 上没有这个字段——**主屏判定 = 虚拟桌面原点**是三端共同的约定，不是遗漏。
 
+### 3.9 文件互传（v1.16，v1.26 暂停/继续）
+
+```c
+/* 事件 8/9/10 的 payload = 4 字节小端 transfer id；字节数/名字/路径在快照里取。 */
+#define NYCDESK_TRANSFER_NONE 0
+#define NYCDESK_TRANSFER_SENT 1
+#define NYCDESK_TRANSFER_RECEIVED 2
+#define NYCDESK_TRANSFER_FAILED 3
+#define NYCDESK_TRANSFER_DECLINED 4
+#define NYCDESK_TRANSFER_CANCELLED 5
+
+typedef struct NycdeskTransferInfo {
+  uint32_t struct_size;
+  uint32_t id;
+  int32_t  event;       /* NYCDESK_EVENT_FILE_* */
+  int32_t  outcome;     /* NYCDESK_TRANSFER_* */
+  int32_t  outgoing;
+  uint64_t total;
+  uint64_t transferred;
+  /* v1.26（schema_rev 33）：当前速率（字节/秒；0 = 未知或暂停）与暂停态。 */
+  uint64_t rate_bps;
+  int32_t  paused;
+} NycdeskTransferInfo;
+
+int32_t nycdesk_transfer_available(NycdeskInstance* instance);
+int32_t nycdesk_transfer_send(NycdeskInstance* instance, const char* path, uint32_t* out_id);
+int32_t nycdesk_transfer_accept(NycdeskInstance* instance, uint32_t id, const char* directory);
+int32_t nycdesk_transfer_reject(NycdeskInstance* instance, uint32_t id);
+int32_t nycdesk_transfer_cancel(NycdeskInstance* instance, uint32_t id);
+int32_t nycdesk_transfer_pause(NycdeskInstance* instance, uint32_t id);
+int32_t nycdesk_transfer_resume(NycdeskInstance* instance, uint32_t id);
+int32_t nycdesk_transfer_snapshot(NycdeskInstance* instance, NycdeskTransferInfo* out);
+const char* nycdesk_transfer_name(NycdeskInstance* instance);
+const char* nycdesk_transfer_peer(NycdeskInstance* instance);
+const char* nycdesk_transfer_path(NycdeskInstance* instance);
+const char* nycdesk_transfer_detail(NycdeskInstance* instance);
+```
+
+- `nycdesk_transfer_available` = 常驻会话 + 会话线程在跑；0 时界面禁用入口，而不是给一个
+  按下去永远失败的按钮。
+- `send` / `accept` / `reject` / `cancel` **只入队**，真正的网络动作在会话线程；结果经
+  `FILE_*` 事件回来。`accept` 的 `directory` 是用户选的落盘**目录**（重名自动加 `" (1)"`）；
+  `reject` 立刻回 `file_reject`，对端当场停发，不留 `.part`。
+- **v1.26 暂停/继续**：`nycdesk_transfer_pause` / `nycdesk_transfer_resume` 只支持**独立文件
+  通道**上的任务（schema_rev 33）。暂停 = 本端停止发块、保留 `.part`；对端界面同步显示
+  「已暂停」（`file_task_control`）。返回 `NYCDESK_ERR_UNSUPPORTED` = 这条任务在会话内文件族
+  上（没有暂停语义），调用方应当把按钮隐藏而不是显示一个按下去没反应的控件。
+- `NycdeskTransferInfo` 末尾的 `rate_bps` / `paused` 是 v1.26 追加字段：`struct_size` 校验会
+  拒绝旧布局，不会越界写；只有独立文件通道会填它们，会话内文件族的进度回调只给字节数，
+  界面按「没有速率」显示。
+- `nycdesk_transfer_snapshot` 取最近一次传输事件的快照；`_name` / `_peer` / `_path` / `_detail`
+  是快照里的字符串（文件名 / 来源设备 / 落盘路径 / 失败原文），线程私有副本，下次同线程调用
+  或 `destroy` 后失效。`FILE_RESULT` 之后读 `outcome`；失败原因原文在 `_detail`（Dart 侧按
+  白名单分类，原生不猜）。
+
+### 3.10 文件管理写操作（v1.24）
+
+```c
+#define NYCDESK_EVENT_FILE_OP 15
+#define NYCDESK_FILE_OP_LIST 0
+#define NYCDESK_FILE_OP_MKDIR 1
+#define NYCDESK_FILE_OP_DELETE 2
+#define NYCDESK_FILE_OP_MOVE 3
+#define NYCDESK_FILE_OP_RENAME 4
+#define NYCDESK_FILE_OP_STAT 5
+#define NYCDESK_FILE_OP_COPY_START 6
+#define NYCDESK_FILE_OP_COPY_PROGRESS 7
+#define NYCDESK_FILE_OP_COPY_DONE 8
+
+#define NYCDESK_FILE_CONFLICT_FAIL 0
+#define NYCDESK_FILE_CONFLICT_OVERWRITE 1
+#define NYCDESK_FILE_CONFLICT_SKIP 2
+#define NYCDESK_FILE_CONFLICT_RENAME 3
+#define NYCDESK_FILE_DELETE_RECURSIVE 1
+
+int32_t nycdesk_file_available(NycdeskInstance* instance);
+int32_t nycdesk_file_list(NycdeskInstance* instance, const char* path, const char* page_token);
+int32_t nycdesk_file_mkdir(NycdeskInstance* instance, const char* path, int32_t parents);
+int32_t nycdesk_file_delete(NycdeskInstance* instance, const char* path, int32_t flags);
+int32_t nycdesk_file_move(NycdeskInstance* instance, const char* from, const char* to);
+int32_t nycdesk_file_rename(NycdeskInstance* instance, const char* path, const char* name);
+int32_t nycdesk_file_stat(NycdeskInstance* instance, const char* const* paths, uint32_t count);
+int32_t nycdesk_file_copy(NycdeskInstance* instance, const char* copy_id,
+                          const char* const* sources, uint32_t count,
+                          const char* dest_dir, int32_t recursive, int32_t conflict);
+int32_t nycdesk_file_op_kind(NycdeskInstance* instance);
+const char* nycdesk_file_op_json(NycdeskInstance* instance);
+```
+
+- 每次应答/进度/结束发一条 `NYCDESK_EVENT_FILE_OP`，payload = 4 字节小端事件类型
+  （`NYCDESK_FILE_OP_*`）。消息原文从 `nycdesk_file_op_json` 取，Dart 用生成 codec 解码——
+  原生不在这里再抄一份字段表。事件顺序与线上一致；复制的三类事件用 `copy_id` 认领。
+- 所有写操作**只入队**，真正的网络动作在会话线程；返回 `NYCDESK_OK` 表示已排队。
+  `nycdesk_file_available` = 常驻会话 + 会话线程在跑；0 = 现在发不了。
+- `nycdesk_file_stat` 的 `paths` 是 `count` 个 UTF-8 字符串（最多 4096 条）；`nycdesk_file_copy`
+  的 `copy_id` 由调用方生成（UUID），进度/结束事件回显它；`conflict` 取
+  `NYCDESK_FILE_CONFLICT_*`（零值 `FAIL` = 绝不覆盖）；`nycdesk_file_delete` 的 `flags` 取
+  `NYCDESK_FILE_DELETE_RECURSIVE`。
+- `nycdesk_file_op_kind` 返回最近一条文件管理事件的类型（没有事件时为 -1）；
+  `nycdesk_file_op_json` 返回最近一条消息的 JSON（UTF-8，线程私有副本，下一次同线程调用后
+  失效）。
+
+### 3.11 声音与静音（v1.22）
+
+```c
+#define NYCDESK_EVENT_AUDIO_STATE 13
+#define NYCDESK_EVENT_HOST_AUDIO_STATE 14
+
+#define NYCDESK_AUDIO_STATE_OFF 0
+#define NYCDESK_AUDIO_STATE_STARTING 1
+#define NYCDESK_AUDIO_STATE_STREAMING 2
+#define NYCDESK_AUDIO_STATE_DENIED 3
+#define NYCDESK_AUDIO_STATE_ERROR 4
+
+#define NYCDESK_AUDIO_ERR_NONE 0
+#define NYCDESK_AUDIO_ERR_NO_DEVICE 1
+#define NYCDESK_AUDIO_ERR_BUSY 2
+#define NYCDESK_AUDIO_ERR_DENIED 3
+#define NYCDESK_AUDIO_ERR_FAILED 4
+#define NYCDESK_AUDIO_ERR_UNSUPPORTED 5
+
+#define NYCDESK_HOST_AUDIO_ERR_NONE 0
+#define NYCDESK_HOST_AUDIO_ERR_UNSUPPORTED 1
+#define NYCDESK_HOST_AUDIO_ERR_FAILED 2
+
+typedef struct NycdeskAudioStatus {
+  uint32_t struct_size;
+  int32_t  state;      /* NYCDESK_AUDIO_STATE_* */
+  int32_t  error_code; /* NYCDESK_AUDIO_ERR_* */
+} NycdeskAudioStatus;
+
+typedef struct NycdeskHostAudioStatus {
+  uint32_t struct_size;
+  int32_t  have_state; /* 1 = 收到过 host_audio_state */
+  int32_t  ok;         /* 最近一次动作是否执行成功 */
+  int32_t  muted;      /* 被控端默认输出设备此刻是否静音（真实值） */
+  int32_t  error_code; /* NYCDESK_HOST_AUDIO_ERR_* */
+} NycdeskHostAudioStatus;
+
+int32_t nycdesk_audio_available(NycdeskInstance* instance);
+int32_t nycdesk_audio_start(NycdeskInstance* instance, const char* audio_id, int32_t kbps);
+int32_t nycdesk_audio_stop(NycdeskInstance* instance);
+int32_t nycdesk_audio_status(NycdeskInstance* instance, NycdeskAudioStatus* out);
+const char* nycdesk_audio_message(NycdeskInstance* instance);
+int32_t nycdesk_host_audio_available(NycdeskInstance* instance);
+int32_t nycdesk_host_audio_set_mute(NycdeskInstance* instance, int32_t muted);
+int32_t nycdesk_host_audio_status(NycdeskInstance* instance, NycdeskHostAudioStatus* out);
+const char* nycdesk_host_audio_message(NycdeskInstance* instance);
+```
+
+- 两件事必须分开，这是本节的唯一要点：**声音** = 被控端麦克风收音 → 本端 AAC-LC 解码 →
+  本机扬声器播放（`session.audio_*`）；**静音** = 被控端**本机扬声器**的开关
+  （`session.host_audio*`）——远端静音。用户说「静音」时指的是后者：关掉本端播放不会让对面
+  房间安静下来。
+- `nycdesk_audio_available` = 常驻会话在跑 + 本构建有播放后端；0 = 界面不显示声音开关（宁可
+  没有入口，也不要一个按下去永远静默的按钮）。`nycdesk_host_audio_available` 是**另一个**
+  判据：本端没有播放设备照样可以请对端静音。
+- `start` / `stop` / `set_mute` **只入队**；结果经 `AUDIO_STATE` / `HOST_AUDIO_STATE` 事件回来。
+  `audio_id` 为空 = 让被控端用系统默认麦克风；`kbps` 为 0 = 协议默认。关声音不等于静音：
+  它只是不再听被控端的麦克风。
+- 静音按钮**不得**在调用 `set_mute` 时乐观置位：真实状态经 `HOST_AUDIO_STATE` 回来，否则一次
+  失败之后按钮与被控端长期相反。`have_state=0` 表示还没收到过被控端的真实状态——界面此时
+  必须显示「未知」而不是默认的「未静音」（后者是猜的）。
+- 状态快照：没有音频会话时返回全零（`state=OFF`），不返回错误；`struct_size` 校验只写调用方
+  声明的那部分。`nycdesk_audio_message` / `nycdesk_host_audio_message` 是最近一次状态/失败
+  原因的说明文字（空串 = 没有说明），线程私有副本，下次同线程调用或 `destroy` 后失效。
+
+### 3.12 剪贴板延迟渲染（v1.27）
+
+```c
+#define NYCDESK_EVENT_CLIPBOARD_STATE 16
+
+#define NYCDESK_CLIPBOARD_FORMAT_TEXT 0x1u
+#define NYCDESK_CLIPBOARD_FORMAT_PNG 0x2u
+#define NYCDESK_CLIPBOARD_FORMAT_DIB 0x4u
+#define NYCDESK_CLIPBOARD_FORMAT_FILES 0x8u
+
+typedef struct NycdeskClipboardStatus {
+  uint32_t struct_size;
+  int32_t  local_available;      /* 1 = 本端剪贴板后端可用（Linux 本版为 0） */
+  int32_t  has_remote;           /* 1 = 对端通知过（0 = 对端没开剪贴板或还没复制过） */
+  uint32_t remote_seq;           /* 对端那一版的序号 */
+  uint32_t remote_formats;       /* NYCDESK_CLIPBOARD_FORMAT_* 的位或 */
+  int32_t  remote_sensitive;     /* 1 = 源应用标记为敏感（密码管理器）；界面必须显式提示 */
+  int32_t  pending_ready;        /* 1 = 已拉到内容，可以 apply */
+  uint32_t assembling_total;     /* 正在收的那一份的总字节数（0 = 没有在收） */
+  uint32_t assembling_received;  /* 已收字节数 */
+  uint32_t applied_seq;          /* 最近一次成功写进本机剪贴板的版本（0 = 还没写过） */
+} NycdeskClipboardStatus;
+
+int32_t nycdesk_clipboard_available(NycdeskInstance* instance);
+int32_t nycdesk_clipboard_status(NycdeskInstance* instance, NycdeskClipboardStatus* out);
+int32_t nycdesk_clipboard_fetch(NycdeskInstance* instance, int32_t format);
+int32_t nycdesk_clipboard_apply(NycdeskInstance* instance);
+int32_t nycdesk_clipboard_push(NycdeskInstance* instance);
+const char* nycdesk_clipboard_hint(NycdeskInstance* instance);
+const char* nycdesk_clipboard_detail(NycdeskInstance* instance);
+```
+
+- 延迟渲染：对端复制东西时本端只收到「有什么」（格式 + 尺寸提示），**内容不传**。用户点
+  「粘贴到本机」时才 `fetch` 一次，拉完再 `apply` 写进本机剪贴板。为什么拆成两个动作：合成
+  一个之后点一下就等于「把对端剪贴板覆盖到本机」，而用户可能只是想看看那是什么；两条失败
+  路径（对端内容变了 / 本端剪贴板被占用）要说的也不是同一句话。
+- `nycdesk_clipboard_available` = 常驻会话在跑；0 = 界面不显示剪贴板入口。
+  `nycdesk_clipboard_status` 没有会话时返回全零，不返回错误。
+- `fetch` / `apply` / `push` **只入队**；结果经 `CLIPBOARD_STATE` 事件回来（payload = 4 字节
+  小端 `remote_seq`，0 = 对端还没有内容；Dart 侧按它去重）。`fetch` 的 `format` 取
+  `NYCDESK_CLIPBOARD_FORMAT_*` 的**位号**（0=Text 1=Png 2=Dib 3=Files），不是位掩码；之后
+  `pending_ready=1` 才能 `apply`。`apply` 对 Files 格式返回 `NYCDESK_ERR_UNSUPPORTED`：文件要
+  逐条 `file_get` 落盘，不走剪贴板。
+- `nycdesk_clipboard_hint` 是对端剪贴板的人类可读提示（「文本 1.2 KB」/「图片 1920x1080」/
+  「3 个文件」；空串 = 对端没有内容）；`nycdesk_clipboard_detail` 是最近一次动作的结果/失败
+  原因（**不含内容**；空串 = 还没做过动作）。两者都是线程私有副本，下次同线程调用或
+  `destroy` 后失效。
+
 ---
 
 ## 4. 错误码 ↔ `Status` 映射
@@ -562,6 +930,10 @@ wire 上没有这个字段——**主屏判定 = 虚拟桌面原点**是三端�
 
 - 所有字符串均为 **UTF-8 无 BOM、NUL 结尾**；Dart 侧 `toDartString()` 读取后立即转成
   Dart `String`，不得 `free`（跨 CRT 释放是未定义行为）。
+- 所有返回 `const char*` 的实例级查询（`nycdesk_last_error` / `nycdesk_camera_message` /
+  `nycdesk_transfer_name|peer|path|detail` / `nycdesk_file_op_json` / `nycdesk_audio_message` /
+  `nycdesk_host_audio_message` / `nycdesk_clipboard_hint|detail` / `nycdesk_signaling_server|endpoint`）
+  都是**线程私有副本**：本线程下一次调用同一函数或 `destroy` 后失效，调用方只读、不得 `free`。
 - DLL 与调用方各自持有自己的分配器：C ABI 不返回需要调用方 `free` 的指针。
 
 ---
@@ -647,16 +1019,23 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | 文档章节 | 头文件函数 |
 |---|---|
 | §3.1 | `nycdesk_abi_version` / `nycdesk_version` / `nycdesk_create` / `nycdesk_destroy` |
-| §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` / `nycdesk_frame_status` |
-| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_connect_tls` / `nycdesk_connect_persistent_tls` / `nycdesk_listen` / `nycdesk_listen_tls` / `nycdesk_send_input` / `nycdesk_send_text` / `nycdesk_disconnect` / `nycdesk_session_running` |
+| §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` / `nycdesk_frame_status` / `nycdesk_cursor_state` / `nycdesk_cursor_pixels` |
+| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_connect_tls` / `nycdesk_connect_persistent_tls` / `nycdesk_connect_via_signaling` / `nycdesk_signaling_info` / `nycdesk_signaling_server` / `nycdesk_signaling_endpoint` / `nycdesk_send_input` / `nycdesk_send_text` / `nycdesk_listen` / `nycdesk_listen_auth` / `nycdesk_listen_tls` / `nycdesk_listen_tls_auth` / `nycdesk_probe_signaling_pin` / `nycdesk_disconnect` / `nycdesk_session_running` |
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` / `nycdesk_frame_copy` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 | §3.6 | `nycdesk_verify_ecdsa_p256` |
 | §3.7 | `nycdesk_session_established` |
 | §3.7b | `nycdesk_peer_pin` |
+| §3.7c | `nycdesk_camera_available` / `nycdesk_camera_start` / `nycdesk_camera_stop` / `nycdesk_camera_status` / `nycdesk_camera_message` / `nycdesk_camera_texture_create` / `nycdesk_camera_texture_shared_handle` / `nycdesk_camera_texture_release` |
 | §3.8 | `nycdesk_select_display` / `nycdesk_displays` |
+| §3.9 | `nycdesk_transfer_available` / `nycdesk_transfer_send` / `nycdesk_transfer_accept` / `nycdesk_transfer_reject` / `nycdesk_transfer_cancel` / `nycdesk_transfer_pause` / `nycdesk_transfer_resume` / `nycdesk_transfer_snapshot` / `nycdesk_transfer_name` / `nycdesk_transfer_peer` / `nycdesk_transfer_path` / `nycdesk_transfer_detail` |
+| §3.10 | `nycdesk_file_available` / `nycdesk_file_list` / `nycdesk_file_mkdir` / `nycdesk_file_delete` / `nycdesk_file_move` / `nycdesk_file_rename` / `nycdesk_file_stat` / `nycdesk_file_copy` / `nycdesk_file_op_kind` / `nycdesk_file_op_json` |
+| §3.11 | `nycdesk_audio_available` / `nycdesk_audio_start` / `nycdesk_audio_stop` / `nycdesk_audio_status` / `nycdesk_audio_message` / `nycdesk_host_audio_available` / `nycdesk_host_audio_set_mute` / `nycdesk_host_audio_status` / `nycdesk_host_audio_message` |
+| §3.12 | `nycdesk_clipboard_available` / `nycdesk_clipboard_status` / `nycdesk_clipboard_fetch` / `nycdesk_clipboard_apply` / `nycdesk_clipboard_push` / `nycdesk_clipboard_hint` / `nycdesk_clipboard_detail` |
 
-共 42 个导出函数（v1.14 加了 Linux CPU 上屏取帧 `nycdesk_frame_copy`；v1.13 加了会话建立信号 `nycdesk_session_established`（COL-77）；v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
+共 **98** 个导出函数（v1.27 实测；v1.16 文件互传 12 个、v1.17 监听认证 2 个、v1.20 摄像头 8 个、
+v1.21 经信令连接 4 个、v1.22 光标 2 个 + 声音与静音 9 个、v1.23 信令探测 1 个、v1.24 文件管理
+10 个、v1.26 传输暂停/继续 2 个、v1.27 剪贴板 7 个）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /
