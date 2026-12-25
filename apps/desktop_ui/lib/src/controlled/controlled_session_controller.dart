@@ -215,17 +215,6 @@ String formatHostUptime(Duration running) {
 const String kControlledStopLabel = '断开被控';
 const String kControlledQuitLabel = '退出 NYCDesk（停止被控）';
 
-/// 被控进行中（在线 / 有会话）时页面上那一格：**关上窗口不等于停止被控**。
-///
-/// 托盘菜单把这件事写在「退出」项上，但用户关窗时眼里只有窗口：窗口消失，
-/// 很容易读成"被控停了"，而宿主还在跑、设备身份还占着。所以它必须出现在
-/// 用户正看着的页面上，而不是只挂在托盘菜单里。
-const String kControlledCloseKeepsRunningNotice =
-    '关上窗口不会停止被控：窗口只是收进托盘，程序继续运行，控制端仍能操作本机。'
-    '要真的停下来，点下面的「$kControlledStopLabel」；'
-    '托盘菜单的「$kControlledQuitLabel」则会先断开被控、再退出程序。'
-    '（本机托盘不可用时关闭会直接退出程序，App 会在关窗时当面先告诉你。）';
-
 /// 宿主异常退出后的自愈策略：同一条授权内**重启宿主**，配对码不变（远端可以照旧重连）。
 ///
 /// 为什么默认关、由进程入口显式打开：重启会让"这次失败"从界面上消失（状态回到
