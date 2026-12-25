@@ -11,10 +11,10 @@
 // 显式同意：本接口**不**负责同意判定。是否允许由会话层持有（HostConfig.allow_audio，
 // 默认拒绝），未授权时连 Enumerate 都不会被调用 —— 设备表本身就是隐私。
 //
-// 输出格式固定为 **48 kHz / 16 bit / 单声道 PCM**（小端、交错排列、每声道一个 int16）。
+// 输出格式固定为 **48 kHz / 16 bit / 立体声 PCM**（小端、交错排列、每声道一个 int16）。
 // 为什么固定而不是沿用设备混音格式：编码器（AAC-LC）的输入必须是确定的；让上层为
-// 44.1k/立体声/浮点各写一条转换，等于把「同一个功能有 N 条路径」再复制一遍。WASAPI 的
-// AUTOCONVERTPCM 会把 48k/16bit/单声道这一份格式转换交给音频引擎，平台层不做重采样。
+// 44.1k/单声道/浮点各写一条转换，等于把「同一个功能有 N 条路径」再复制一遍。WASAPI 的
+// AUTOCONVERTPCM 会把 48k/16bit/立体声这一份格式转换交给音频引擎，平台层不做重采样。
 
 #ifndef NYCDESK_MEDIA_AUDIO_HPP_
 #define NYCDESK_MEDIA_AUDIO_HPP_
@@ -45,11 +45,10 @@ inline constexpr std::uint32_t kAudioBlockFrames =
 
 // 码率口径（kbps）。放在这一层而不是编码器头里：会话层要在**建编码器之前**就把请求夹到
 // 区间内并回报 audio_state，而它只依赖本头（不依赖任何编码器实现）。
-// 96 是产品默认（立体声 48 kHz 下，64 kbps 对音乐类内容明显发闷）；下限 48，
-// 上限 160（再高对 AAC-LC 立体声的语音/音乐混合内容感知收益很小，却会和视频抢通道）。
-// 夹取规则只此一份：三端必须给出同一个答案。
-// 下限 96：Windows 的 AAC MFT 在立体声下拒绝低于 96 kbps 的输出类型
-// （实测 `SetOutputType hr=0xC00D36B4`，整条音频随之报「no AAC encoder」）。
+// 默认 128（立体声 48 kHz 下，64 kbps 对音乐类内容明显发闷）；下限 96（Windows 的
+// AAC MFT 在立体声下拒绝低于 96 kbps 的输出类型，实测 `SetOutputType hr=0xC00D36B4`，
+// 整条音频随之报「no AAC encoder」）；上限 192（再高对 AAC-LC 立体声的语音/音乐混合
+// 内容感知收益很小，却会和视频抢通道）。夹取规则只此一份：三端必须给出同一个答案。
 inline constexpr std::uint32_t kAudioDefaultKbps = 128;
 inline constexpr std::uint32_t kAudioMinKbps = 96;
 inline constexpr std::uint32_t kAudioMaxKbps = 192;
@@ -96,8 +95,9 @@ enum class AudioStartOutcome : std::uint8_t {
 };
 
 // 后端 Start 的统一前置：三个出参必须有效，且 *outcome 先置 Failed（调用方据此区分
-// "没有结果"与"有结果但没起"）。三个实现（WASAPI / 合成 / Linux 占位）逐字相同 ——
-// 判据只留一份，否则某天只在一个实现里补上空指针检查，就是三个后端行为不一致的开头。
+// "没有结果"与"有结果但没起"）。两个实现（WASAPI / 合成）共用 —— 判据只留一份，
+// 否则某天只在一个实现里补上空指针检查，就是两个后端行为不一致的开头。
+// Linux 占位直接返回 NotSupported，不经过这里。
 inline bool BeginAudioStart(std::uint16_t* sample_rate, std::uint8_t* channels,
                             AudioStartOutcome* outcome) {
   if (sample_rate == nullptr || channels == nullptr || outcome == nullptr) {

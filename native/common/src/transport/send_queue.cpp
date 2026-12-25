@@ -170,7 +170,7 @@ bool SendQueue::ChannelBackedUp() const {
   return channel_.stats().send_queue_bytes >= inflight_allowance();
 }
 
-Status SendQueue::SendFront(Lane& lane, SendClass cls) {
+Status SendQueue::SendFront(Lane& lane) {
   Queued& front = lane.queue.front();
   const Status sent = channel_.SendMessage(MakeSpan(front.payload.data(), front.payload.size()));
   if (!IsOk(sent)) {
@@ -183,7 +183,6 @@ Status SendQueue::SendFront(Lane& lane, SendClass cls) {
   lane.stats.bytes_sent += front.payload.size();
   lane.queued_bytes -= front.payload.size();
   lane.queue.pop_front();
-  (void)cls;
   return Status::Ok;
 }
 
@@ -218,7 +217,7 @@ Status SendQueue::Pump() {
     //    可靠消息把这一拍卡死——那本身就会让下一条输入晚到。
     while (!reliable_.queue.empty() && budget > 0) {
       const std::size_t size = reliable_.queue.front().payload.size();
-      const Status sent = SendFront(reliable_, SendClass::Reliable);
+      const Status sent = SendFront(reliable_);
       if (sent == Status::Busy) {
         ++stats_.deferred_for_backpressure;
         break;
@@ -246,7 +245,7 @@ Status SendQueue::Pump() {
         break;
       }
       const std::size_t size = audio_.queue.front().payload.size();
-      const Status sent = SendFront(audio_, SendClass::Audio);
+      const Status sent = SendFront(audio_);
       if (sent == Status::Busy) {
         ++stats_.deferred_for_backpressure;
         break;
@@ -272,13 +271,13 @@ Status SendQueue::Pump() {
     //
     // 为什么排在 File 之前：摄像头的时效性比一次文件传输强（用户在看的是一张脸/一个环境），
     // 而文件块本来就是后台任务，晚一轮没有可感知的差别。
-    if (ChannelBackedUp() ? !camera_floor_taken : true) {
-      const bool backed_up = ChannelBackedUp();
+    const bool backed_up = ChannelBackedUp();
+    if (!backed_up || !camera_floor_taken) {
       camera_floor_taken = camera_floor_taken || backed_up;
       const std::size_t burst = backed_up ? 1 : config_.camera_burst_messages;
       for (std::size_t index = 0; index < burst && budget > 0 && !camera_.queue.empty(); ++index) {
         const std::size_t size = camera_.queue.front().payload.size();
-        const Status sent = SendFront(camera_, SendClass::Camera);
+        const Status sent = SendFront(camera_);
         if (sent == Status::Busy) {
           ++stats_.deferred_for_backpressure;
           break;
@@ -302,7 +301,7 @@ Status SendQueue::Pump() {
                                   !file_.queue.empty() && !ChannelBackedUp();
            ++index) {
         const std::size_t size = file_.queue.front().payload.size();
-        const Status sent = SendFront(file_, SendClass::File);
+        const Status sent = SendFront(file_);
         if (sent == Status::Busy) {
           ++stats_.deferred_for_backpressure;
           break;
@@ -325,7 +324,7 @@ Status SendQueue::Pump() {
         ++stats_.deferred_for_backpressure;
       } else {
         const std::size_t size = video_.queue.front().payload.size();
-        const Status sent = SendFront(video_, SendClass::Video);
+        const Status sent = SendFront(video_);
         if (sent == Status::Busy) {
           ++stats_.deferred_for_backpressure;
         } else if (!IsOk(sent)) {

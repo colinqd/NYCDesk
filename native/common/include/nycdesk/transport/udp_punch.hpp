@@ -133,7 +133,7 @@ std::unique_ptr<UdpPuncher> MakeUdpPuncher(std::unique_ptr<UdpSocket> socket, Pu
 // 表示这一局没打完），socket 仍归 puncher。它存在的理由是被控端同时跑着中继那条腿 ——
 // 中继先成时打洞的结果已经没人要，而这条线程必须能 join（NYCD-170）。检查粒度是
 // 一次 Step 的收包切片（≤20 ms），所以调用方拿到控制权的延迟有上界。
-PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps = 4096,
+PunchState RunPunch(UdpPuncher* puncher, std::uint32_t max_steps = 4096,
                     const std::atomic<bool>* cancel = nullptr);
 
 // ---- STUN：本端映射与映射行为 ----

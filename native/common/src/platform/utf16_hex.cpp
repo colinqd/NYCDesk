@@ -1,21 +1,13 @@
 #include "nycdesk/platform/utf16_hex.hpp"
 
+#include "nycdesk/common/hex.hpp"
+
 namespace nycdesk {
 namespace platform {
 
 namespace {
 
 constexpr char kHexDigits[] = "0123456789abcdef";
-
-int HexValue(char c) noexcept {
-  if (c >= '0' && c <= '9') {
-    return c - '0';
-  }
-  if (c >= 'a' && c <= 'f') {
-    return c - 'a' + 10;
-  }
-  return -1;
-}
 
 }  // namespace
 
@@ -54,8 +46,9 @@ bool DecodeUtf16FromHex(const char* hex, char16_t* out, std::size_t out_chars) n
   for (std::size_t i = 0; i < length / 4; ++i) {
     std::uint16_t unit = 0;
     for (std::size_t digit = 0; digit < 4; ++digit) {
-      const int value = HexValue(hex[i * 4 + digit]);
-      if (value < 0) {
+      const char character = hex[i * 4 + digit];
+      const int value = HexDigit(character);
+      if (value < 0 || (character >= 'A' && character <= 'F')) {
         return false;
       }
       unit = static_cast<std::uint16_t>(unit * 16 + static_cast<std::uint16_t>(value));

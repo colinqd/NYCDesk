@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "nycdesk/common/zeroize.hpp"
 #include "nycdesk/crypto/random.hpp"
 #include "nycdesk/crypto/sha2.hpp"
 
@@ -54,13 +55,6 @@ struct HashOutput {
 };
 
 std::size_t HashLength(SrpHash hash) { return hash == SrpHash::Sha1 ? 20 : 32; }
-
-void SecureZero(void* data, std::size_t size) {
-  volatile std::uint8_t* cursor = static_cast<volatile std::uint8_t*>(data);
-  for (std::size_t index = 0; index < size; ++index) {
-    cursor[index] = 0;
-  }
-}
 
 Status LoadGroup(SrpGroup group, GroupParams* out) {
   if (out == nullptr) {
@@ -318,6 +312,59 @@ HashOutput ComputeProofM2(SrpHash hash, const std::vector<std::uint8_t>& padded_
   return HashBytes(hash, MakeSpan(material.data(), material.size()));
 }
 
+// premaster 公式的唯一实现：公开的 srp_detail 辅助函数与状态机都走这里。
+Status ClientPremasterFromParts(const GroupParams& params, const BigUint& k, const BigUint& x,
+                                const BigUint& a_value, const BigUint& server_B, const BigUint& u,
+                                BigUint* out) {
+  BigUint gx;
+  Status status = BigUint::PowMod(params.generator, x, params.modulus, &gx);
+  if (!IsOk(status)) {
+    return status;
+  }
+  BigUint k_gx;
+  status = BigUint::MulMod(k, gx, params.modulus, &k_gx);
+  if (!IsOk(status)) {
+    return status;
+  }
+  BigUint base;
+  status = BigUint::SubMod(server_B, k_gx, params.modulus, &base);
+  if (!IsOk(status)) {
+    return status;
+  }
+  if (base.IsZero()) {
+    return Status::InvalidArgument;  // RFC 5054：B - k*g^x == 0 时中止
+  }
+  BigUint ux;
+  status = BigUint::Mul(u, x, &ux);
+  if (!IsOk(status)) {
+    return status;
+  }
+  BigUint exponent;
+  status = BigUint::Add(ux, a_value, &exponent);
+  if (!IsOk(status)) {
+    return status;
+  }
+  return BigUint::PowMod(base, exponent, params.modulus, out);
+}
+
+Status ServerPremasterFromParts(const GroupParams& params, const BigUint& v, const BigUint& b_value,
+                                const BigUint& client_A, const BigUint& u, BigUint* out) {
+  BigUint v_pow_u;
+  Status status = BigUint::PowMod(v, u, params.modulus, &v_pow_u);
+  if (!IsOk(status)) {
+    return status;
+  }
+  BigUint base;
+  status = BigUint::MulMod(client_A, v_pow_u, params.modulus, &base);
+  if (!IsOk(status)) {
+    return status;
+  }
+  if (base.IsZero()) {
+    return Status::InvalidArgument;
+  }
+  return BigUint::PowMod(base, b_value, params.modulus, out);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -466,35 +513,7 @@ Status ComputeClientPremaster(const SrpConfig& config, ByteSpan salt, ByteSpan e
   if (!IsOk(status)) {
     return status;
   }
-  BigUint gx;
-  status = BigUint::PowMod(params.generator, x, params.modulus, &gx);
-  if (!IsOk(status)) {
-    return status;
-  }
-  BigUint k_gx;
-  status = BigUint::MulMod(k, gx, params.modulus, &k_gx);
-  if (!IsOk(status)) {
-    return status;
-  }
-  BigUint base;
-  status = BigUint::SubMod(server_B, k_gx, params.modulus, &base);
-  if (!IsOk(status)) {
-    return status;
-  }
-  if (base.IsZero()) {
-    return Status::InvalidArgument;
-  }
-  BigUint ux;
-  status = BigUint::Mul(u, x, &ux);
-  if (!IsOk(status)) {
-    return status;
-  }
-  BigUint exponent;
-  status = BigUint::Add(ux, a_value, &exponent);
-  if (!IsOk(status)) {
-    return status;
-  }
-  return BigUint::PowMod(base, exponent, params.modulus, out);
+  return ClientPremasterFromParts(params, k, x, a_value, server_B, u, out);
 }
 
 Status ComputeServerPremaster(const SrpConfig& config, ByteSpan salt, ByteSpan ephemeral_b,
@@ -548,20 +567,7 @@ Status ComputeServerPremaster(const SrpConfig& config, ByteSpan salt, ByteSpan e
   if (!IsOk(status)) {
     return status;
   }
-  BigUint v_pow_u;
-  status = BigUint::PowMod(v, u, params.modulus, &v_pow_u);
-  if (!IsOk(status)) {
-    return status;
-  }
-  BigUint base;
-  status = BigUint::MulMod(client_A, v_pow_u, params.modulus, &base);
-  if (!IsOk(status)) {
-    return status;
-  }
-  if (base.IsZero()) {
-    return Status::InvalidArgument;
-  }
-  return BigUint::PowMod(base, b_value, params.modulus, out);
+  return ServerPremasterFromParts(params, v, b_value, client_A, u, out);
 }
 
 }  // namespace srp_detail
@@ -651,36 +657,8 @@ Status SrpClientFinish(void* state, ByteSpan server_B, ByteSpan salt,
   if (!IsOk(status)) {
     return status;
   }
-  BigUint gx;
-  status = BigUint::PowMod(client->params.generator, x, client->params.modulus, &gx);
-  if (!IsOk(status)) {
-    return status;
-  }
-  BigUint k_gx;
-  status = BigUint::MulMod(client->k, gx, client->params.modulus, &k_gx);
-  if (!IsOk(status)) {
-    return status;
-  }
-  BigUint base;
-  status = BigUint::SubMod(B, k_gx, client->params.modulus, &base);
-  if (!IsOk(status)) {
-    return status;
-  }
-  if (base.IsZero()) {
-    return Status::InvalidArgument;  // RFC 5054：B - k*g^x == 0 时中止
-  }
-  BigUint ux;
-  status = BigUint::Mul(u, x, &ux);
-  if (!IsOk(status)) {
-    return status;
-  }
-  BigUint exponent;
-  status = BigUint::Add(ux, client->a, &exponent);
-  if (!IsOk(status)) {
-    return status;
-  }
   BigUint premaster;
-  status = BigUint::PowMod(base, exponent, client->params.modulus, &premaster);
+  status = ClientPremasterFromParts(client->params, client->k, x, client->a, B, u, &premaster);
   if (!IsOk(status)) {
     return status;
   }
@@ -800,21 +778,8 @@ Status SrpServerFinish(void* state, ByteSpan client_A, ByteSpan client_m1,
   if (!IsOk(status)) {
     return status;
   }
-  BigUint v_pow_u;
-  status = BigUint::PowMod(server->v, u, server->params.modulus, &v_pow_u);
-  if (!IsOk(status)) {
-    return status;
-  }
-  BigUint base;
-  status = BigUint::MulMod(A, v_pow_u, server->params.modulus, &base);
-  if (!IsOk(status)) {
-    return status;
-  }
-  if (base.IsZero()) {
-    return Status::InvalidArgument;
-  }
   BigUint premaster;
-  status = BigUint::PowMod(base, server->b, server->params.modulus, &premaster);
+  status = ServerPremasterFromParts(server->params, server->v, server->b, A, u, &premaster);
   if (!IsOk(status)) {
     return status;
   }

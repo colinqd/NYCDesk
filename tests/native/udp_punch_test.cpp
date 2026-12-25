@@ -543,7 +543,7 @@ PunchState RunScriptedPunch(std::vector<InboxItem> inbox, ScriptedPunchSocket** 
   auto socket = std::make_unique<ScriptedPunchSocket>(clock, std::move(inbox));
   *view = socket.get();
   auto puncher = MakeUdpPuncher(std::move(socket), ConePeerTwoTargets(), kTicket, config, *clock);
-  const PunchState state = nycdesk::transport::RunPunch(puncher.get(), *clock, 4096, nullptr);
+  const PunchState state = nycdesk::transport::RunPunch(puncher.get(), 4096, nullptr);
   *out = std::move(puncher);
   return state;
 }

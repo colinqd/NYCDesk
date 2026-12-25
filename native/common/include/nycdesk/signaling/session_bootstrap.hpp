@@ -71,7 +71,6 @@ struct BootstrapResult {
   std::string session_pin;
   bool session_pin_from_lookup{false};
   std::vector<protocol::Display> displays;
-  bool displays_known{false};
 
   // 最终要拨的地址：直连/打洞用候选，中继时是兜底值（真正拨的是中继地址）。
   std::string endpoint_host;

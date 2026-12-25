@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <ctime>
 
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/json/json.hpp"
 
@@ -91,14 +92,7 @@ std::string HashSessionId(std::string_view raw_session_id) {
     return std::string();
   }
   const crypto::Sha256Digest digest = crypto::Sha256(crypto::AsByteSpan(raw_session_id));
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string hex;
-  hex.reserve(16);
-  for (std::size_t i = 0; i < 8; ++i) {
-    hex.push_back(kHex[digest[i] >> 4]);
-    hex.push_back(kHex[digest[i] & 0x0F]);
-  }
-  return hex;
+  return HexLower(MakeSpan(digest.data(), 8));
 }
 
 bool IsSensitiveKey(std::string_view key) noexcept {
