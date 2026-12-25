@@ -754,7 +754,7 @@ class HostSession(
 /**
  * SRP 客户端 nonce 的反重放窗口（64 条，够覆盖一次重连风暴）。
  *
- * 与 native `crypto::ReplayWindow` 同一判据：0 与重复值拒绝；窗口满时淘汰最旧的。
+ * 判据：0 与重复值拒绝；窗口满时淘汰最旧的。
  * 它的价值是让"把整次握手录下来重放"在 SRP 运算之前就被拒绝。
  */
 internal class HostReplayWindow(private val capacity: Int = 64) {
