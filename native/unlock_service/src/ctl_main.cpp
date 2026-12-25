@@ -30,7 +30,7 @@ void PrintServiceJson(const nycdesk::unlock::ServiceStatusInfo& info) {
   std::printf("%s", nycdesk::unlock::ServiceStatusJson(info.state, available, info.reason).c_str());
 }
 
-int PrintServiceStatus(bool, bool json) {
+int PrintServiceStatus(bool json) {
   const nycdesk::unlock::ServiceStatusInfo info =
       nycdesk::unlock::QueryServiceState(nycdesk::unlock::kServiceName);
   const bool running = info.state == nycdesk::unlock::ServiceState::Running;
@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
   // 那正是这个开关存在的理由。放在读密钥之前处理，否则「服务没装/没密钥」会挡在最前面，
   // 用户看到的是「读不到会话密钥」而不是「服务已停止」。
   if (request.command == ControlCommand::Status) {
-    return PrintServiceStatus(false, request.json);
+    return PrintServiceStatus(request.json);
   }
   if (request.command == ControlCommand::ServicePower) {
     return ApplyServicePower(request.service_enabled, request.json);

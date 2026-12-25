@@ -261,7 +261,6 @@ native/linux_media/
   tests/media_engine_test.cpp   # ✅ 档位、WGC 请求拒绝、抓帧→编码→解码 PSNR、黑帧计数、VAAPI 探测
   tests/tls_openssl_test.cpp    # ✅ TLS 客户端/服务端/身份
   tests/frame_scaler_cpu_test.cpp / viewer_cpu_test.cpp # ✅ 缩放与 CPU 渲染
-  vaapi_encoder.cpp         # ⏳ 未实现（探测已就绪；无 GPU 无法验证，故意不写假实现）
 ```
 
 ## 剩余阻塞

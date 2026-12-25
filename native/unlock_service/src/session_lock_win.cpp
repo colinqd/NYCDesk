@@ -41,19 +41,11 @@
 
 #include <atomic>
 
-// objbase.h 必须在 uiautomationclient.h 之前：后者用 `interface` 与 `MIDL_INTERFACE`
-// 声明 IUIAutomation*，而 `interface` 这个宏由 objbase.h/combaseapi.h 提供。
-// 本工程定义了 WIN32_LEAN_AND_MEAN，windows.h 不会替我们带进来 —— MSVC 下缺它会在
-// uiautomationclient.h 里连片报 C4430/C2146（MinGW 的头文件恰好自带，所以只有 MSVC 红）。
-#include <objbase.h>
-#include <uiautomationclient.h>
-
 #include <tlhelp32.h>
 #include <wtsapi32.h>
 
 #include <cstdio>
 #include <string>
-#include <vector>
 
 namespace nycdesk {
 namespace unlock {
@@ -162,19 +154,6 @@ bool ForegroundPid(DWORD* pid, std::string* detail) {
   return true;
 }
 
-bool DesktopNameOf(HDESK desktop, std::string* name) {
-  if (desktop == nullptr || name == nullptr) {
-    return false;
-  }
-  wchar_t buffer[128] = {};
-  DWORD needed = 0;
-  if (!::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed)) {
-    return false;
-  }
-  *name = Narrow(std::wstring(buffer));
-  return !name->empty();
-}
-
 // WTSSessionInfoEx 的 SessionFlags。**只当兜底与日志证据**，不覆盖另外三条现场事实
 // （见文件头：本机 NYCD-322 记录过「锁屏与解锁都读到 0」，让它单独决定锁态会把宿主
 // 变成恒报「已锁」）。Win8+ 的语义是 LOCK=0 / UNLOCK=1。
@@ -249,7 +228,8 @@ LockEvidence GatherLockEvidence(int session_id, std::string* detail) {
   {
     const HDESK desktop = ::OpenInputDesktop(0, FALSE, kDesktopAllAccess);
     if (desktop != nullptr) {
-      if (DesktopNameOf(desktop, &desktop_name)) {
+      desktop_name = detail::DesktopNameOf(desktop);
+      if (!desktop_name.empty()) {
         evidence.desktop_known = true;
         evidence.desktop_secure = IsSecureDesktopName(desktop_name);
       }
@@ -344,7 +324,8 @@ bool QueryInputDesktopName(std::string* name, std::string* detail) {
     }
     return false;
   }
-  const bool named = DesktopNameOf(desktop, name);
+  *name = detail::DesktopNameOf(desktop);
+  const bool named = !name->empty();
   ::CloseDesktop(desktop);
   if (!named && detail != nullptr) {
     *detail = "输入桌面名字读不到";
@@ -487,7 +468,7 @@ BOOL CALLBACK CredentialScanProc(HWND window, LPARAM param) {
 }  // namespace
 
 bool WaitForCredentialWindow(unsigned long timeout_ms, HWND* window, std::string* detail) {
-  // LogonUI 的 pid 每拍重取：它可能在等的过程里重启（解锁→再锁）。
+  // LogonUI 的 pid 在等待前取一次：当前调用方超时都传 0（只扫一拍），不需要每拍重取。
   LockScreenPids pids;
   (void)FindLockScreenProcesses(&pids, nullptr);
   const ULONGLONG deadline = ::GetTickCount64() + timeout_ms;
@@ -515,184 +496,6 @@ bool WaitForCredentialWindow(unsigned long timeout_ms, HWND* window, std::string
   return false;
 }
 
-namespace {
-
-// COM 的 RAII：口令框回读与聚焦都要走 UIA，两条路径共用这一套，免得各自写一遍
-// CoInitializeEx/CoUninitialize 与 Release 配对（漏一个就是进程级泄漏）。
-struct ComScope {
-  bool ok{false};
-  HRESULT hr{S_OK};
-  ComScope() {
-    hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    ok = SUCCEEDED(hr);
-  }
-  ~ComScope() {
-    if (ok) {
-      ::CoUninitialize();
-    }
-  }
-  ComScope(const ComScope&) = delete;
-  ComScope& operator=(const ComScope&) = delete;
-};
-
-using detail::ComPtr;
-
-// 把一个 UIA 元素读成候选。读不到的属性按「不具备」处理 —— 定位器宁可少一个加分项，
-// 也不要因为某个属性不支持就整条放弃（那正是 IsPassword 单判据的病）。
-void FillCandidate(IUIAutomationElement* element, CredentialEditCandidate* candidate) {
-  BOOL flag = FALSE;
-  if (SUCCEEDED(element->get_CurrentIsEnabled(&flag))) {
-    candidate->enabled = flag != FALSE;
-  }
-  flag = FALSE;
-  if (SUCCEEDED(element->get_CurrentIsOffscreen(&flag))) {
-    candidate->offscreen = flag != FALSE;
-  }
-  flag = FALSE;
-  if (SUCCEEDED(element->get_CurrentIsKeyboardFocusable(&flag))) {
-    candidate->keyboard_focusable = flag != FALSE;
-  }
-  flag = FALSE;
-  if (SUCCEEDED(element->get_CurrentHasKeyboardFocus(&flag))) {
-    candidate->focused = flag != FALSE;
-  }
-  flag = FALSE;
-  if (SUCCEEDED(element->get_CurrentIsPassword(&flag))) {
-    candidate->is_password = flag != FALSE;
-  }
-  IUIAutomationValuePattern* pattern = nullptr;
-  const HRESULT hr = element->GetCurrentPatternAs(
-      UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern), reinterpret_cast<void**>(&pattern));
-  candidate->has_value_pattern = SUCCEEDED(hr) && pattern != nullptr;
-  if (pattern != nullptr) {
-    pattern->Release();
-  }
-}
-
-// 在凭据面里定位口令框。三级退让，因为「凭据面窗口在」不等于「UIA 树里有 IsPassword」：
-//   1. IsPassword 的后代（最准，但 2026-12-21 窗口 4 实测没命中）；
-//   2. ControlType=Edit 的后代里按 ChooseCredentialEdit 排序（可编辑 + 可聚焦）；
-//   3. 当前有焦点的元素（键盘输入真的会落到它身上，这是打字需要的最后一条性质）。
-// 成功时 *out 带一个已 AddRef 的元素，调用方负责 Release。
-bool LocateCredentialEdit(IUIAutomation* automation, HWND credential, IUIAutomationElement** out,
-                          std::string* detail) {
-  *out = nullptr;
-  ComPtr<IUIAutomationElement> root;
-  HRESULT hr = automation->ElementFromHandle(credential, root.out());
-  if (FAILED(hr) || root.value == nullptr) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("UIA ElementFromHandle 失败", static_cast<DWORD>(hr));
-    }
-    return false;
-  }
-
-  VARIANT want{};
-  ::VariantInit(&want);
-  want.vt = VT_BOOL;
-  want.boolVal = VARIANT_TRUE;
-  ComPtr<IUIAutomationCondition> password_condition;
-  hr = automation->CreatePropertyCondition(UIA_IsPasswordPropertyId, want,
-                                           password_condition.out());
-  if (SUCCEEDED(hr) && password_condition.value != nullptr) {
-    ComPtr<IUIAutomationElement> box;
-    hr = root.value->FindFirst(TreeScope_Descendants, password_condition.value, box.out());
-    if (SUCCEEDED(hr) && box.value != nullptr) {
-      *out = box.value;
-      box.value = nullptr;  // 所有权交给调用方
-      return true;
-    }
-  }
-
-  VARIANT edit_want{};
-  ::VariantInit(&edit_want);
-  edit_want.vt = VT_I4;
-  edit_want.lVal = UIA_EditControlTypeId;
-  ComPtr<IUIAutomationCondition> edit_condition;
-  hr = automation->CreatePropertyCondition(UIA_ControlTypePropertyId, edit_want,
-                                           edit_condition.out());
-  if (SUCCEEDED(hr) && edit_condition.value != nullptr) {
-    ComPtr<IUIAutomationElementArray> array;
-    hr = root.value->FindAll(TreeScope_Descendants, edit_condition.value, array.out());
-    int count = 0;
-    if (SUCCEEDED(hr) && array.value != nullptr && SUCCEEDED(array.value->get_Length(&count)) &&
-        count > 0) {
-      std::vector<IUIAutomationElement*> elements(static_cast<std::size_t>(count), nullptr);
-      std::vector<CredentialEditCandidate> candidates(static_cast<std::size_t>(count));
-      for (int i = 0; i < count; ++i) {
-        IUIAutomationElement* element = nullptr;
-        if (FAILED(array.value->GetElement(i, &element))) {
-          continue;
-        }
-        elements[static_cast<std::size_t>(i)] = element;
-        FillCandidate(element, &candidates[static_cast<std::size_t>(i)]);
-      }
-      const int chosen = ChooseCredentialEdit(candidates.data(), candidates.size());
-      for (int i = 0; i < count; ++i) {
-        IUIAutomationElement* element = elements[static_cast<std::size_t>(i)];
-        if (element == nullptr) {
-          continue;
-        }
-        if (i == chosen) {
-          *out = element;  // 所有权交给调用方
-        } else {
-          element->Release();
-        }
-      }
-      if (*out != nullptr) {
-        return true;
-      }
-    }
-  }
-
-  // 最后一条：当前有焦点的元素。它可能不在凭据面窗口的子树里（XAML 岛是独立 HWND），
-  // 但「有焦点」本身就是「键盘输入会落到这里」的证据。
-  ComPtr<IUIAutomationElement> focused;
-  hr = automation->GetFocusedElement(focused.out());
-  if (SUCCEEDED(hr) && focused.value != nullptr) {
-    CredentialEditCandidate candidate;
-    FillCandidate(focused.value, &candidate);
-    if (candidate.enabled && !candidate.offscreen && candidate.has_value_pattern) {
-      *out = focused.value;
-      focused.value = nullptr;
-      return true;
-    }
-  }
-
-  if (detail != nullptr) {
-    *detail = "UIA 在凭据面里定位不到口令框（IsPassword / Edit / 焦点元素三级都没命中）";
-  }
-  return false;
-}
-
-// 打开 UIA 并定位口令框。两条对外路径（聚焦、回读）共用，避免各写一份 COM 初始化。
-bool OpenCredentialEdit(HWND credential, ComScope* com, ComPtr<IUIAutomation>* automation,
-                        IUIAutomationElement** box, std::string* detail) {
-  if (credential == nullptr) {
-    if (detail != nullptr) {
-      *detail = "凭据面窗口句柄为空";
-    }
-    return false;
-  }
-  if (!com->ok) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("CoInitializeEx 失败", static_cast<DWORD>(com->hr));
-    }
-    return false;
-  }
-  const HRESULT hr = ::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
-                                        __uuidof(IUIAutomation),
-                                        reinterpret_cast<void**>(automation->out()));
-  if (FAILED(hr) || automation->value == nullptr) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("CoCreateInstance(CUIAutomation) 失败", static_cast<DWORD>(hr));
-    }
-    return false;
-  }
-  return LocateCredentialEdit(automation->value, credential, box, detail);
-}
-
-}  // namespace
-
 bool ActivateCredentialWindow(HWND window, std::string* detail) {
   if (window == nullptr) {
     if (detail != nullptr) {
@@ -717,51 +520,13 @@ bool ActivateCredentialWindow(HWND window, std::string* detail) {
   return false;
 }
 
-bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::string* detail) {
-  if (length == nullptr) {
-    return false;
-  }
-  // 现代登录界面是 XAML：口令框不是 HWND 编辑框，WM_GETTEXTLENGTH 拿不到东西，
-  // 只有 UIA 的 ValuePattern 能读到它。读到的文本**立刻清零**，日志里只留长度。
-  ComScope com;
-  ComPtr<IUIAutomation> automation;
-  ComPtr<IUIAutomationElement> box;
-  if (!OpenCredentialEdit(credential, &com, &automation, box.out(), detail)) {
-    return false;
-  }
-  ComPtr<IUIAutomationValuePattern> value_pattern;
-  const HRESULT hr = box.value->GetCurrentPatternAs(
-      UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern),
-      reinterpret_cast<void**>(value_pattern.out()));
-  if (FAILED(hr) || value_pattern.value == nullptr) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("UIA 口令框没有 ValuePattern", static_cast<DWORD>(hr));
-    }
-    return false;
-  }
-  BSTR text = nullptr;
-  const HRESULT read = value_pattern.value->get_CurrentValue(&text);
-  if (FAILED(read)) {
-    if (detail != nullptr) {
-      *detail = detail::Win32Text("UIA get_CurrentValue 失败", static_cast<DWORD>(read));
-    }
-    return false;
-  }
-  *length = text != nullptr ? static_cast<unsigned long>(::SysStringLen(text)) : 0UL;
-  if (text != nullptr) {
-    // 口令明文只在这一刻存在于本进程，读完立刻抹掉；日志里只有长度。
-    ::SecureZeroMemory(text, ::SysStringByteLen(text));
-    ::SysFreeString(text);
-  }
-  return true;
-}
-
 HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name,
                              bool session_locked) {
   std::string name;
   const HDESK input = ::OpenInputDesktop(0, FALSE, kDesktopAllAccess);
   if (input != nullptr) {
-    if (DesktopNameOf(input, &name) && IsSecureDesktopName(name)) {
+    name = detail::DesktopNameOf(input);
+    if (IsSecureDesktopName(name)) {
       if (::SetThreadDesktop(input)) {
         if (desktop_name != nullptr) {
           *desktop_name = name;
@@ -825,9 +590,8 @@ HDESK OpenSecureInputDesktop(std::string* detail, std::string* desktop_name,
       if (probe == nullptr) {
         continue;
       }
-      std::string probe_name;
-      const bool secure_now =
-          DesktopNameOf(probe, &probe_name) && IsSecureDesktopName(probe_name);
+      const std::string probe_name = detail::DesktopNameOf(probe);
+      const bool secure_now = IsSecureDesktopName(probe_name);
       if (secure_now && ::SetThreadDesktop(probe)) {
         if (desktop_name != nullptr) {
           *desktop_name = probe_name;
@@ -900,14 +664,7 @@ bool RevealLockScreen(std::string* detail) {
   }
   // 屏幕中央点一下 + 一次 Enter：两者在锁屏幕布上都是无害的「唤醒」动作。
   INPUT inputs[5]{};
-  for (int index = 0; index < 3; ++index) {
-    inputs[index].type = INPUT_MOUSE;
-    inputs[index].mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
-    inputs[index].mi.dx = 32767;
-    inputs[index].mi.dy = 32767;
-  }
-  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
-  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+  detail::FillCenterClickInputs(inputs);
   inputs[3].type = INPUT_KEYBOARD;
   inputs[3].ki.wVk = VK_RETURN;
   inputs[4].type = INPUT_KEYBOARD;

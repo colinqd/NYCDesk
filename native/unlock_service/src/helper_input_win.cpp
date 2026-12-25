@@ -29,15 +29,8 @@ namespace helper_detail {
 // 所以每次注入都把 ret / GetLastError / 事件数一起带出来，不再只看 bool。
 bool SendInputs(INPUT* inputs, UINT count, SendResult* result) {
   const UINT sent = ::SendInput(count, inputs, sizeof(INPUT));
-  // GetLastError 必须紧跟 SendInput：中间插任何调用都可能把它改掉。
-  const DWORD error = sent == count ? 0 : ::GetLastError();
-  if (result != nullptr) {
-    result->sent += sent;
-    result->count += count;
-    if (sent != count) {
-      result->error = error;
-    }
-  }
+  // GetLastError 必须紧跟 SendInput：中间插任何调用都可能把它改掉（TallySend 里立刻读）。
+  detail::TallySend(count, sent, result);
   const bool ok = sent == count;
   // INPUT 里可能逐字符带着口令码元：发完立刻清零，不等作用域结束（异常路径也要覆盖）。
   Zeroize(inputs, sizeof(INPUT) * count);
@@ -135,15 +128,7 @@ bool ClickScreenPoint(HDESK* desktop, int session_id, LONG x, LONG y, std::strin
   return SendInputsWithRetry(
       desktop, session_id, "SendInput(点击屏幕点) 未生效",
       [dx, dy](INPUT* inputs, UINT* count) {
-        for (int index = 0; index < 3; ++index) {
-          inputs[index].type = INPUT_MOUSE;
-          inputs[index].mi.dwFlags =
-              MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
-          inputs[index].mi.dx = dx;
-          inputs[index].mi.dy = dy;
-        }
-        inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
-        inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+        detail::FillClickInputs(inputs, dx, dy);
         *count = 3;
       },
       nullptr, detail);
@@ -274,7 +259,7 @@ bool CaptureSecureDesktopFrame(std::vector<std::uint32_t>* out, std::uint32_t* o
       if (outcome == PrintWindowOutcome::kOk) {
         std::memcpy(pixels.data(), bits, pixels.size() * sizeof(std::uint32_t));
         const double luma = MeasureFrameLuma(pixels.data(), width, height, 4096);
-        captured = AcceptCompositedFrame(true, luma, 8.0);
+        captured = AcceptCompositedFrame(true, luma, detail::kMinCompositedLuma);
         if (!captured) {
           why = "PrintWindow 出来是黑的";
         }
@@ -455,11 +440,6 @@ bool EnsureSecureInputDesktop(HDESK* desktop, int session_id, std::string* detai
     ::Sleep(kDesktopResyncPollMs);
   }
 }
-
-struct DesktopProbe {
-  bool found = false;
-  std::string name;
-};
 
 // 在候选桌面里找 target 这个窗口。候选是 Default / Winlogon 与本线程当前桌面。
 std::string DesktopOfWindow(HWND target) {

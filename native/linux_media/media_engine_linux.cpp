@@ -18,7 +18,6 @@
 #include "frame_scaler_cpu.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/media/encoder.hpp"
-#include "platform_caps.hpp"
 #include "input_xtest.hpp"
 #include "x11_capture.hpp"
 

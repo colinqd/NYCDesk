@@ -120,12 +120,7 @@ std::string InputDesktopName(HDESK* out_desktop) {
   if (desktop == nullptr) {
     return std::string();
   }
-  wchar_t buffer[128] = {};
-  DWORD needed = 0;
-  std::string name;
-  if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed)) {
-    name = Narrow(std::wstring(buffer));
-  }
+  const std::string name = detail::DesktopNameOf(desktop);
   if (out_desktop != nullptr) {
     *out_desktop = desktop;
   } else {
