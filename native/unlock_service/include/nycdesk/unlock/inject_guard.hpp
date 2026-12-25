@@ -128,43 +128,6 @@ std::vector<UnlockStep> PlanUnlockSteps();
 bool IsCredentialWindow(bool visible, unsigned long owner_pid, unsigned long logonui_pid,
                         std::string_view class_name) noexcept;
 
-// 口令框的候选（UIA 树里的一个可编辑元素）。定位器只做排序，不碰 COM —— 这样
-// 「选哪一个」能被单测钉住，而「怎么枚举出来」留在平台层。
-struct CredentialEditCandidate {
-  bool enabled{false};            // 禁用元素收不到输入
-  bool offscreen{false};          // 不可见的元素打字也进不去
-  bool has_value_pattern{false};  // 没有 ValuePattern：读不到字符数，也写不进去
-  bool is_password{false};        // UIA 的 IsPassword 标志（最像口令框，但可能不设）
-  bool keyboard_focusable{false}; // 能不能接键盘焦点（打字真正需要的那条性质）
-  bool focused{false};            // 现在就有焦点（最强的证据）
-};
-
-// 从候选里挑一个，返回下标；-1 = 没有可用候选（调用方报 unknown，不猜）。
-//
-// 为什么需要它：2026-12-21 窗口 4 的 `len=0 verdict=unknown UIA 在凭据面里找不到口令框
-// （IsPassword）` —— 凭据面窗口找到了，但 UIA 树里没有带 IsPassword 的元素。定位器只认
-// 一个属性，属性一变整条功能就不可用；而打字真正需要的性质是「能接键盘焦点」。
-// 排序：有焦点 > IsPassword > 可聚焦；同分取下标最小（顺序稳定，日志可复现）。
-int ChooseCredentialEdit(const CredentialEditCandidate* candidates, std::size_t count) noexcept;
-
-// 口令框里读到的字符数怎么解读。**只读长度，不读内容** —— 日志里永远只有这个数。
-//
-// 为什么需要它：2026-12-21 真机窗口 3，护栏认到凭据面、Type/Submit 真执行，但 9.187s
-// 之后仍锁着（wrong_password）。现有日志分不清两种完全不同的现场：
-//   * 字符根本没进框（焦点不在口令框 / 框还没画好）→ 要修注入路径；
-//   * 字符进了框但口令被拒（口令错 / 账户策略）→ 要修口令来源。
-// 长度 0 与长度 >0 正好把这两者分开。
-enum class CredentialTextVerdict {
-  Unknown,     // 读不到（UIA 不可用 / 找不到口令框）—— 不猜
-  NotReached,  // 长度 0：字符没进框
-  Reached,     // 长度 > 0：字符进了框（此时仍锁 = 口令被拒）
-};
-
-CredentialTextVerdict InterpretCredentialTextLength(bool known, unsigned long length) noexcept;
-
-// 稳定机读名（写进日志，运维 grep 用）：unknown / not_reached / reached。
-const char* CredentialTextVerdictName(CredentialTextVerdict verdict) noexcept;
-
 // 给人看的说明（写回对端的 detail 字段；**不包含**任何口令相关内容）。
 const char* InjectRefusalMessage(InjectRefusal refusal) noexcept;
 

@@ -77,8 +77,6 @@ enum class SessionPhase : std::uint8_t {
   Closed = 3,
 };
 
-const char* SessionPhaseName(SessionPhase phase) noexcept;
-
 enum class ReleaseCause : std::uint8_t {
   Bye = 0,
   ChannelClosed = 1,
@@ -251,11 +249,6 @@ class PeerSession {
   using UnlockServiceHandler =
       std::function<void(bool set, bool enabled, protocol::UnlockServiceState* state)>;
 
-  // 锁屏画面共享的状态推送（schema_rev 32）。单向（被控端 → 主控端），没有配对请求：
-  // 起共享由锁屏事件触发，主控端从没发过请求。处理器在**主控端**用来把「起不来」变成
-  // 一句能照着做的话；被控端注册它只用于日志。
-  using LockShareStateHandler = std::function<void(const protocol::LockShareState& state)>;
-
   // CONFIG（session.config，id=5）能力判定：返回 NotSupported 表示本端不具备请求的
   // 编码能力组合，会话层据此回 CAPABILITY_UNSUPPORTED。
   //
@@ -285,7 +278,6 @@ class PeerSession {
   //   * list/state 是只读推送（客户端 UI 更新），回调即可。
   // 为什么单独一族而不是复用 camera_*：两条流的同意开关不同（--allow-audio /
   // --allow-camera），主控端也要求能只开麦克风不开摄像头。合成一族就把两个同意绑死了。
-  using AudioListHandler = std::function<void(const protocol::AudioList&)>;
   using AudioStateHandler = std::function<void(const protocol::AudioState&)>;
   using AudioStartHandler =
       std::function<void(const protocol::AudioStart&, protocol::AudioState* response)>;
@@ -383,14 +375,6 @@ class PeerSession {
   // 锁屏画面共享的状态推送（schema_rev 32）：单向，不期望回执。
   Status SendLockShareState(const protocol::LockShareState& state);
 
-  // 文件互传（schema_rev 21）的发送入口。文件通道默认关闭，调用方（runner）只在
-  // --allow-file-transfer / --send-file 显式开启时才调用它们；本类不做授权判定。
-  Status SendFileOffer(const protocol::FileOffer& offer);
-  Status SendFileAccept(const protocol::FileAccept& accept);
-  Status SendFileReject(const protocol::FileReject& reject);
-  Status SendFileChunk(const protocol::FileChunk& chunk);
-  Status SendFileDone(const protocol::FileDone& done);
-  Status SendFileCancel(const protocol::FileCancel& cancel);
   // 文件管理器（schema_rev 30）的两个发送入口。与文件块分开：这两条是**控制**消息，
   // 走 Reliable 类（丢一条的结果是界面一直转圈），而 chunk/done 走 File 类（可让路）。
   Status SendFileList(const protocol::FileList& list);
@@ -464,22 +448,10 @@ class PeerSession {
   std::uint64_t file_get_requests_handled() const noexcept { return file_get_requests_handled_; }
   std::uint64_t keyframe_requests_sent() const noexcept { return keyframe_requests_sent_; }
   std::uint64_t keyframe_requests_received() const noexcept { return keyframe_requests_received_; }
-  std::uint64_t video_feedback_sent() const noexcept { return video_feedback_sent_; }
-  std::uint64_t video_feedback_received() const noexcept { return video_feedback_received_; }
   std::uint64_t viewport_sent() const noexcept { return viewport_sent_; }
   std::uint64_t viewport_received() const noexcept { return viewport_received_; }
   std::uint64_t viewport_acks_sent() const noexcept { return viewport_acks_sent_; }
   std::uint64_t viewport_acks_received() const noexcept { return viewport_acks_received_; }
-  std::uint64_t cursors_sent() const noexcept { return cursors_sent_; }
-  std::uint64_t cursors_received() const noexcept { return cursors_received_; }
-  std::uint64_t cursor_shapes_sent() const noexcept { return cursor_shapes_sent_; }
-  std::uint64_t cursor_shapes_received() const noexcept { return cursor_shapes_received_; }
-  std::uint64_t cursor_shape_requests_sent() const noexcept { return cursor_shape_requests_sent_; }
-  std::uint64_t cursor_shape_requests_received() const noexcept {
-    return cursor_shape_requests_received_;
-  }
-  std::uint64_t cursor_fallbacks_sent() const noexcept { return cursor_fallbacks_sent_; }
-  std::uint64_t cursor_fallbacks_received() const noexcept { return cursor_fallbacks_received_; }
   std::uint64_t errors_sent() const noexcept { return errors_sent_; }
   // 收到的 session.error 条数（含致命）。与 errors_sent() 成对：只记一个方向时，
   // 「对面在报错」与「我们在报错」在日志里长得一样。
@@ -604,7 +576,6 @@ class PeerSession {
   void SetCameraStopHandler(CameraStopHandler handler) {
     camera_stop_handler_ = std::move(handler);
   }
-  void SetAudioListHandler(AudioListHandler handler) { audio_list_handler_ = std::move(handler); }
   void SetAudioStateHandler(AudioStateHandler handler) { audio_state_handler_ = std::move(handler); }
   void SetAudioStartHandler(AudioStartHandler handler) {
     audio_start_handler_ = std::move(handler);
@@ -618,6 +589,7 @@ class PeerSession {
   void SetPrivacyScreenHandler(PrivacyScreenHandler handler) {
     privacy_screen_handler_ = std::move(handler);
   }
+  // 仅测试用：生产走 SetAsyncUnlockHandler（同步 handler 会占住会话循环，见下）。
   void SetUnlockHandler(UnlockHandler handler) { unlock_handler_ = std::move(handler); }
 
   // 异步解锁：handler 在**工作线程**里跑，ack 由会话循环在下一拍 Pump 里发出。
@@ -635,9 +607,6 @@ class PeerSession {
   }
   void SetUnlockServiceHandler(UnlockServiceHandler handler) {
     unlock_service_handler_ = std::move(handler);
-  }
-  void SetLockShareStateHandler(LockShareStateHandler handler) {
-    lock_share_state_handler_ = std::move(handler);
   }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
@@ -680,7 +649,6 @@ class PeerSession {
   std::string last_error_code_;
   bool peer_bye_{false};
   bool local_closed_{false};
-  std::string remote_holder_{"peer"};
   std::vector<std::string> roles_;
   std::string active_direction_;
 
@@ -752,15 +720,11 @@ class PeerSession {
   CameraStartHandler camera_start_handler_;
   CameraStopHandler camera_stop_handler_;
   std::uint64_t camera_requests_handled_{0};
-  AudioListHandler audio_list_handler_;
   AudioStateHandler audio_state_handler_;
   AudioStartHandler audio_start_handler_;
   AudioStopHandler audio_stop_handler_;
-  std::uint64_t audio_requests_handled_{0};
   HostAudioHandler host_audio_handler_;
   HostAudioStateHandler host_audio_state_handler_;
-  std::uint64_t host_audio_requests_handled_{0};
-  LockShareStateHandler lock_share_state_handler_;
 
   std::vector<std::uint8_t> incoming_;
   std::map<std::string, std::unique_ptr<media::VideoReceiver>> receivers_;
@@ -791,10 +755,6 @@ class PeerSession {
   bool unsupported_replied_{false};
   std::uint64_t last_unsupported_reply_ms_{0};
   std::uint64_t keyframe_requests_received_{0};
-  // 拥塞自适应的两条计数（schema_rev 18）：发/收各一。被控端用它判断「有没有接到反馈」
-  // ——这正是 congestion_control=on|off 的唯一判据，不猜。
-  std::uint64_t video_feedback_sent_{0};
-  std::uint64_t video_feedback_received_{0};
   // 可视区（schema_rev 22）的四条计数：两个方向各发/收一份。分开记是为了回答
   // 「主控端报了几次、被控端回了几次」—— 只记总数时，"对面从不回 ack"与"我们从不发"
   // 看起来一模一样。
@@ -802,16 +762,6 @@ class PeerSession {
   std::uint64_t viewport_received_{0};
   std::uint64_t viewport_acks_sent_{0};
   std::uint64_t viewport_acks_received_{0};
-  // 光标通道（schema_rev 26）的六条计数：两条消息 × 发/收，加形状请求 × 发/收。
-  // 分开记的理由与 viewport 那四条相同：只记总数时「对面从不发」「我们不收」分不开。
-  std::uint64_t cursors_sent_{0};
-  std::uint64_t cursors_received_{0};
-  std::uint64_t cursor_shapes_sent_{0};
-  std::uint64_t cursor_shapes_received_{0};
-  std::uint64_t cursor_shape_requests_sent_{0};
-  std::uint64_t cursor_shape_requests_received_{0};
-  std::uint64_t cursor_fallbacks_sent_{0};
-  std::uint64_t cursor_fallbacks_received_{0};
   std::uint64_t errors_sent_{0};
   std::uint64_t errors_received_{0};
 };

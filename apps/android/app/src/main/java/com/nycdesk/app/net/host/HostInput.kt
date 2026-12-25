@@ -144,13 +144,7 @@ class HostInputDispatcher(private val sink: InputSink) {
     var lastY: Float = 0f
         private set
 
-    var applied: Long = 0L
-        private set
-    var rejected: Long = 0L
-        private set
     var droppedStale: Long = 0L
-        private set
-    var releaseAllCount: Long = 0L
         private set
 
     private var lastInputSeq: Long = -1L
@@ -187,23 +181,18 @@ class HostInputDispatcher(private val sink: InputSink) {
                     event.deltaX,
                     event.deltaY,
                 )
-                applied++
                 true
             }
             is HostInput.Event.Key -> {
                 sink.onKey(event.action, event.keysym, event.text)
-                applied++
                 true
             }
             is HostInput.Event.Wheel -> {
                 sink.onWheel(event.deltaX, event.deltaY)
-                applied++
                 true
             }
             HostInput.Event.ReleaseAll -> {
                 sink.releaseAll()
-                releaseAllCount++
-                applied++
                 true
             }
             HostInput.Event.Ignore -> false

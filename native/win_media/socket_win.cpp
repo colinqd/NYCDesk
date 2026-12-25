@@ -42,19 +42,13 @@ Status EnsureWinsock() {
 // 把平台错误翻成语义分类。区分"暂时不可用"与"链路坏了"是本层最有价值的翻译：
 // 前者调用方该等，后者调用方该断开重连。
 NetError ClassifyWsa(int code) {
-  switch (code) {
-    case WSAEWOULDBLOCK:
-      return NetError::kWouldBlock;
-    case WSAETIMEDOUT:
-      return NetError::kTimedOut;
-    case WSAECONNRESET:
-    case WSAECONNABORTED:
-    case WSAENOTCONN:
-    case WSAECONNREFUSED:
-      return NetError::kFailure;
-    default:
-      return NetError::kFailure;
+  if (code == WSAEWOULDBLOCK) {
+    return NetError::kWouldBlock;
   }
+  if (code == WSAETIMEDOUT) {
+    return NetError::kTimedOut;
+  }
+  return NetError::kFailure;
 }
 
 NetWaitResult WaitReady(NetHandle handle, bool writable, std::uint32_t timeout_ms) {

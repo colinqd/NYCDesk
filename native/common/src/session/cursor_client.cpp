@@ -47,7 +47,6 @@ void CursorClient::OnCursor(const protocol::Cursor& cursor) {
   }
   has_seq_ = true;
   last_seq_ = cursor.seq;
-  stats_.last_pts_us = cursor.pts_us;
   pending_ = cursor;
   has_pending_ = true;
   if (cursor.shape_id != 0u && cache_.find(cursor.shape_id) == cache_.end() &&
@@ -94,7 +93,6 @@ void CursorClient::OnFramePresented(std::uint64_t pts_us) {
   std::lock_guard<std::mutex> lock(mutex_);
   presented_pts_ = pts_us;
   has_presented_ = true;
-  stats_.last_presented_pts_us = pts_us;
   CommitLocked();
 }
 
@@ -157,7 +155,6 @@ bool CursorClient::Snapshot(View* out, std::vector<std::uint8_t>* pixel_buffer) 
   out->shape_id = shown_.shape_id;
   out->transform_version = shown_.transform_version;
   out->display_id = shown_.display_id;
-  out->has_shape = true;
   out->width = shape.width;
   out->height = shape.height;
   out->hotspot_x = shape.hotspot_x;

@@ -114,31 +114,9 @@ inline bool SendAll(Socket* tcp, const char* data, std::size_t size, Deadline de
   return IsOk(tcp->Send(MakeSpan(reinterpret_cast<const std::uint8_t*>(data), size)));
 }
 
-// 读当前可读的字节（可能 0 字节）。Timeout 与 Error 分开报，调用方据此决定重试还是断开。
-inline ReadOutcome ReadRaw(Socket* tcp, std::vector<char>* buffer, Deadline deadline) {
-  const std::uint32_t remaining_ms = deadline.RemainingMs();
-  if (remaining_ms == 0) {
-    return ReadOutcome::Timeout;
-  }
-  (void)tcp->SetTimeout(remaining_ms, 0);
-  char chunk[16384];
-  std::size_t got = 0;
-  const Status status = tcp->Recv(chunk, sizeof(chunk), &got);
-  if (status == Status::Timeout) {
-    return ReadOutcome::Timeout;
-  }
-  if (!IsOk(status)) {
-    return ReadOutcome::Error;
-  }
-  if (got != 0) {
-    buffer->insert(buffer->end(), chunk, chunk + got);
-  }
-  return ReadOutcome::Ok;
-}
-
 // 一次非阻塞探测读：不看 deadline，只问 socket"现在有没有字节"。
-// 与 ReadRaw 的区别：poll 模式下 deadline 就是 0（Channel 的语义），若沿用 ReadRaw
-// 会在 RemainingMs()==0 处直接返回 Timeout —— 数据明明到了也读不到（实测踩过）。
+// poll 模式下 deadline 就是 0（Channel 的语义），若沿用带 deadline 的读法会在
+// RemainingMs()==0 处直接返回 Timeout —— 数据明明到了也读不到（实测踩过）。
 inline ReadOutcome ReadSome(Socket* tcp, std::vector<char>* buffer) {
   // 必须先把 socket 的 recv 预算打回 0：握手阶段的 ReadExact 会把它留成正数，
   // 否则这次"探测"会阻塞到对端关闭 —— Channel 随即判定链路死亡并清空接收队列，

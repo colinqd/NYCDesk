@@ -184,7 +184,6 @@ const GUID kCodecApiMaxBitRate = CODECAPI_AVEncCommonMaxBitRate;
 // 1 = PeakConstrainedVBR：平均码率钉在 mean、峰值不超过 max —— 这正是 EncoderConfig 里
 // target/max 两个字段的语义。0 = CBR 是退化选择（网络抖动时画质全押在同一个数上）。
 constexpr std::uint32_t kRateControlPeakConstrainedVbr = 1;
-constexpr std::uint32_t kRateControlCbr = 0;
 
 // ---------------------------------------------------------------------------
 // 编码器实现
@@ -257,7 +256,6 @@ class MfH264Encoder final : public VideoEncoder {
   // 这个实例到底是硬件 MFT 还是软件 MFT：由枚举标志决定，kind()/caps() 必须跟着它走，
   // 否则日志会拿"配置想要什么"当"实际拿到了什么"（NYCD-47 的病根）。
   bool hardware_{false};
-  std::string friendly_name_;
   std::uint32_t next_frame_id_{0};
   std::uint64_t last_pts_us_{0};
   long last_hresult_{0};

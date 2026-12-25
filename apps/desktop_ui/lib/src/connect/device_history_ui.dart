@@ -223,7 +223,7 @@ class _DeviceHistoryCardState extends State<DeviceHistoryCard> with WidgetsBindi
               children: <Widget>[
                 Text(entry.displayName, style: theme.textTheme.titleSmall),
                 Text(
-                  _factsLine(entry, result),
+                  _factsLine(entry),
                   key: Key('deviceHistoryFacts-${entry.dedupeKey}'),
                   style: theme.textTheme.bodySmall,
                 ),
@@ -246,7 +246,7 @@ class _DeviceHistoryCardState extends State<DeviceHistoryCard> with WidgetsBindi
   ///
   /// 信令条目写「最近在线」而不是「在线」：那是本机能给出的唯一时刻，写成"在线"
   /// 就是在说一件没有观测过的事。
-  String _factsLine(DeviceHistoryEntry entry, DeviceProbeResult? result) {
+  String _factsLine(DeviceHistoryEntry entry) {
     final List<String> parts = <String>[
       entry.address,
       entry.code.isEmpty ? '配对码（未记录）' : '配对码 ${entry.code}',

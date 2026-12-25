@@ -145,8 +145,8 @@ class PinByAddressTest {
         val dir = tempDir()
         val stale = fieldConfig()
         File(dir, EndpointConfig.CONFIG_FILE_NAME).writeText(stale.text)
-        // 用户层的磁盘形态：只存 host/port（旧 APK 与这次升级后都是这个形态）。
-        val userLayer = EndpointConfig.encodeUserLayer(EndpointConfig.Endpoint("signal.aisvr.asia", 8443))
+        // 旧版用户层的磁盘形态：只存 host/port（旧 APK 与这次升级后都是这个形态）。
+        val userLayer = """{"host":"signal.aisvr.asia","port":8443}"""
 
         // onCreate 的顺序：loadTrust() → 配置层（建议地址）→ 用户层 → 预填。
         val trust = TrustResolver.resolve(dir, nowMs, stale.keys, devTrust = false)
@@ -156,7 +156,7 @@ class PinByAddressTest {
             nowMs,
             stale.text,
             "endpoint.json",
-            EndpointConfig.decodeUserLayer(userLayer),
+            EndpointConfig.parseEndpoint(userLayer),
         )
         assertEquals("用户上次改的地址还在（不需要他重填）", targetAddr, startup.endpoint.addr)
         assertTrue("陈旧配置的 pin 不许落在用户保留的地址上", startup.endpoint.pins.isEmpty())

@@ -2,7 +2,6 @@ package secure
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 )
 
@@ -52,23 +51,5 @@ func TestConstantTimeEqualStringHandlesNonASCIIBytes(t *testing.T) {
 	}
 	if ConstantTimeEqualString("", "") != true {
 		t.Fatal("两个空串应判定相等")
-	}
-}
-
-func TestConstantTimeEqualHexIsCaseInsensitive(t *testing.T) {
-	lower := strings.Repeat("ab", 32)
-	upper := strings.ToUpper(lower)
-	if !ConstantTimeEqualHex(lower, upper) {
-		t.Fatal("hex 比较应大小写不敏感（pin 的写法不能影响判定）")
-	}
-	if ConstantTimeEqualHex(lower, strings.Repeat("ac", 32)) {
-		t.Fatal("内容不同的 hex 不应判定相等")
-	}
-	if ConstantTimeEqualHex("zz", "zz") {
-		t.Fatal("非法 hex 必须判定不相等（不能因为两边都解不出来就放行）")
-	}
-	// 长短不同的 hex 解码后长度不同 → 不等（长度不是秘密，可以直接早退）。
-	if ConstantTimeEqualHex("ab", "abcd") {
-		t.Fatal("不同长度的 hex 不应判定相等")
 	}
 }

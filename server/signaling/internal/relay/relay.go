@@ -178,7 +178,6 @@ func liveKey(sid string, role relaytoken.Role) string {
 // slot 是一条已鉴权、正在等对端的连接。
 type slot struct {
 	conn net.Conn
-	role relaytoken.Role
 	// done 在配对成功时关闭：等待方据此交出连接所有权后直接退出（既不关也不记账）。
 	done chan struct{}
 	// cancel 在槽位被新一代票顶掉或配对写失败时关闭：等待方据此自己关连接并 untrack，
@@ -242,19 +241,6 @@ func New(cfg Config) (*Server, error) {
 		gens:     make(map[string]map[relaytoken.Role]genRecord),
 		live:     make(map[string]*liveConn),
 	}, nil
-}
-
-// ListenAddr 返回实际监听地址（端口 0 时由内核分配，测试与脚本据此取真实端口）。
-//
-// 加锁读：这两个字段在 Run 里写入、在 Close/测试里读，不加锁就是数据竞争
-// （`-race` 会在"启动后立刻关"的用例里稳定报出来）。
-func (s *Server) ListenAddr() net.Addr {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.listener == nil {
-		return nil
-	}
-	return s.listener.Addr()
 }
 
 // HookAddr 返回健康检查监听地址（未启用时返回 nil）。
@@ -607,12 +593,11 @@ func (s *Server) admitGeneration(sid string, role relaytoken.Role, claims relayt
 	// 只顶掉**还活着**的旧连接才算一次 supersede：泵已经收尾（EOF 之后、releaseLive 之前）
 	// 的那条再被替换掉，是一个已经死掉的东西被覆盖，不是「有人被顶掉」 —— 记进去会让上报的
 	// superseded 数字虚高（COL-263 现场：relay_test 在同一台机器上 20/20 绿、CI 上偶发 2）。
-	if previous != nil && previous != current && !previous.closed.Load() {
-		// 关掉旧连接即可：泵看到 EOF 会把整对会话收尾，新连接随后配它的对端。
-		s.superseded.Add(1)
-		s.cfg.Logger.Printf("event=relay_superseded session=%s role=%s gen=%d", sid, role, claims.Generation)
-	}
 	if previous != nil && previous != current {
+		if !previous.closed.Load() {
+			s.superseded.Add(1)
+			s.cfg.Logger.Printf("event=relay_superseded session=%s role=%s gen=%d", sid, role, claims.Generation)
+		}
 		// 关掉旧连接即可：泵看到 EOF 会把整对会话收尾，新连接随后配它的对端。
 		_ = previous.conn.Close()
 	}
@@ -711,7 +696,7 @@ func (s *Server) enqueue(sid string, role relaytoken.Role, conn net.Conn) (*slot
 		s.rejectAndClose(conn, reasonRoleTaken, "该会话的这一端已经在等待配对")
 		return nil, false, false
 	}
-	mine := &slot{conn: conn, role: role, done: make(chan struct{}), cancel: make(chan struct{})}
+	mine := &slot{conn: conn, done: make(chan struct{}), cancel: make(chan struct{})}
 	roles[role] = mine
 	s.mu.Unlock()
 	return mine, false, true

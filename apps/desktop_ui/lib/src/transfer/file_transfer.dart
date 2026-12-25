@@ -624,9 +624,3 @@ TransferFailure classifyTransferFailure(Object error) {
   }
   return TransferFailure.unknown;
 }
-
-/// 失败详情：给用户看具体是什么，而不是把异常类型丢掉。
-String? transferErrorDetail(Object error) {
-  final String text = error.toString();
-  return text.isEmpty ? null : text;
-}

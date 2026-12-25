@@ -406,9 +406,9 @@ func TestResolveRejectsBrokenLayers(t *testing.T) {
 	}
 }
 
-func TestParseEndpointJSON(t *testing.T) {
+func TestParseEndpointObjectUserLayer(t *testing.T) {
 	// 用户层在磁盘上就是一个 endpoint 对象（与 endpoints[] 的元素逐字段一致）。
-	endpoint, err := ParseEndpointJSON([]byte(`{"host":"signal.aisvr.asia","port":3000,"pins":["` + pinA + `"]}`))
+	endpoint, err := parseEndpointObject([]byte(`{"host":"signal.aisvr.asia","port":3000,"pins":["`+pinA+`"]}`), false)
 	if err != nil {
 		t.Fatalf("合法用户层被拒：%v", err)
 	}
@@ -416,10 +416,10 @@ func TestParseEndpointJSON(t *testing.T) {
 		t.Fatalf("用户层解析错误：%+v", endpoint)
 	}
 	// host/port 是用户层必须给全的：地址不完整就无从继承（继承的只允许是 pins）。
-	if _, err := ParseEndpointJSON([]byte(`{"host":"signal.aisvr.asia"}`)); err == nil {
+	if _, err := parseEndpointObject([]byte(`{"host":"signal.aisvr.asia"}`), false); err == nil {
 		t.Fatal("用户层缺 port 必须报错")
 	}
-	if _, err := ParseEndpointJSON([]byte(`{"host":"signal.aisvr.asia","port":3000}`)); err != nil {
+	if _, err := parseEndpointObject([]byte(`{"host":"signal.aisvr.asia","port":3000}`), false); err != nil {
 		t.Fatalf("用户层允许省略 pins（继承配置层）：%v", err)
 	}
 }

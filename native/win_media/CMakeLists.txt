@@ -213,7 +213,6 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/crypto/sha2.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/kdf.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/srp6a.cpp
-  ${NYCDESK_COMMON_DIR}/src/crypto/replay_window.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/pin_store.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/session_pin.cpp
   # P1-4 加固：原子写/ACL（secure_file）与 verifier 落盘（verifier_store）也在产品构建里编。

@@ -16,9 +16,6 @@ class ConnectionHistoryTest {
 
     private val t0 = 1_700_000_000_000L
 
-    private fun entry(target: String, at: Long, mode: ConnectionHistory.Mode = ConnectionHistory.Mode.DIRECT) =
-        ConnectionHistory.Entry(target, mode, at, ConnectionHistory.Result.SUCCESS)
-
     @Test
     fun recordPutsTheNewestFirst() {
         var entries = emptyList<ConnectionHistory.Entry>()

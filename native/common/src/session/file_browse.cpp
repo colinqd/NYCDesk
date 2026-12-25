@@ -384,7 +384,6 @@ BrowseNewTarget ResolveBrowseNewTarget(const std::string& root, const std::strin
     }
     parent = ancestor;
   }
-  out.parent_absolute = parent.absolute;
   fs::path lexical = fs::u8path(root);
   lexical /= fs::u8path(out.relative);
   out.absolute = lexical.u8string();

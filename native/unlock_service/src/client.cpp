@@ -451,8 +451,7 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
       }
       ++unlock_attempts_;
       // 口令**不进入 detail**：那条字符串会被写回对端并进日志，口令进去就等于落盘。
-      const UnlockOutcome unlock = sink_ == nullptr ? UnlockOutcome::Unavailable
-                                                    : sink_->Unlock(request.password, &detail);
+      const UnlockOutcome unlock = sink_->Unlock(request.password, &detail);
       last_unlock_outcome_ = unlock;
       if (unlock == UnlockOutcome::Ok) {
         ++applied_;

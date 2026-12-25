@@ -23,8 +23,6 @@ object ServerListModel {
     /** 三个动作里「添加」的标签；编辑/删除的标签由控件自己给（[com.nycdesk.app.view.DropdownPicker]）。 */
     const val ADD_BUTTON_TEXT = "添加"
 
-    /** 条目上的身份状态（两页共用同一句话，界面不另写）。 */
-    const val PIN_FIXED_TEXT = "已固定服务端身份"
     /**
      * 条目上没有身份时的状态词。
      *
@@ -189,8 +187,6 @@ object ServerListModel {
      */
     fun visibleSuggestion(suggested: ConnectCode.Server?, ignoredAddr: String?): ConnectCode.Server? =
         suggested?.takeIf { ignoredAddr == null || it.addr != ignoredAddr }
-
-    fun pinState(pinned: Boolean): String = if (pinned) PIN_FIXED_TEXT else PIN_MISSING_TEXT
 
     /**
      * 相对时间。只给一个粗粒度就够：用户要判断的是「这台是不是我上次用的」，

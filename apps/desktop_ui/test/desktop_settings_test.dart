@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,7 +5,6 @@ import 'support/fixtures.dart';
 
 import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
-import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart' show LogLevel;
 
@@ -248,58 +246,4 @@ void main() {
     });
   });
 
-  group('端点草稿校验', () {
-    test('host：空、带 scheme、带端口、带路径都不合法', () {
-      for (final String host in <String>['', 'https://signal.example.com', 'a:3000', 'a/b']) {
-        expect(EndpointDraft(host: host, port: '3000').hostError, isNotNull, reason: host);
-      }
-      expect(EndpointDraft(host: 'signal.example.com', port: '3000').hostError, isNull);
-      expect(EndpointDraft(host: '203.0.113.10', port: '3000').hostError, isNull);
-    });
-
-    test('port：非数字 / 0 / 70000 不合法，1 与 65535 合法', () {
-      expect(EndpointDraft(host: 'a.example.com', port: 'abc').portError, '端口必须是数字');
-      expect(EndpointDraft(host: 'a.example.com', port: '0').portError, isNotNull);
-      expect(EndpointDraft(host: 'a.example.com', port: '70000').portError, isNotNull);
-      expect(EndpointDraft(host: 'a.example.com', port: '1').portError, isNull);
-      expect(EndpointDraft(host: 'a.example.com', port: '65535').portError, isNull);
-    });
-
-  });
-
-  group('端点用户层写盘', () {
-    test('没改 pin 时用户层只有 host/port（继承配置层）', () async {
-      final Directory dir = tempDir('nycdesk-user-');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final EndpointStore store = EndpointStore(
-        paths: EndpointPaths(
-          configPath: '${dir.path}/endpoint.json',
-          userPath: '${dir.path}/endpoint-user.json',
-        ),
-      );
-      await store.saveUser(const EndpointSpec(host: 'b.example.com', port: 3001));
-      final Map<String, Object?> raw =
-          jsonDecode(File('${dir.path}/endpoint-user.json').readAsStringSync())
-              as Map<String, Object?>;
-      expect(raw.keys, <String>['host', 'port']);
-    });
-
-    test('手改过 pin 时才写 pins，且能被解析回同一份（往返）', () async {
-      final Directory dir = tempDir('nycdesk-user-');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final EndpointStore store = EndpointStore(
-        paths: EndpointPaths(
-          configPath: '${dir.path}/endpoint.json',
-          userPath: '${dir.path}/endpoint-user.json',
-        ),
-      );
-      final String pin = 'ab' * 32;
-      await store.saveUser(EndpointSpec(host: 'b.example.com', port: 3001, pins: <String>[pin]));
-      final EndpointSpec parsed = parseEndpointSpec(File('${dir.path}/endpoint-user.json').readAsStringSync());
-      expect(parsed.host, 'b.example.com');
-      expect(parsed.port, 3001);
-      expect(parsed.pins, <String>[pin]);
-      expect(parsed.sessionPins, isEmpty);
-    });
-  });
 }

@@ -54,28 +54,4 @@ object StunTargets {
      */
     fun resolve(configured: PunchAddress?, signalingHost: String): PunchAddress =
         configured?.takeIf { it.valid } ?: PunchAddress(signalingHost, DEFAULT_PORT)
-
-    /**
-     * 面板上"这条会话打算用哪些 STUN"的一段（会话建立之前的静态描述）。
-     *
-     * 会话建起来之后面板会换成 [P2pChannel] 那一行（带 fallback#N 与实际用的目标），
-     * 这一段只在"还没连上"时有用 —— 但它能让用户提前看出候选顺序对不对。
-     */
-    fun describeFallback(candidates: List<PunchAddress>, signalingHost: String): String =
-        if (candidates.isEmpty()) {
-            "stun=none"
-        } else {
-            "stun=" + candidates.joinToString(" → ") { target ->
-                target.text() + if (target.host == signalingHost) "(default)" else "(config)"
-            }
-        }
-
-    /**
-     * 面板/日志里的那一小段：`stun=1.2.3.4:3478`，并说明它是配置来的还是缺省来的。
-     *
-     * 为什么要标出来源：用户改了配置却没生效（比如改的是另一个 endpoint 条目）时，
-     * 这一行是唯一的证据 —— 否则他只能猜"到底打的是哪个 STUN"。
-     */
-    fun describe(target: PunchAddress, signalingHost: String): String =
-        "stun=${target.text()}" + if (target.host == signalingHost) "(default)" else "(config)"
 }

@@ -409,10 +409,6 @@ struct ClientConfig {
   bool video_feedback{true};
   // 长稳进度行 `video_progress ...` 的间隔（秒）。0 = 不打进度行（普通冒烟保持安静）。
   std::uint32_t stats_interval_sec{0};
-  // 逐帧跟踪（验收/诊断用）：每收到一帧打一行 `video_frame`，给毫秒级时间轴。
-  // 关键帧策略的验收量的是「注入 → 第 3 帧解码成功」这类**亚秒**指标，进度行的
-  // 1 秒粒度量不出来。默认关，普通冒烟与生产路径零影响。
-  bool trace_frames{false};
   // 非空时把第一帧（save_frame_last 时最后一帧）写成 BMP。
   std::string save_frame;
   bool save_frame_last{false};
@@ -424,9 +420,6 @@ struct ClientConfig {
   // 桌面壳经 FFI 轮询快照画本地光标，CLI 只打 `cursor_rx` 读数。
   // 空指针 = 不发起、不消费（老行为，一条光标消息都不会被处理）。
   CursorClient* cursor_client{nullptr};
-  // 收到光标消息后每秒打一行 `cursor_rx`（验收口径）。默认开：它的代价是每秒一行日志，
-  // 换来的是"视频 3 fps 时光标还在动"这件事有数可查。
-  bool cursor_report{true};
 
   // 可视区切换驱动与验收测量（schema_rev 22）。enabled=false 时整段不进，
   // 既有 CLI/FFI 行为逐字节不变。
@@ -751,6 +744,8 @@ class FileTransferBridge {
   };
 
   void ApplyRequest(Request request);
+  Event MakeResultEvent(Outcome outcome, std::uint32_t id, bool outgoing, std::string name = {},
+                        std::uint64_t total = 0, std::string detail = {}) const;
   void WireReceiver();
   void Emit(Event event);
   void HandleOffer(const protocol::FileOffer& offer);

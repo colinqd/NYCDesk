@@ -58,7 +58,6 @@ namespace transport {
 namespace {
 
 using tls_detail::ParsePinHex;
-using tls_detail::ProtocolName;
 using tls_detail::SchannelStream;
 using tls_detail::SpkiSha256;
 using tls_detail::ReadRecord;

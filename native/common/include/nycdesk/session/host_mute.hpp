@@ -37,8 +37,6 @@ enum class HostMuteOutcome : std::uint8_t {
   Failed = 2,
 };
 
-const char* HostMuteOutcomeName(HostMuteOutcome outcome) noexcept;
-
 class HostMuteBackend {
  public:
   virtual ~HostMuteBackend() = default;

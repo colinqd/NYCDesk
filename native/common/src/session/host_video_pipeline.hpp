@@ -171,7 +171,6 @@ class HostVideoPipeline {
       std::uint64_t& viewport_applied_in,
       double& viewport_client_scale_in,
       bool& viewport_crop_unavailable_reported_in,
-      std::uint32_t& viewport_device_height_in,
       std::uint32_t& viewport_device_width_in,
       std::uint64_t& viewport_idr_in,
       bool& viewport_pending_in,
@@ -314,7 +313,6 @@ class HostVideoPipeline {
       viewport_applied(viewport_applied_in),
       viewport_client_scale(viewport_client_scale_in),
       viewport_crop_unavailable_reported(viewport_crop_unavailable_reported_in),
-      viewport_device_height(viewport_device_height_in),
       viewport_device_width(viewport_device_width_in),
       viewport_idr(viewport_idr_in),
       viewport_pending(viewport_pending_in),
@@ -481,7 +479,6 @@ class HostVideoPipeline {
   std::uint64_t& viewport_applied;
   double& viewport_client_scale;
   bool& viewport_crop_unavailable_reported;
-  std::uint32_t& viewport_device_height;
   std::uint32_t& viewport_device_width;
   std::uint64_t& viewport_idr;
   bool& viewport_pending;

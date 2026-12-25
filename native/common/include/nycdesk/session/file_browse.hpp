@@ -116,7 +116,6 @@ struct BrowseNewTarget {
   std::string relative;   // 归一后的完整目标路径
   std::string absolute;   // 词法绝对路径
   std::string parent_relative;  // 父目录（归一后；根 = "."）
-  std::string parent_absolute;  // 父目录的解析后绝对路径
   std::string base;             // 最后一段（已通过非法字符检查）
   std::string detail;
 };

@@ -220,7 +220,6 @@ struct State {
   // 摄像头那块**独立**的共享纹理。与桌面纹理分开是刻意的：共用一个渲染器时，
   // 两路帧会互相覆盖（桌面 60fps 会把 15fps 的摄像头帧盖成跳帧）。
   std::shared_ptr<VideoRenderer> camera_renderer{nullptr};
-  int64_t camera_texture_token{0};
   std::shared_ptr<FrameEventCtx> camera_frame_ctx{nullptr};
   int32_t camera_state{NYCDESK_CAMERA_STATE_OFF};
   std::string camera_message;
@@ -275,7 +274,6 @@ struct State {
   std::shared_ptr<nycdesk::session::ClipboardBridge> clipboard{nullptr};
   std::string clipboard_hint;
   std::string clipboard_detail;
-  std::uint32_t clipboard_last_seq{0};
   std::array<std::uint8_t, 4> clipboard_state_payload{{0, 0, 0, 0}};
 
   // v1.24 文件管理写操作（schema_rev 31）。请求只入队；应答/进度/结束以生成 codec 的
@@ -1015,7 +1013,6 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
       state->clipboard = clipboard;
       state->clipboard_hint.clear();
       state->clipboard_detail.clear();
-      state->clipboard_last_seq = 0;
     }
     // 状态变化 → 一条 CLIPBOARD_STATE 事件（payload = 4 字节小端 remote_seq）。
     // 桥只在快照真的变了时才调它，所以这里不必再节流。
@@ -1028,7 +1025,6 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
         std::lock_guard<std::mutex> lock(owner->mutex);
         owner->clipboard_hint = s.remote_hint;
         owner->clipboard_detail = s.detail;
-        owner->clipboard_last_seq = s.remote_seq;
         owner->clipboard_state_payload[0] = static_cast<std::uint8_t>(s.remote_seq & 0xFFu);
         owner->clipboard_state_payload[1] = static_cast<std::uint8_t>((s.remote_seq >> 8) & 0xFFu);
         owner->clipboard_state_payload[2] = static_cast<std::uint8_t>((s.remote_seq >> 16) & 0xFFu);
@@ -3056,7 +3052,6 @@ int64_t nycdesk_camera_texture_create(NycdeskInstance* instance, int32_t width, 
                                                          frame_ctx.get());
     state->camera_renderer = std::move(renderer);
     state->camera_frame_ctx = std::move(frame_ctx);
-    state->camera_texture_token = token;
     state->camera_frame_width = 0;
     state->camera_frame_height = 0;
     return token;
@@ -3092,7 +3087,6 @@ void nycdesk_camera_texture_release(NycdeskInstance* instance) {
       std::lock_guard<std::mutex> lock(state->mutex);
       renderer = state->camera_renderer;
       state->camera_renderer.reset();
-      state->camera_texture_token = 0;
       state->camera_frame_width = 0;
       state->camera_frame_height = 0;
     }

@@ -42,9 +42,7 @@ class UnlockInstallResult {
 
 /// ctl 的退出码（NYCD-61 定稿）。
 const int kUnlockExitOk = 0;
-const int kUnlockExitUnavailable = 3;
 const int kUnlockExitNeedsAdmin = 4;
-const int kUnlockExitOtherFailure = 5;
 
 /// 服务此刻的状态。
 enum UnlockServiceState {
@@ -550,12 +548,6 @@ class UnlockServiceControl {
       outcome: UnlockInstallOutcome.installed,
       status: status,
     );
-  }
-
-  /// 兼容入口：只需要一行错误文案的调用方（设置页已改用 [install] 的确定状态）。
-  Future<String?> elevateAndGrant() async {
-    final UnlockInstallResult result = await install();
-    return result.ok ? null : (result.message ?? '安装失败');
   }
 
   /// 用一次 UAC 运行安装脚本；失败时把 Win32 错误码写进 stderr，供上层区分 1223。

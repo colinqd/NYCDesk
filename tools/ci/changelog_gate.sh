@@ -22,6 +22,8 @@ set -uo pipefail
 
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$SELF_DIR/../.." && pwd)
+# shellcheck source=../lib/native_path.sh
+. "$SELF_DIR/../lib/native_path.sh"
 # --root 是测试专用入口（tools/test/changelog_gate_test.py）：切到给定仓库，并且不再递归
 # 跑自测。正常调用只跑自测 + 本仓库的校验。
 SELFTEST=1
@@ -99,14 +101,7 @@ fi
 
 # 原生程序（python / curl）不认 MSYS 的 /d/... 路径：不换的话 python 会去开
 # `C:\d\...` 然后 FileNotFoundError —— 这条门禁因此在 Windows 本地一直是 SKIP，
-# 看起来「跳过」其实「从没跑过」。与 §9.1 记的 curl -o 是同一个病。
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then
-    cygpath -w "$1"
-  else
-    printf '%s' "$1"
-  fi
-}
+# 看起来「跳过」其实「从没跑过」。与 §9.1 记的 curl -o 是同一个病（native_path_w）。
 
 version_of() {
   "$1" --version 2>/dev/null | head -n 1 | awk '{print $2}'
@@ -148,7 +143,7 @@ if [ -z "$cliff" ]; then
   case "$asset" in
     *.tar.gz) tar -xzf "$archive" -C "$TOOL_DIR/git-cliff-$PIN" || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; } ;;
     *.zip)
-      python - "$(native_path "$archive")" "$(native_path "$TOOL_DIR/git-cliff-$PIN")" <<'PY' || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; }
+      python - "$(native_path_w "$archive")" "$(native_path_w "$TOOL_DIR/git-cliff-$PIN")" <<'PY' || { echo "CHANGELOG-SKIP reason=no-git-cliff"; exit 0; }
 import sys, zipfile
 zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
 PY

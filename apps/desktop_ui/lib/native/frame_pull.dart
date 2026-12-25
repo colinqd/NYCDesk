@@ -210,6 +210,7 @@ class FramePull {
   /// 不等解码回来就再拷一帧，等于把半新半旧的两帧拼给用户看，所以这一拍直接跳过。
   bool _decoding = false;
 
+  @visibleForTesting
   bool get isRunning => _timer != null;
 
   /// 开始按 [interval] 轮询；老库没有符号时什么都不做（界面保持占位）。

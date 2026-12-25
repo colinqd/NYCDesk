@@ -6,7 +6,7 @@ import 'package:nycdesk_desktop_ui/protocol/gen/errors_gen.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 
 void main() {
-  test('四路初始都是 off', () {
+  test('两路初始都是 off', () {
     final MediaLanes lanes = MediaLanes();
     for (final MediaLane lane in MediaLane.values) {
       expect(lanes.statusOf(lane), MediaLaneStatus.off, reason: '$lane 一开始不能是开着的');
@@ -47,25 +47,25 @@ void main() {
 
   test('on 不能直接回 starting：要先 off', () {
     final MediaLanes lanes = MediaLanes();
-    lanes.begin(MediaLane.audio);
-    lanes.succeed(MediaLane.audio);
+    lanes.begin(MediaLane.desktop);
+    lanes.succeed(MediaLane.desktop);
 
-    expect(lanes.begin(MediaLane.audio), isFalse, reason: '开着再开就是第二条流');
-    expect(lanes.turnOff(MediaLane.audio), isTrue);
-    expect(lanes.begin(MediaLane.audio), isTrue);
+    expect(lanes.begin(MediaLane.desktop), isFalse, reason: '开着再开就是第二条流');
+    expect(lanes.turnOff(MediaLane.desktop), isTrue);
+    expect(lanes.begin(MediaLane.desktop), isTrue);
   });
 
   test('失败带原因；重试从 failed 出发也是合法的', () {
     final MediaLanes lanes = MediaLanes();
-    lanes.begin(MediaLane.mute);
-    expect(lanes.fail(MediaLane.mute, '本版暂未实现，见 COL-255'), isTrue);
+    lanes.begin(MediaLane.camera);
+    expect(lanes.fail(MediaLane.camera, '本版暂未实现，见 COL-255'), isTrue);
 
-    final MediaLaneStatus failed = lanes.statusOf(MediaLane.mute);
+    final MediaLaneStatus failed = lanes.statusOf(MediaLane.camera);
     expect(failed.phase, MediaLanePhase.failed);
     expect(failed.reason, '本版暂未实现，见 COL-255');
 
-    expect(lanes.begin(MediaLane.mute), isTrue, reason: 'failed 之后允许用户再点一次');
-    expect(lanes.statusOf(MediaLane.mute).reason, isNull, reason: '重新开始后旧原因必须清掉');
+    expect(lanes.begin(MediaLane.camera), isTrue, reason: 'failed 之后允许用户再点一次');
+    expect(lanes.statusOf(MediaLane.camera).reason, isNull, reason: '重新开始后旧原因必须清掉');
   });
 
   test('迟到结果：用户取消后 start 才回来，succeed 被丢弃', () {
@@ -84,7 +84,6 @@ void main() {
     lanes.succeed(MediaLane.camera);
     lanes.begin(MediaLane.desktop);
     lanes.succeed(MediaLane.desktop);
-    lanes.begin(MediaLane.audio);
     resetCalls = 0;
 
     lanes.resetAll();
@@ -109,7 +108,7 @@ void main() {
     expect(lanes.isCurrent(lanes.generation), isTrue);
   });
 
-  test('四路本来都是 off 时，resetAll 也要换代（否则旧回调无法识别）', () {
+  test('两路本来都是 off 时，resetAll 也要换代（否则旧回调无法识别）', () {
     final MediaLanes lanes = MediaLanes();
     final int before = lanes.generation;
     lanes.resetAll();

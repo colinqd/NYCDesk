@@ -230,7 +230,6 @@ func (r *registry) ConnectWithPeer(ctx context.Context, req ConnectRequest) erro
 		}
 		session = &sessionState{
 			device:  req.Target,
-			created: now,
 			updated: now,
 			peers:   make(map[string]Peer),
 		}
@@ -375,7 +374,6 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 			Port:       r.opts.Relay.Port,
 			Token:      token,
 			ExpiresAt:  time.UnixMilli(claims.ExpiresAtMs),
-			Role:       role,
 			Generation: claims.Generation,
 		}
 		grants = append(grants, grant)
@@ -411,7 +409,6 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 			Port:       r.opts.Relay.Port,
 			Token:      token,
 			ExpiresAt:  time.UnixMilli(claims.ExpiresAtMs),
-			Role:       relaytoken.RoleViewer,
 			Generation: claims.Generation,
 		}
 	}
@@ -419,7 +416,8 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 		requesterGrant = grants[0]
 	}
 
-	// 会话上留一份（观测量：/healthz 与排障看得到"这个会话最近一次授权的角色与有效期"）。
+	// 会话上留一份最近一次授权：对端断开时据此判断中继腿是否曾经发过票
+	// （见 dropPeerFromSessionsLocked 的 hadGrant）。
 	r.mu.Lock()
 	if live, ok := r.sessions[sid]; ok {
 		live.grant = requesterGrant

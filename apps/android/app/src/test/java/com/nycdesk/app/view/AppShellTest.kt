@@ -59,10 +59,4 @@ class AppShellTest {
             assertTrue(phase.label.isNotBlank())
         }
     }
-
-    @Test
-    fun shellStepsAsideForTheSession() {
-        // 会话期间顶栏/导航/状态条必须全部让位：它们占的高度正是画面最缺的。
-        assertFalse(AppShell.shellVisibleInSession())
-    }
 }

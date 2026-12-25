@@ -21,6 +21,8 @@ KEY_NUMLOCK。两边单测都是绿的，结果是桌面端按 NumLock、Linux �
 4. 扩展位常量只能来自生成物：Dart 必须引用 `ProtocolConstants.scancodeExtendedBit`，
    C++ 不许出现 `0x0100` 字面量（跳过注释），Kotlin `EXTENDED` 必须等于 fixture 的 `extended_bit`。
 
+独立性：期望值来自 fixture（按 Set-1 规范人工维护），本文件不 import protocol/codegen。
+
 为什么不用 codegen 直出四端（记下取舍，便于以后重估）
 ------------------------------------------------------
 codegen 路线要把扫描码表搬进 `protocol/schema/`，再给 C++/Dart 各加一个生成器、给 Android
@@ -40,41 +42,10 @@ from __future__ import annotations
 import json
 import re
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
 import gatelib
-
-
-@dataclass(frozen=True)
-class Check:
-    """一条门禁检查结果。"""
-
-    name: str
-    ok: bool
-    detail: str
-
-
-def verdict(name: str, problems: list[str], ok_detail: str) -> Check:
-    if not problems:
-        return Check(name, True, ok_detail)
-    shown = "；".join(problems[:6])
-    suffix = f"（共 {len(problems)} 处）" if len(problems) > 6 else ""
-    return Check(name, False, shown + suffix)
-
-
-
-#
-# 为什么不能只靠各端自己的单测：
-#   每端单测只证明「本端表与它自己抄的常量一致」。真正咬人的是**端与端之间**的漂移——
-#   2026-11-26 实测：桌面 Dart 把 NumLock 记成 E0 45（Set-1 规范如此），Linux 表却把
-#   0x0045 映射到 KEY_NUMLOCK；两边单测都是绿的，结果桌面端按 NumLock、Linux 被控端
-#   查表 NotFound，键直接丢掉。所以期望值收敛到
-#   tests/fixtures/keymap/scancode_contract.json 这一份数据上，门禁逐端比对，并且
-#   **双向**卡覆盖率：表里有、fixture 没登记的键同样算错，否则新加一行就绕过门禁。
-#
-# 独立性：期望值来自 fixture（按 Set-1 规范人工维护），本文件不 import protocol/codegen。
-# ---------------------------------------------------------------------------
+from gatelib import Check, verdict
 
 SCANCODE_FIXTURE = Path("tests/fixtures/keymap/scancode_contract.json")
 DART_SCANCODE_MAP = Path("apps/desktop_ui/lib/src/session/scan_code_map.dart")

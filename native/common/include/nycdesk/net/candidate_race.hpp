@@ -109,6 +109,8 @@ struct RaceResult {
   // 失败时给用户的话：**为什么 + 该做什么**。成功时为空。
   std::string message;
 
+  // 测试辅助：仅 tests/native/candidate_race_test.cpp / candidate_reach_test.cpp 使用；
+  // 生产路径直接判 socket 是否为空。
   bool connected() const { return socket != nullptr; }
 };
 

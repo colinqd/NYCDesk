@@ -1,9 +1,6 @@
 package registry
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"io"
 	"strings"
 )
 
@@ -24,21 +21,16 @@ import (
 // 而 31 个易认字符取 8 位是 2^39.6，比 6 位十进制（10^6）高三个数量级，手输长度只多两位。
 // 生成字符表去掉 0/O 与 1/I/L —— 它们在等宽与手写里互认，误读一次就是一次配对失败；
 // 受理侧连字符集都不设（见 NormalizePairCode）。生成表与受理下限都以
-// tests/fixtures/paircode_vectors.json 为准，两侧单测断言常量与它逐字节相等。
+// tests/fixtures/paircode_vectors.json 为准（Go 侧对照常量在 paircode_test.go）。
 //
 // 这个文件里没有「生成」函数：服务端生成随机码这条路已经整条删除 ——
 // 只要留着它，就总有一条路径能让「屏幕上的码」不是用户设的那个。
 const (
-	// PairCodeLength 新码长度（**只约束生成/展示**；受理按 PairCodeMinLength 判下限）。
-	PairCodeLength = 8
 	// PairCodeMinLength 受理的最小长度（按 Unicode 码点）。
 	PairCodeMinLength = 6
 	// PairCodeMaxLength 受理的最大长度（按 Unicode 码点）：没有上限会让「码」变成一段任意文本，
 	// 而它在 wire 上、在 SRP 口令里、在设置文件里各存一份。
 	PairCodeMaxLength = 64
-	// PairCodeAlphabet **生成/展示**用的字符集：31 个，去掉 0/O/1/I/L（手抄会互相认错）。
-	// 只影响我们自己生成与文档示例，不影响受理。
-	PairCodeAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 )
 
 // pairCodeFormatHint 错误文案里对格式的唯一说法。
@@ -136,26 +128,4 @@ func codePointName(r rune) string {
 		r >>= 4
 	}
 	return string(buffer)
-}
-
-// ValidPairCode 报告 code 是否**已经是**规范形式且合法。
-//
-// 判据是「规范化之后还是它自己」：码表与 wire 上只认规范形式，带连字符或小写的输入
-// 必须在**进入系统的那一步**被 NormalizePairCode 转掉。写成宽松版（内部规范化后判合法）
-// 会让一张带连字符的键悄悄进码表，而查询侧按规范形式去查 —— 表现是「注册成功、查不到」。
-func ValidPairCode(code PairCode) bool {
-	normalized, ok := NormalizePairCode(string(code))
-	return ok && normalized == code
-}
-
-// relayToken 生成 16 字节随机令牌（十六进制 32 字符）。
-func relayToken(reader io.Reader) (string, error) {
-	if reader == nil {
-		reader = rand.Reader
-	}
-	var raw [16]byte
-	if _, err := io.ReadFull(reader, raw[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(raw[:]), nil
 }

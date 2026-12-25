@@ -152,7 +152,6 @@ set(NYCDESK_TEST_SOURCES
   # 协议状态机（srp6a）由上面那份覆盖，这里只钉通道时序。
   ${NYCDESK_TEST_DIR}/srp_negotiation_test.cpp
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
-  ${NYCDESK_TEST_DIR}/replay_window_test.cpp
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
   # 被控端自设配对码的本地存储：缺失/损坏/格式三种失败必须能被区分（宿主据此决定告警）。
   ${NYCDESK_TEST_DIR}/host_settings_test.cpp
@@ -412,7 +411,6 @@ set(NYCDESK_TEST_SUITES
     srp6a
     srp_handshake
     crypto_kdf
-    replay_window
     pin_store
     host_settings
     # 配对码规范化（P2）：不在这里登记的话用例只存在于二进制里，ctest 一条都不会跑。

@@ -462,7 +462,6 @@ void main() {
       expect(fromUser.spec.addr, 'user.example.com:5000');
       expect(fromUser.spec.pins, <String>[pinB]);
       expect(fromUser.pinSource, EndpointSource.file);
-      expect(fromUser.pinFromDifferentSource, isTrue);
       // 会话身份同样按字段继承：用户层没写 session_pins 就用配置层那份，来源如实报 file。
       expect(fromUser.spec.sessionPins, <String>[pinB]);
       expect(fromUser.sessionPinSource, EndpointSource.file);
@@ -492,18 +491,14 @@ void main() {
           clock: () => endpointNow,
         );
 
-    test('用户填写的地址写盘后，新实例（重启）仍读到同一地址', () async {
-      await storeAt(temp.path).saveUser(const EndpointSpec(host: 'user.example.com', port: 5000));
+    test('用户层文件存在时 load 读到用户地址，pins 继承配置层', () async {
+      File('${temp.path}/endpoint-user.json').writeAsStringSync(
+        '{"host":"user.example.com","port":5000}',
+      );
       final ResolvedEndpoint restored = await storeAt(temp.path).load();
       expect(restored.source, EndpointSource.user);
       expect(restored.spec.addr, 'user.example.com:5000');
       expect(restored.pinSource, EndpointSource.bundled);
-      // 用户层只存地址：pins 继承配置层，才不会在运维轮换 pin 时永久压住新身份。
-      final String raw = File('${temp.path}/endpoint-user.json').readAsStringSync();
-      expect(raw.contains('pins'), isFalse);
-
-      await storeAt(temp.path).clearUser();
-      expect((await storeAt(temp.path).load()).source, EndpointSource.bundled);
     });
 
     testWidgets('配置损坏时不留一个局域网地址当兜底，且明确报错', (WidgetTester tester) async {

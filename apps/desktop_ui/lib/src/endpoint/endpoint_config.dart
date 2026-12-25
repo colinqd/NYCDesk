@@ -117,7 +117,7 @@ class EndpointDocument {
   final DateTime? validFrom;
   final DateTime validUntil;
 
-  /// 占位字段：本轮只解析、原样保留、不参与任何判定（验签是 W1.3）。
+  /// 验签读取：`verifyManifest` 用它们做 key 查找与签名解码（解析时保留原值）。
   final String? signingKeyId;
   final String? signature;
 }
@@ -143,13 +143,6 @@ class ResolvedEndpoint {
   final EndpointSource sessionPinSource;
 
   final int version;
-
-  /// 地址与身份来自不同层级。连接报证书/pin 类错误时，界面必须据此明说，
-  /// 否则运维只会去查 pin，而病根是改了地址没换身份。
-  bool get pinFromDifferentSource => source != pinSource;
-
-  String get originLabel =>
-      '端点来源：${source.label} · 身份（pin）来源：${pinSource.label} · ${spec.addr}';
 }
 
 /// 解析并校验一份配置文档（不含时间窗口判定，窗口用 [EndpointDocument 的 checkWindow]）。
@@ -465,8 +458,8 @@ class EndpointStore {
 
   /// 读三层并解析。文件不存在 = 该层不存在（不是错误）；文件存在但坏 = 报错。
   Future<ResolvedEndpoint> load() async {
-    final String? configText = await _readOptional(paths.configPath);
-    final String? userText = await _readOptional(paths.userPath);
+    final String? configText = await readOptionalText(paths.configPath);
+    final String? userText = await readOptionalText(paths.userPath);
     EndpointSpec? user;
     if (userText != null) {
       try {
@@ -489,58 +482,13 @@ class EndpointStore {
     }
   }
 
-  /// 只解析**配置层**（内置默认 / endpoint.json），不含用户层。
-  ///
-  /// 设置页要用它回答一个问题：这次填的值是否等于"配置默认"？是的话应当删掉用户层，
-  /// 否则一条抄下来的用户层会永久压住运维之后下发的新地址。
-  Future<ResolvedEndpoint> loadBase() async {
-    final String? configText = await _readOptional(paths.configPath);
-    try {
-      return resolveEndpoint(
-        now: _clock(),
-        configText: configText,
-        configPath: paths.configPath,
-      );
-    } on FormatException catch (error) {
-      throw EndpointConfigException('端点配置 ${paths.configPath}：JSON 解析失败（${error.message}）');
-    }
-  }
+}
 
-  /// 持久化用户填写的端点。
-  ///
-  /// pins / session_pins **只在非空时写入**：缺省 = 继承配置层（docs §4.2）。
-  /// 这条规则不是省事，是防止"用户层把当时的 pin 抄下来"——运维之后轮换 pin 时，
-  /// 那条过期的用户层会永久压住新配置，而用户完全不知道自己做过什么。
-  /// 设置页只有在用户**真的手改**了 pin 输入框时才传非空值。
-  Future<void> saveUser(EndpointSpec spec) async {
-    final File file = File(paths.userPath);
-    await file.parent.create(recursive: true);
-    final Map<String, Object?> payload = <String, Object?>{
-      'host': spec.host,
-      'port': spec.port,
-    };
-    if (spec.pins.isNotEmpty) {
-      payload['pins'] = spec.pins;
-    }
-    if (spec.sessionPins.isNotEmpty) {
-      payload['session_pins'] = spec.sessionPins;
-    }
-    await file.writeAsString(jsonEncode(payload), flush: true);
+/// 读文件；不存在返回 null（文件存在但读不动仍抛，由调用方决定怎么报）。
+Future<String?> readOptionalText(String path) async {
+  final File file = File(path);
+  if (!await file.exists()) {
+    return null;
   }
-
-  /// 删除用户层 = 恢复配置默认。
-  Future<void> clearUser() async {
-    final File file = File(paths.userPath);
-    if (await file.exists()) {
-      await file.delete();
-    }
-  }
-
-  Future<String?> _readOptional(String path) async {
-    final File file = File(path);
-    if (!await file.exists()) {
-      return null;
-    }
-    return file.readAsString();
-  }
+  return file.readAsString();
 }

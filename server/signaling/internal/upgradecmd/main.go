@@ -465,8 +465,6 @@ func platformOf(goos, goarch string) string {
 	return goos + "-" + arch
 }
 
-// classify 把错误分到"可重试"与"重试无用"两档。身份/策略类错误必须先于网络错误判断，
-// 否则它们会被退避重试洗成超时（这是本仓库踩过的坑）。
 // classifyApply 把 --apply 的失败分到 3/4/5/6。顺序很重要：
 // "回滚失败"里包着"健康检查失败"，先判最严重的那个。
 func classifyApply(err error) int {
@@ -487,6 +485,8 @@ func classifyApply(err error) int {
 	return classify(err)
 }
 
+// classify 把错误分到"可重试"与"重试无用"两档。身份/策略类错误必须先于网络错误判断，
+// 否则它们会被退避重试洗成超时（这是本仓库踩过的坑）。
 func classify(err error) int {
 	switch {
 	case errors.Is(err, upgrademanifest.ErrBadSignature),

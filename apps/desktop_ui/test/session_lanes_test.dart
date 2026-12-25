@@ -292,7 +292,5 @@ void main() {
     // 反方向：真入口确实在控制面板里（否则上面两条可以被「整页没渲染音频」满足）。
     expectKey('controlPanelAudio');
     expectKey('controlPanelHostAudio');
-    expect(lanes.statusOf(MediaLane.audio).isOff, isTrue);
-    expect(lanes.statusOf(MediaLane.mute).isOff, isTrue);
   });
 }

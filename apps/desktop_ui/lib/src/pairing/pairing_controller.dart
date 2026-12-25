@@ -230,29 +230,11 @@ class PairingController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateHost(String value) {
-    _host = value;
-    _hostError = null;
-    notifyListeners();
-  }
-
-  void updatePort(String value) {
-    _port = value;
-    _portError = null;
-    notifyListeners();
-  }
-
   /// 端点解析结果变化时同步**会话身份**：`PairingRequest` 必须带着它去拨号，
   /// 否则会话通道会以"没有身份"为由**拒绝连接**（2026-12-01 起不再退回明文）。
   void updateSessionPins(List<String> pins, String? sourceLabel) {
     _sessionPins = List<String>.unmodifiable(pins);
     _sessionPinSourceLabel = sourceLabel;
-    notifyListeners();
-  }
-
-  void updateCode(String value) {
-    _code = value;
-    _codeError = null;
     notifyListeners();
   }
 

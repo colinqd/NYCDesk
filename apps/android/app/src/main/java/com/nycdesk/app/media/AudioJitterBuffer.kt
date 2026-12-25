@@ -71,9 +71,6 @@ class AudioJitterBuffer(
     /** 水位超过上限被丢的最旧帧数。 */
     var overflowDropped: Long = 0
         private set
-    /** 取帧时还没到播放时间的次数（正常节流，不是错误）。 */
-    var notDue: Long = 0
-        private set
 
     /** 是否已经开始播放（攒够目标水位之后）。 */
     val playing: Boolean get() = started
@@ -142,7 +139,6 @@ class AudioJitterBuffer(
             nextDueMs = nowMs
         }
         if (nowMs < nextDueMs) {
-            ++notDue
             return null
         }
         val frame = queue.removeFirstOrNull()

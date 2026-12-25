@@ -104,7 +104,7 @@ bool SignatureVerifies(const std::vector<BYTE>& public_blob, const crypto::Sha25
 }
 
 bool GenerateRsaKey(const std::wstring& container_name, NCRYPT_PROV_HANDLE* provider,
-                    NCRYPT_KEY_HANDLE* key, bool restrict_export) {
+                    NCRYPT_KEY_HANDLE* key) {
   SECURITY_STATUS status = ::NCryptOpenStorageProvider(provider, MS_KEY_STORAGE_PROVIDER, 0);
   if (status != ERROR_SUCCESS) {
     std::fprintf(stderr, "tls: NCryptOpenStorageProvider 失败 0x%08lX\n", static_cast<unsigned long>(status));
@@ -119,7 +119,7 @@ bool GenerateRsaKey(const std::wstring& container_name, NCRYPT_PROV_HANDLE* prov
   (void)::NCryptSetProperty(*key, L"Length", reinterpret_cast<PBYTE>(&bits), sizeof(bits), 0);
   // 导出策略必须显式写：CNG 持久容器的默认值在不同 Windows 版本上不一致，而"能不能导出"
   // 决定导出的 PKCS#12 里有没有私钥（没有的话下一次启动导入时才暴露）。
-  DWORD policy = restrict_export ? 0 : 1;
+  DWORD policy = 1;
   (void)::NCryptSetProperty(*key, NCRYPT_EXPORT_POLICY_PROPERTY, reinterpret_cast<PBYTE>(&policy),
                             sizeof(policy), 0);
   status = ::NCryptFinalizeKey(*key, 0);
@@ -136,7 +136,7 @@ bool GenerateRsaKey(const std::wstring& container_name, NCRYPT_PROV_HANDLE* prov
 
 bool EphemeralIdentity::Create(const wchar_t* subject_cn, const std::wstring& container_name,
                                DWORD validity_days) {
-  if (!GenerateRsaKey(container_name, &provider_, &key_, false)) {
+  if (!GenerateRsaKey(container_name, &provider_, &key_)) {
     return false;
   }
   DWORD public_size = 0;

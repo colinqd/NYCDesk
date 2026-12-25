@@ -422,14 +422,6 @@ func runLoad(args []string) int {
 	return exitOK
 }
 
-// shortFingerprint 日志口径：只打指纹前 8 字节（契约 §1.1）。
-func shortFingerprint(fingerprint string) string {
-	if len(fingerprint) > 16 {
-		return fingerprint[:16]
-	}
-	return fingerprint
-}
-
 func parseNow(text string) (time.Time, error) {
 	if text == "" {
 		return time.Now().UTC(), nil

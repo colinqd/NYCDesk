@@ -54,12 +54,6 @@ std::vector<WindowInfo> EnumerateChildWindows(HWND parent, std::size_t max_windo
 // 登录界面的密码框可能是**独立顶层窗口**（XAML 岛），不是 LogonUI 窗口的子窗口。
 std::vector<WindowInfo> EnumerateTopLevelWindows(std::size_t max_windows);
 
-// 从候选里挑「最像密码框」的那一个，返回下标；-1 = 没有可用候选。
-//
-// 判据（不依赖 UIA，也不依赖 IsPassword —— 那是 DirectUI 自绘，根本不会设）：
-// 可见、宽度够、高度像单行输入框、竖直位置在屏幕中段。纯函数，单测能钉住。
-int ChooseCredentialBox(const WindowInfo* windows, std::size_t count, long screen_height) noexcept;
-
 // 一行一条的格式化（`class=<cls> rect=x,y,w,h visible=<0|1>`）。
 std::string DescribeWindow(const WindowInfo& window);
 

@@ -506,8 +506,6 @@ class ChannelImpl final : public session::LockScreenChannel {
                                 kLockHelperStartGraceMs, kLockHelperAliveWindowMs);
   }
 
-  const std::string& last_error() const { return last_error_; }
-
  private:
   // 失败一律从这里出去：分类与给人看的那一句必须一起写，漏一处就是主控端收到一条
   // 「失败但不知道为什么」。

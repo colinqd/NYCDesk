@@ -1,7 +1,7 @@
-// NYCDesk Android 主控 —— app 模块（W4 骨架）
+// NYCDesk Android —— app 模块（主控端 + 被控端）
 //
-// 本卡只交付「可编译的骨架 + 纯 Kotlin 输入映射 + JVM 单测」：
-// 不接视频 / FFI / 信令（W4.3 因缺注入方式决策记 BLOCKED-EXTERNAL）。
+// 纯 Kotlin + Android 平台 API（MediaCodec / SurfaceView / AccessibilityService / Keystore），
+// 不加载 native 库；协议走 `protocol/schema` 的手写 Kotlin 镜像，JVM 单测见 `src/test`。
 import java.io.File
 import java.util.Properties
 

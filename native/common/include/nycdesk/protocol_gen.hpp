@@ -1368,7 +1368,7 @@ enum class MsgID : std::uint16_t {
   SignalingConnect = 103,
   // CANDIDATE：双向交换候选（打洞阶段）
   SignalingCandidate = 104,
-  // RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）
+  // RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（中继服务已实现并启用：server/signaling/internal/relay）
   SignalingRelay = 105,
   // PING：心跳（刷新 LastSeen；超过 signaling_heartbeat_timeout_ms（默认 30s）未活动由 Sweep 清理）
   SignalingPing = 106,

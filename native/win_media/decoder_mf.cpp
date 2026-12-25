@@ -5,7 +5,8 @@
 //     ProcessInput/ProcessOutput 不需要事件循环；个别系统上该过滤会返回 0 个，于是回退
 //     `MFT_ENUM_FLAG_ALL`（文档明确 SORTANDFILTER 不能与 ALL 组合，所以回退时只带 ALL）。
 //   * 异步 MFT 解锁：若拿到的 MFT 带 MF_TRANSFORM_ASYNC，就在其属性存储上写
-//     `MF_TRANSFORM_ASYNC_UNLOCK = FALSE`，把它当同步 MFT 用，否则必须实现事件泵。
+//     `MF_TRANSFORM_ASYNC_UNLOCK = TRUE` 解锁，把它当同步 MFT 用（写 FALSE 等于没解锁，
+//     SetInputType 会回 MF_E_TRANSFORM_ASYNC_LOCKED）；否则必须实现事件泵。
 //   * 输入是 Annex-B（可能含 SPS/PPS，可能多 NAL），输出统一协商成 NV12。
 //     解码器在流中途遇到新的 SPS/PPS 会自己重新同步；我们只负责原样喂字节。
 //   * 输出缓冲的 pitch：MF 的 H.264 解码器通常给 IMF2DBuffer，用 Lock2D 能拿到真实行距；

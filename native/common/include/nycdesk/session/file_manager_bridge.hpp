@@ -54,7 +54,7 @@ class FileManagerBridge {
   // 会话线程：把排队的请求发出去（每拍一次）。
   void Pump();
   // 会话线程：会话结束时清空队列。
-  void Shutdown(std::string_view reason);
+  void Shutdown();
 
   // ---- UI 线程（只入队）----
   bool RequestList(std::string path, std::string page_token);
@@ -89,7 +89,6 @@ class FileManagerBridge {
   void Emit(EventKind kind, const std::string& json);
   bool Enqueue(Request request);
 
-  std::string peer_label_;
   mutable std::mutex mutex_;
   std::function<void(const Event&)> sink_;
   std::deque<Request> requests_;

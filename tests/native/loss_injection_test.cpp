@@ -79,7 +79,7 @@ TEST(loss_injection_feeds_adaptive_only_through_gate) {
   // 2% 丢包 + 真在发帧：样本不许被门挡掉，控制器要按 loss 降档。
   AdaptiveRateController controller(Limits());
   for (int index = 0; index < 2; ++index) {
-    (void)controller.OnFeedback(2000000ull, 1000, 30, 0, 0, 0);   // 预热
+    (void)controller.OnFeedback(2000000ull, 1000, 30, 0, 0);   // 预热
   }
   FeedbackGateInput input;
   input.submitted_in_window = 30;
@@ -87,7 +87,7 @@ TEST(loss_injection_feeds_adaptive_only_through_gate) {
   const auto gate = GateFeedback(input);
   CHECK(!gate.ignore);
   CHECK_EQ(gate.evidence, 1u);
-  CHECK(controller.OnFeedback(250000ull, 1000, 30, gate.evidence, 0, 1000));
+  CHECK(controller.OnFeedback(250000ull, 1000, 30, gate.evidence, 1000));
   CHECK(controller.target().kbps < 8000u);
 
   // 丢包消失（同一档分辨率、码率有余量）：3 秒观察窗之后必须能升回去。
@@ -95,7 +95,7 @@ TEST(loss_injection_feeds_adaptive_only_through_gate) {
   bool improved = false;
   for (int index = 0; index < 8 && !improved; ++index) {
     now += 3000;
-    improved = controller.OnFeedback(2000000ull, 1000, 30, 0, 0, now);
+    improved = controller.OnFeedback(2000000ull, 1000, 30, 0, now);
   }
   CHECK(improved);
 }

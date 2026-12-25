@@ -4,10 +4,10 @@
 // 「谁在按键」永远只有一个答案。并发实例会给同机攻击者一个「抢在受害者前面连上」的窗口，
 // 而收益只有多条同时注入——那本来也不是产品需要的能力。实例数上限仍在 ACL 之后生效。
 //
-// 会话 0 的边界（阶段 1 的事实，不粉饰）：服务跑在会话 0，而用户桌面在会话 1。
+// 会话 0 的边界：服务跑在会话 0，而用户桌面在会话 1。
 // 本文件按「服务所在的会话」建管道并注入（`--console` 前台模式即为此用途），
-// 所以**跨会话替用户桌面注入需要阶段 2 的会话内助手进程**（WTSQueryUserToken +
-// CreateProcessAsUser 到目标会话）。阶段 1 先用同一套代码在会话内验证等价性。
+// 所以**跨会话替用户桌面注入靠的是会话内助手进程**（WTSQueryUserToken +
+// CreateProcessAsUser 到目标会话，见 helper_win.cpp）。
 
 #include "nycdesk/unlock/platform.hpp"
 
@@ -234,9 +234,9 @@ void HandleConnection(HANDLE pipe, int session_id, const ServiceOptions& options
 // 现场：锁屏那一秒共享助手与自动解锁同时来，后到的那个被判成「服务没装」，
 // 于是 `auto_unlock result=unavailable`，用户只能自己开锁。
 //
-// 为什么用「预建一批 + 串行服务」而不是「每个实例一个线程」：`HandleConnection` 结束时
-// 会 `sink->Shutdown()` 收掉**进程级**的锁屏共享 sink，并发服务会让一条连接结束就掐掉
-// 另一条正在用的共享。串行服务 + 多实例排队既保证「永远有实例可连」，又不引入这个竞态。
+// 为什么用「预建一批 + 串行服务」而不是「每个实例一个线程」：串行服务让「谁在按键」
+// 永远只有一个答案（见文件头），进程级 sink（锁屏共享、注入槽）也不会被两条连接同时踩。
+// 串行服务 + 多实例排队既保证「永远有实例可连」，又不引入并发交错的竞态。
 int PipeLoop(const ServiceOptions& options) {
   constexpr std::size_t kPipeBacklog = 4;
   struct Pending {
@@ -292,7 +292,7 @@ int PipeLoop(const ServiceOptions& options) {
   while (!StopRequested()) {
     int session_id = options.session_id >= 0 ? options.session_id : ActiveConsoleSession();
     if (session_id >= 0) {
-      // 服务自身所在会话优先：这是阶段 1 唯一能真正注入到的桌面（见文件头）。
+      // 服务自身所在会话优先：键鼠注入只能落到服务自己的会话（见 SessionGuardSink）。
       const int owning_session = CurrentProcessSession();
       if (options.session_id < 0 && owning_session >= 0 && owning_session != 0) {
         session_id = owning_session;
@@ -342,7 +342,7 @@ int PipeLoop(const ServiceOptions& options) {
     if (waited == WAIT_TIMEOUT) {
       continue;  // 回到循环顶部重算会话号：会话切换后旧实例必须重建
     }
-    if (waited < WAIT_OBJECT_0 + 1 || waited >= WAIT_OBJECT_0 + waiters.size()) {
+    if (waited >= WAIT_OBJECT_0 + waiters.size()) {
       WaitOrStop(kIdleRetryMs);
       continue;
     }

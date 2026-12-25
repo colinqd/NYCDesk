@@ -28,8 +28,6 @@ class SessionFileQueueTest {
     private fun fileChunk(n: Int): String =
         FileMsg.chunk("t-$n", n.toLong() * 1024L, ByteArray(1024) { it.toByte() })
 
-    private fun inputText(n: Int): String = """{"text":"m$n","seq":$n}"""
-
     @Test
     fun `文件块洪水不挤掉一条输入帧`() {
         val out = RecordingOutput(blockFirstWrite = true)

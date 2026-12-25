@@ -22,7 +22,6 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodCall;
 
 import 'file_entry.dart';
@@ -402,7 +401,3 @@ FileListing _listingFromJson(Object? raw, String fallbackPath) {
     ],
   );
 }
-
-/// 只在调试/测试里用：把一次请求压成一行（排查「为什么子窗口拿不到数据」）。
-@visibleForTesting
-String debugProxyCall(MethodCall call) => '${call.method} ${call.arguments}';

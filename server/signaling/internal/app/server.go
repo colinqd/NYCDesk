@@ -128,8 +128,6 @@ type Config struct {
 	// 端口写死的理由：它要和信令地址一起下发到 endpoints 配置里（运维只改一处），
 	// 而且 NAT 映射行为测试还要用它 +1 的另一个端口，两个端口的相对关系是判据本身。
 	StunUDPAddr string
-	// StunReady 在 STUN 主端口绑定成功后回调（测试据此取内核分配的真实端口）。
-	StunReady func(net.Addr)
 }
 
 const (
@@ -269,9 +267,6 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		stunServer = bound
 		defer func() { _ = stunServer.Close() }()
-		if cfg.StunReady != nil {
-			cfg.StunReady(stunServer.Addr())
-		}
 		alternate := "off"
 		if alt := stunServer.AlternateAddr(); alt != nil {
 			alternate = alt.String()
@@ -522,7 +517,7 @@ func sweepLoop(ctx context.Context, reg registry.Registry, interval time.Duratio
 // peerSeq 生成连接级唯一 ID（只在日志与 registry 内部使用，不上 wire）。
 var peerSeq atomic.Uint64
 
-// serveTimeouts 是一条信令连接的读超时参数（由 Config 传入；Serve 用默认值）。
+// serveTimeouts 是一条信令连接的读超时参数（由 Config 传入）。
 type serveTimeouts struct {
 	preRegister time.Duration
 	idle        time.Duration
@@ -546,16 +541,6 @@ func writeMessage(conn wire.Conn, raw []byte) error {
 		_ = wd.SetWriteDeadline(time.Now().Add(writeTimeout))
 	}
 	return conn.WriteMessage(raw)
-}
-
-// Serve 处理一条连接的完整生命周期（导出是为了单测能直接喂一个内存 Conn）。
-// logCodeDigest 决定失败日志要不要带码的 sha8 指纹（见 Config.LogCodeDigest）：
-// 这条连接的每条失败都在同一口径下打，不由调用方各自决定。
-func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Logger, logCodeDigest bool) {
-	serve(ctx, conn, reg, logger, logCodeDigest, serveTimeouts{
-		preRegister: defaultPreRegisterTimeout,
-		idle:        defaultIdleTimeout,
-	})
 }
 
 func serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Logger, logCodeDigest bool, timeouts serveTimeouts) {

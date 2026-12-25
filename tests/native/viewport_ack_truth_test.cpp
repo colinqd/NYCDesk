@@ -653,7 +653,7 @@ TEST(viewport_ack_truth_reports_real_encoded_size_without_scaler) {
   const nycdesk::media::CropRequest request{
       kSourceWidth, kSourceHeight,
       nycdesk::media::NormRectQ16{kRectLeftQ16, kRectTopQ16, kRectWidthQ16, kRectHeightQ16},
-      kDevicePxWidth, kDevicePxHeight, 2.0, 0};
+      kDevicePxWidth, 2.0, 0};
   CHECK(nycdesk::media::ComputeViewportCrop(request, &plan, &planned));
   CHECK(plan.cropped);
   CHECK_EQ(static_cast<int>(plan.source_x), 160);

@@ -317,33 +317,6 @@ def render_markdown(metrics: dict) -> str:
         f"各目录 ≤ 其预算（默认 {metrics['platform_loc_limit']}） | "
         f"{'PASS' if platform_ok else 'FAIL'} |",
         "",
-        "## 5. QA 缺陷修复（F1–F11）对本报告指标的影响",
-        "",
-        "本节由 `metrics.py` 生成，重跑不会丢；只记录**会改变指标**的那部分修复。",
-        "",
-        "| 变化 | 修复前 | 修复后 | 对指标的影响 |",
-        "|---|---|---|---|",
-        "| 协议消息数（F1） | 17 条 / 66 字段（10 会话 + 7 信令） | **22 条 / 94 字段**（10 会话 + 12 信令，"
-        "信令 101..112） | 三语言生成物各多 5 个结构体；`contract_check` 逐字段断言项 17→22、66→94；"
-        "`kMessageCount`/`MessageCount` 17→22 |",
-        "| `internal/wire` 新增 `frame_length.go`（去重） | 帧长编解码 4 处各写一遍 | 1 处实现（`EncodeFrameLength`/"
-        "`DecodeFrameLength`） | 重复率下降（见 §2 降重记录） |",
-        "| WebSocket **客户端**角色进 `internal/wire/ws_client.go`（F4/F11 收尾轮） | 客户端只在测试夹具里 | "
-        "生产实现，被 `cmd/signtool` 与测试夹具共用（不复制第二份） | 新增共享代码；"
-        "`signtool -transport ws` 与冒烟脚本的 ws 一轮都依赖它 |",
-        "| 新增测试夹具 `test/harness/wsclient.go`（F4） | — | 只剩 20 行适配层（实现搬进 `internal/wire`） | "
-        "共享代码量中含该文件 |",
-        "| 新增 `tests/native/protocol_header_test.cpp`（F10） | — | 8 个用例覆盖媒体头字节序/越界/非对齐/布局 | "
-        "不影响本报告的代码规模指标（测试不计入共享 LOC） |",
-        "| 协议元数据：`lookup_reply.device` 标 `required = true`（生成器暂不消费） | 无 | "
-        "元数据已立、校验未自动生效 | "
-        "不影响生成物结构与门禁项（`checks=18` 不变）；e2e 兜底 |",
-        "| 平台层 LOC（未变） | 0 | 0 | 复用率仍然 `n/a`（分母为零，不判定） |",
-        "| 重复率（收尾轮） | 2.87%（新增 ws 客户端与真进程用例后） | "
-        f"**{metrics['dup_ratio'] * 100:.2f}%** | 靠抽 7 组 helper 真消除，未排除文件、未调阈值（见 §2 第 3 条） |",
-        "",
-        "结论：本轮修复没有放宽任何阈值，也没有把文件加进排除列表；重复率与共享代码量都是真实变化。",
-        "",
         "> 数字可由以下命令复现：`python tools/ci/metrics.py`（本文件即其输出）。",
         "",
     ]

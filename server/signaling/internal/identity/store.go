@@ -160,17 +160,6 @@ func (s *Store) Len() int {
 	return len(s.entries)
 }
 
-// lookup 返回记录副本（测试与 CLI 用；不暴露内部 map）。
-func (s *Store) lookup(deviceID string) (Entry, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entry, ok := s.entries[deviceID]
-	if !ok {
-		return Entry{}, false
-	}
-	return Entry{PubKey: append([]byte(nil), entry.PubKey...), BoundAt: entry.BoundAt}, true
-}
-
 // CheckAndBind 是 TOFU 的唯一判定入口。
 //
 // 三种结果都返回 (Outcome, nil)，只有**存储自身**出问题才返回 error：

@@ -266,7 +266,6 @@ object StunProbe {
             lastFailure = result.detail
         }
         // 全败：把**最后一项**的原因原样带出去（"最后一个为什么不通"比"都不通"有用得多）。
-        val last = skipped.lastOrNull()
         val detail = if (tried.isEmpty()) {
             "没有可用的 STUN 候选（列表为空）"
         } else {

@@ -1,4 +1,4 @@
-// 会话媒体/功能开关（摄像头 / 声音 / 远程桌面 / 静音）的唯一状态源。
+// 会话媒体/功能开关（摄像头 / 远程桌面）的唯一状态源。
 //
 // 为什么单独一个纯 Dart 文件，而不是把几个 bool 挂在会话页 State 里：
 //   1. 界面只允许从 lane 状态判断按钮灰/亮，不允许再存一份布尔——两份状态迟早会
@@ -6,16 +6,19 @@
 //   2. 迁移规则要能被穷举测试，不能受 widget 生命周期影响（异步结果落在断线之后
 //      的那一刻，正是两份状态最容易分叉的时候）。
 //
-// 不依赖 Flutter：这个文件只回答「这一路现在是什么状态」，重建由控制器/页面负责。
+// 不依赖 Flutter 组件：这个文件只回答「这一路现在是什么状态」，重建由控制器/页面负责。
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../protocol/gen/errors_gen.dart';
 
-/// 四路开关。每路只表达一件事（硬约束：界面上不许有两个按钮表达同一件事）：
+/// 两路开关。每路只表达一件事（硬约束：界面上不许有两个按钮表达同一件事）：
 ///   * camera  = 看对端摄像头（协议 camera_start / camera_stop）；
-///   * audio   = 听对端麦克风（mic 采集下行）；
-///   * desktop = 看对端桌面画面 + 键鼠/文本转发（关掉即停止画面与输入）；
-///   * mute    = 让对端本机扬声器静音。
-enum MediaLane { camera, audio, desktop, mute }
+///   * desktop = 看对端桌面画面 + 键鼠/文本转发（关掉即停止画面与输入）。
+///
+/// 声音与静音不走这里：它们的唯一入口在控制面板（AudioController / HostAudioController，
+/// D-03），工具栏不画这两路，也不在 lane 状态机里留空实现。
+enum MediaLane { camera, desktop }
 
 enum MediaLanePhase { off, starting, on, failed }
 
@@ -155,6 +158,7 @@ class MediaLanes {
   }
 
   /// 有没有任意一路开着（断线清理时用来看"是不是还有东西要收"）。
+  @visibleForTesting
   bool get anyOn => _lanes.values.any((MediaLaneStatus status) => status.isOn);
 
   void _set(MediaLane lane, MediaLaneStatus status) {

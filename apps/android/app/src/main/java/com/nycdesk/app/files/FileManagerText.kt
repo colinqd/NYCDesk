@@ -1,8 +1,7 @@
 package com.nycdesk.app.files
 
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import com.nycdesk.app.protocol.FileBrowseMsg
+import com.nycdesk.app.protocol.FileOpsMsg
 import java.util.Locale
 
 /**
@@ -30,11 +29,6 @@ fun fmFileType(name: String): String {
     return name.substring(dot + 1).uppercase(Locale.US) + " 文件"
 }
 
-fun fmModifiedLabel(modifiedMs: Long): String {
-    if (modifiedMs <= 0L) return "—"
-    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(modifiedMs))
-}
-
 /**
  * 错误 → 一句人话。认得的才给具体原因，其余保留原文：
  * 「一句 file_denied 帮不了任何人」是本产品对失败文案的底线。
@@ -58,20 +52,15 @@ fun fmDescribeError(error: Throwable): String = when (error) {
 
 /** 被控端协议错误码 → 下一步动作（与桌面端同一套口径，含契约 rev 31 新增的四条）。 */
 fun fmDescribeRemoteError(code: String, detail: String = ""): String = when (code) {
-    "FILE_DENIED" -> "被控端没有开启文件通道：请到被控端的「被控端」页确认「允许文件传输」是开的"
-    "FILE_ACCESS_DENIED" -> "被控端只允许访问它自己的用户目录，当前路径在外面 —— 用「上一级」回到根目录再试"
-    "FILE_NOT_FOUND" -> "被控端上已经没有这个文件（可能被移动或删除），刷新一下再看"
-    "FILE_IS_DIRECTORY" -> "这是一个目录，要下载它请先进入目录、逐项选择"
-    "FILE_NOT_DIRECTORY" -> "目标不是一个目录，被控端拒绝了这次列表请求"
-    "FILE_BUSY" -> "被控端正在传另一个文件，等它结束再试"
-    "FILE_EXISTS" -> "目标里已经有同名项目：换一个名字、选覆盖，或先删掉目标"
-    "FILE_RECURSIVE_REQUIRED" -> "这是一个目录：删除/复制要确认「含子项」"
-    "FILE_DISK_FULL" -> "被控端磁盘空间不足：清理对方的磁盘再试"
-    "FILE_IO_ERROR" -> "被控端磁盘写失败了（多为介质问题或跨卷删源失败），看下面的原文"
+    FileBrowseMsg.ERR_DENIED -> "被控端没有开启文件通道：请到被控端的「被控端」页确认「允许文件传输」是开的"
+    FileBrowseMsg.ERR_ACCESS_DENIED -> "被控端只允许访问它自己的用户目录，当前路径在外面 —— 用「上一级」回到根目录再试"
+    FileBrowseMsg.ERR_NOT_FOUND -> "被控端上已经没有这个文件（可能被移动或删除），刷新一下再看"
+    FileBrowseMsg.ERR_IS_DIRECTORY -> "这是一个目录，要下载它请先进入目录、逐项选择"
+    FileBrowseMsg.ERR_NOT_DIRECTORY -> "目标不是一个目录，被控端拒绝了这次列表请求"
+    FileBrowseMsg.ERR_BUSY -> "被控端正在传另一个文件，等它结束再试"
+    FileOpsMsg.ERR_EXISTS -> "目标里已经有同名项目：换一个名字、选覆盖，或先删掉目标"
+    FileOpsMsg.ERR_RECURSIVE_REQUIRED -> "这是一个目录：删除/复制要确认「含子项」"
+    FileOpsMsg.ERR_DISK_FULL -> "被控端磁盘空间不足：清理对方的磁盘再试"
+    FileOpsMsg.ERR_IO -> "被控端磁盘写失败了（多为介质问题或跨卷删源失败），看下面的原文"
     else -> if (detail.isNotEmpty()) "$detail（$code）" else "被控端拒绝了这次操作（$code）"
 }
-
-
-/** 规范路径比较，避免符号链接和相对路径造成目录边界判断绕过。 */
-fun fmCanonicalPath(file: File): String =
-    runCatching { file.canonicalPath }.getOrElse { file.absolutePath }

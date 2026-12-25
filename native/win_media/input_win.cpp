@@ -26,14 +26,12 @@
 #include <imm.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <string>
 #include <vector>
 
 #include "nycdesk/media/scancode.hpp"
-#include "nycdesk/session/inject_gate.hpp"
 
 namespace nycdesk {
 namespace media {

@@ -10,21 +10,10 @@
 #include <utility>
 #include <vector>
 
+#include "nycdesk/media/color_convert.hpp"
+
 namespace nycdesk {
 namespace media {
-namespace {
-
-inline std::uint8_t ClampByte(int value) noexcept {
-  if (value < 0) {
-    return 0;
-  }
-  if (value > 255) {
-    return 255;
-  }
-  return static_cast<std::uint8_t>(value);
-}
-
-}  // namespace
 
 std::uint64_t ApplyRegionFilter(const TextMask& mask, const RegionFilterConfig& config,
                                 std::uint8_t* bgra, std::uint32_t width, std::uint32_t height,
@@ -83,7 +72,7 @@ std::uint64_t ApplyRegionFilter(const TextMask& mask, const RegionFilterConfig& 
             value = (value + centre + 1) / 2;
           }
         }
-        out[offset + channel] = ClampByte(value);
+        out[offset + channel] = ClampChannel(value);
       }
       ++changed;
     }

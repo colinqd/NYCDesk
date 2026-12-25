@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "media/luma.hpp"
+
 namespace nycdesk {
 namespace {
 
@@ -20,11 +22,6 @@ constexpr std::uint32_t kBytesPerPixelRgb = 4;
 // 也就是只有把判据配到「千分之二」这种病态小值才会碰到。触到之后是**单调退让**：预算封顶 1 Mi，
 // row_step 变大、不变量被打破（这正是安全阀的用途 —— 宁可漏检也不让单帧 Inspect 烧掉几十毫秒）。
 constexpr std::uint32_t kMaxSampleBudget = 1u << 20;  // 1 048 576 点/帧
-
-// BT.601 近似亮度（整数运算，避免每像素浮点）。
-int LumaFromRgb(std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept {
-  return (77 * static_cast<int>(r) + 150 * static_cast<int>(g) + 29 * static_cast<int>(b)) >> 8;
-}
 
 // 一行需要多少字节（不含 stride 的尾部 padding）。
 std::size_t RowBytes(std::uint16_t width, PixelFmt format) noexcept {
@@ -43,11 +40,11 @@ int SampleLuma(const std::uint8_t* row, std::uint32_t x, PixelFmt format) noexce
   switch (format) {
     case PixelFmt::BGRA8: {
       const std::uint8_t* pixel = row + static_cast<std::size_t>(x) * kBytesPerPixelRgb;
-      return LumaFromRgb(pixel[2], pixel[1], pixel[0]);  // B,G,R,A → r=2,g=1,b=0
+      return static_cast<int>(media::detail::LumaFromRgb(pixel[2], pixel[1], pixel[0]));  // B,G,R,A → r=2,g=1,b=0
     }
     case PixelFmt::RGBA8: {
       const std::uint8_t* pixel = row + static_cast<std::size_t>(x) * kBytesPerPixelRgb;
-      return LumaFromRgb(pixel[0], pixel[1], pixel[2]);  // R,G,B,A
+      return static_cast<int>(media::detail::LumaFromRgb(pixel[0], pixel[1], pixel[2]));  // R,G,B,A
     }
     case PixelFmt::NV12:
       return static_cast<int>(row[x]);  // 只读 Y 平面，UV 一律不看

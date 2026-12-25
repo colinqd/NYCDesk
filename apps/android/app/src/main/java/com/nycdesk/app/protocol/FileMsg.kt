@@ -15,14 +15,6 @@ package com.nycdesk.app.protocol
  * 就是「同一条消息在两边被解释成两件事」的起点。
  */
 object FileMsg {
-    // ---- MsgID（schema [session.file_*].id）；判别不走它们，只用于日志与断言 ----
-    const val OFFER: Int = 26
-    const val ACCEPT: Int = 27
-    const val REJECT: Int = 28
-    const val CHUNK: Int = 29
-    const val DONE: Int = 30
-    const val CANCEL: Int = 31
-
     /**
      * 能力位（rev 21 明文规定的裸名，与宿主既有的 `input` / `video` / `camera` 同一种写法，
      * 前缀白名单只管带冒号的类别位）。
@@ -195,7 +187,7 @@ enum class FileRejectReason(val wire: String) {
     }
 }
 
-/** 入站的文件族消息。六条都在这里，接收方向的实现（下一段）直接用 [Chunk] / [Done] / [Offer]。 */
+/** 入站的文件族消息。六条都在这里，接收方向的实现见 [com.nycdesk.app.net.FileReceiver]。 */
 sealed class FileInbound {
     abstract val transferId: String
 

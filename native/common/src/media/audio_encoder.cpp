@@ -4,7 +4,7 @@ namespace nycdesk {
 namespace media {
 namespace {
 
-// ASC 在 MF_MT_USER_DATA 里只占最后两字节（AAC-LC，48 kHz，单声道）。
+// ASC 在 MF_MT_USER_DATA 里只占最后两字节（AAC-LC，48 kHz，立体声）。
 constexpr std::size_t kAacAscBytes = 2;
 // ASC 首字节高 5 位是 audioObjectType：2 = AAC-LC。
 constexpr std::uint8_t kAacObjectTypeLc = 2;

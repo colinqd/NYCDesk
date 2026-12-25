@@ -113,12 +113,9 @@ class FrameChangeDetector {
   std::uint32_t static_streak() const noexcept { return static_streak_; }
   // 是否已进入静止模式（连续无变化帧数达到 enter_static_frames）。
   bool static_mode() const noexcept { return static_streak_ >= config_.enter_static_frames; }
+  // 测试辅助：仅 tests/native/frame_change_test.cpp 使用；生产路径不调用。
   bool has_baseline() const noexcept { return baseline_valid_; }
   const ChangeConfig& config() const noexcept { return config_; }
-  std::uint32_t grid_width() const noexcept { return grid_width_; }
-  std::uint32_t grid_height() const noexcept { return grid_height_; }
-  // 基线签名的字节数（内存预算用：每格 samples_per_cell 个采样点 × 3 通道）。
-  std::size_t signature_bytes() const noexcept { return baseline_signature_.size(); }
 
   // 每个格子采多少个点（每边）：5x5 = 25。为什么不是 4x4：细线只占一格的一列像素，
   // 采样越密越不容易「正好都没踩到」；25 点在一格 256 像素里已经够用，代价见报告里的 CPU 数字。

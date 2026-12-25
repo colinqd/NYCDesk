@@ -4,7 +4,6 @@ import com.nycdesk.app.input.DoubleTapFramer
 import com.nycdesk.app.input.InputCoalescer
 
 import com.nycdesk.app.session.MediaLink
-import com.nycdesk.app.session.MediaSwitches
 import com.nycdesk.app.session.SessionMediaSender
 import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
@@ -25,7 +24,6 @@ import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
 import com.nycdesk.app.protocol.RemoteControlInbound
-import com.nycdesk.app.protocol.long
 import com.nycdesk.app.protocol.str
 import java.io.Closeable
 import java.io.EOFException
@@ -439,14 +437,10 @@ class SessionClient(
     /** 实际协商到的 TLS 版本（"TLSv1.3"）；明文测试路径为 null。界面据此如实显示传输方式。 */
     var negotiatedProtocol: String? = null
 
-    /** 握手后实际协商到的 ALPN；null = 对端没有回选（我们这套 muxd 刻意不回选，属设计如此）。 */
-    var negotiatedAlpn: String? = null
-        private set
-
     /**
      * 本端是否真的在 ClientHello 里设了 ALPN/SNI。明文调试路径恒为 false。
      *
-     * 为什么要单独暴露：界面原来只读 [negotiatedAlpn]，而它在我们这套架构里恒为 null
+     * 为什么要单独暴露：界面原来只读协商到的 ALPN，而它在我们这套架构里恒为 null
      * （muxd 只窥探 ClientHello 后原样转发，被控端从不回选）。结果就是用户明明走在隧道里，
      * 面板却写「未分流」。「本端发了什么」和「对端选了什么」是两件事，必须分开说。
      */
@@ -950,7 +944,6 @@ class SessionClient(
             }
             ssl.startHandshake()
             negotiatedProtocol = ssl.session.protocol
-            negotiatedAlpn = negotiatedAlpnOf(ssl)
             verifiedPin = TlsPin.pinOf(ssl.session.peerCertificates)
             socket = ssl
             output = ssl.outputStream
@@ -1572,25 +1565,9 @@ class SessionClient(
      */
     @Volatile var displayId: Int = 0
 
-    /**
-     * 被控端最近一次回报的裁剪窗口（schema_rev 22）。null = 还没收到过 ack。
-     *
-     * 为什么让 SessionClient 存而不是让 UI 去 pending 队列里捞：这条消息是**推送**语义
-     * （被控端主动答），而 pending 队列只在等回包时被取走 —— 一场没人回包的会话里它
-     * 会一直涨，而且取走它的调用方得先知道"我在等哪一条"。
-     */
-    @Volatile
-    var viewportAck: ViewportAck? = null
-        private set
-
     /** ack 到达回调（在收包线程上执行，只能做状态更新，别碰 UI）。 */
     @Volatile
     var onViewportAck: ((ViewportAck) -> Unit)? = null
-
-    /** 已发出的 viewport 条数（面板与验收脚本据此确认"节流真的生效了"）。 */
-    @Volatile
-    var viewportsSent: Long = 0
-        private set
 
     /**
      * 上报可视区（`session.viewport`，id=32）。几何解析后的值进来，这里只负责发。
@@ -1621,7 +1598,6 @@ class SessionClient(
             ),
             label = "viewport",
         )
-        viewportsSent++
     }
 
     private var viewportSeq: Long = 0
@@ -1670,7 +1646,6 @@ class SessionClient(
             outHeight = (body["out_height"] as? Number)?.toInt() ?: 0,
             reason = (body["reason"] as? String) ?: "Normal",
         )
-        viewportAck = ack
         onViewportAck?.invoke(ack)
         return true
     }
@@ -2336,7 +2311,4 @@ class SessionClient(
 
     /** 被控端上报的 QoS 计数（面板据此分开「我们没发」「编码跟不上」「链路丢了」）。 */
     val sessionQos: SessionQos get() = qos
-
-    /** 累计收到的媒体字节（video_feedback 与面板「实测接收」共用同一口径）。 */
-    val receivedBytes: Long get() = mediaBytes
 }

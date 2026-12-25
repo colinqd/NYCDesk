@@ -536,7 +536,7 @@ int RunUnlockHelper(int session_id, const std::string& share_token) {
       LogHelper(session_id, "等待解锁 waited_ms=" + std::to_string(last_beat - start));
     }
     // 判据用 **LogonUI 存活**，不用 `IsSessionLocked`：我们刚把输入桌面切成 Winlogon，
-    // 它那条 `desktop_secure` 被我们自己弄真了，于是恒报「锁着」（见上面 815 行那段）。
+    // 它那条 `desktop_secure` 被我们自己弄真了，于是恒报「锁着」（见上面「再确认一次锁态」那段）。
     //
     // 2026-12-22 的缺陷：这里原来写的是 `LockFacts now;` —— **默认构造、从没填过**，
     // 于是 `now.lock_known` 恒为 false，条件永远不成立。后果是「机器明明解锁了，
