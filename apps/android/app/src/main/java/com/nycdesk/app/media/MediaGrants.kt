@@ -5,6 +5,9 @@ package com.nycdesk.app.media
  *
  * 规格 §3：授权只在本机、本进程生命周期内有效（不持久化、不能由远端唤起）。所以这里是
  * 一次性数据，不是设置项：每次进被控页都是关的，用户点开关才开。
+ *
+ * **本版未交付**：生产代码没有构造 [MediaGrants] 或调用 [MediaGrantGate.update] 的地方
+ * （只有 `MediaGrantGateTest`），被控端媒体授权 UI 与接线留待后续；能力位恒 false。
  */
 data class MediaGrants(val microphone: Boolean = false, val camera: Boolean = false)
 
@@ -36,6 +39,9 @@ enum class MediaStream(val streamId: Int) {
  *
  * [onSwitch] 是**唯一**的启停入口：授权关闭时这里一个回调都不会发出去，
  * 所以「授权关着但音频/摄像头在跑」在这条路径上不可能发生。
+ *
+ * **本版未交付**：[AndroidFrameSource.updateGrants] 在生产代码里零调用，这个门只有单测驱动；
+ * 保留它是因为接线时它是「授权关着但麦克风/摄像头在跑」的唯一入口，不要删也不要绕过。
  */
 class MediaGrantGate(private val onSwitch: (MediaStream, Boolean) -> Unit) {
     var grants: MediaGrants = MediaGrants()
