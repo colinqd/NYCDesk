@@ -171,9 +171,10 @@ bash tools/release/notes.sh 0.5.3      # 输出该版本的 markdown 段，末�
 |---|---|---|---|
 | Windows | portable | `packaging/windows/build-portable.ps1` | `packaging/dist/nycdesk-<ver>-win-x64-portable.zip` + `SHA256SUMS.txt` |
 | Windows | MSIX | `packaging/windows/build-msix.ps1` | `packaging/dist/nycdesk-<ver>-win-x64.msix`（未签名） |
-| Linux | tarball / AppImage | `packaging/linux/build-linux.sh` | `nycdesk-<ver>-linux-x64.tar.gz`；`--appimage` 额外产 `.AppImage` |
 | Android | APK | `packaging/android/build-apk.ps1` | `packaging/dist/android/app-debug.apk` 或已签名 release APK |
 | 全平台 | SBOM | `packaging/sbom/gen_cyclonedx.py` | `packaging/dist/sbom/nycdesk-<ver>.cdx.json`（CycloneDX 1.5） |
+
+Linux 目前没有打包脚本：构建产物是 `native/host` 的 `build/linux_host/{nycdesk_host,nycdesk_client,libnycdesk_ffi.so}` 与 Flutter 桌面壳（`flutter build linux --release`），见 [`linux-host.md`](linux-host.md)。
 
 前置：Windows 需构建 `nycdesk_host.exe`、`nycdesk_client.exe`、`nycdesk_ffi.dll`，并构建 Go `signaling-windows.exe` 与 `nycdesk-devcert.exe`；随后用 Flutter 3.29.3 构建 `nycdesk_desktop_ui.exe`。验收 portable ZIP 必须包含桌面 GUI、native runtime、局域网 TLS 信令工具和验收清单。
 
@@ -190,8 +191,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-msix
 # SBOM
 python packaging/sbom/gen_cyclonedx.py --version 0.6.2
 
-# Linux / Android（在对应平台上）
-bash packaging/linux/build-linux.sh --appimage
+# Linux 目前只有构建（见 docs/linux-host.md），没有打包脚本
+# Android（在对应平台上）
 powershell -File packaging/android/build-apk.ps1 -Variant debug
 ```
 
@@ -239,7 +240,7 @@ packaging/evidence/portable-lifecycle/portable-lifecycle.json（属运行产物�
 
 ### Linux / Android
 
-- Linux：需先在 Linux 上构建出 `build/linux_media/nycdesk_peer`（W3.2–W3.5），否则脚本 `DEFERRED`。
+- Linux：没有打包脚本（原脚本依赖的 `nycdesk_peer` 从未在 Linux 侧存在，已删除）。当前构建产物为 `build/linux_host/{nycdesk_host,nycdesk_client,libnycdesk_ffi.so}`（`native/host`，见 [`linux-host.md`](linux-host.md) §2）与 Flutter 桌面壳 `flutter build linux --release`。
 - Android：debug 变体可本地构建；release 签名需要 `app/build.gradle.kts` 的 `signingConfigs`（W4 范围），
   缺失时脚本 `DEFERRED`。真机安装/卸载需 `adb` 与真机（W4.4）。
 

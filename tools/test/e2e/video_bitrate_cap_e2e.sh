@@ -10,10 +10,10 @@
 # 退出码 0 = 每一秒都 ≤ 1.15×；1 = 有窗口超标（会打印超标的行）。
 set -u
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-WORK="${NYCD_CAP_WORK:-$HOME/.capy/work/nycd-128/e2e-cap}"
+WORK="${NYCD_CAP_WORK:-$REPO/build/e2e/video-bitrate-cap}"
 BITRATE=8000
 SEC=16
-SCENE="$HOME/.capy/work/nycd-128/noise1080"
+SCENE="${NYCD_CAP_SCENE:-$REPO/build/e2e/scenes/noise1080}"
 HOST_BIN="$REPO/build/win_media/nycdesk_host.exe"
 CLIENT_BIN="$REPO/build/win_media/nycdesk_client.exe"
 
@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -x "$HOST_BIN" ] || { echo "缺 $HOST_BIN（先跑 tools/build/build_win_media.sh）"; exit 1; }
-[ -d "$SCENE" ] || { echo "缺激励目录 $SCENE"; exit 1; }
+[ -d "$SCENE" ] || { echo "缺激励目录 $SCENE（生成：python tools/bench/mkdesk.py --out \"$SCENE\" --scene noise --frames 48）"; exit 1; }
 rm -rf "$WORK"; mkdir -p "$WORK/iso/host" "$WORK/iso/client" "$WORK/iso/inst"
 
 "$HOST_BIN" \

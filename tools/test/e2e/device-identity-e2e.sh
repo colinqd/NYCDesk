@@ -185,12 +185,13 @@ step "lookup 的 pub_key 指纹 == host 指纹（$HOST_FP…），91 字节 SPKI
 
 echo "device-identity-e2e: 3) TOFU 正向：同一把公钥 register→connect"
 TOFU_OK=$("$TOOL_BIN" tofu -addr "$ADDR" -tls-ca "$(w "$TLS_CA")" -tls-pin "$TLS_PIN" \
-  -device-id e2e-viewer -target-id "$HOST_DEVICE_ID" -session-id sess-tofu-ok \
+  -device-id e2e-viewer -target-id "$HOST_DEVICE_ID" -session-id sess-tofu-ok -pair-code 555555 \
   -register-pub-key-hex "$PUB_KEY_HEX" -connect-pub-key-hex "$PUB_KEY_HEX") ||
   fail "signtool tofu 正向连不上"
 TOFU_OK_REG=$(sed -n 's/^tofu_register=//p' <<<"$TOFU_OK")
 TOFU_OK_CONN=$(sed -n 's/^tofu_connect=//p' <<<"$TOFU_OK")
-grep -q '"pair_code"' <<<"$TOFU_OK_REG" || fail "正向 register 没有拿到配对码：$TOFU_OK_REG"
+grep -q '"device_id":"e2e-viewer"' <<<"$TOFU_OK_REG" || fail "正向 register 没有确认 device_id：$TOFU_OK_REG"
+grep -q '"code"' <<<"$TOFU_OK_REG" && fail "正向 register 被拒：$TOFU_OK_REG"
 grep -q '"code"' <<<"$TOFU_OK_CONN" && fail "正向 connect 被拒：$TOFU_OK_CONN"
 grep -q '"session_id":"sess-tofu-ok"' <<<"$TOFU_OK_CONN" ||
   fail "正向 connect 回包缺 session_id：$TOFU_OK_CONN"
@@ -205,7 +206,7 @@ OTHER_KEY_HEX=$(sed -n 's/^lookup_pub_key_hex=//p' <<<"$LOOKUP2")
 [ "${#OTHER_KEY_HEX}" -eq 182 ] || fail "第二把公钥不是 91 字节 SPKI"
 [ "$OTHER_KEY_HEX" != "$PUB_KEY_HEX" ] || fail "两次生成的身份公钥居然相同（CNG 生成有问题）"
 TOFU_BAD=$("$TOOL_BIN" tofu -addr "$ADDR" -tls-ca "$(w "$TLS_CA")" -tls-pin "$TLS_PIN" \
-  -device-id e2e-viewer-bad -target-id "$HOST_DEVICE_ID" -session-id sess-tofu-bad \
+  -device-id e2e-viewer-bad -target-id "$HOST_DEVICE_ID" -session-id sess-tofu-bad -pair-code 666666 \
   -register-pub-key-hex "$PUB_KEY_HEX" -connect-pub-key-hex "$OTHER_KEY_HEX") ||
   fail "signtool tofu 反向连不上（是不是把 AUTH_FAILED 当成传输失败了？）"
 TOFU_BAD_CONN=$(sed -n 's/^tofu_connect=//p' <<<"$TOFU_BAD")
