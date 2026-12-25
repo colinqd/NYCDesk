@@ -31,7 +31,6 @@ class SyntheticCursorSource final : public media::CursorSource {
 
   // 把一条入站输入的位置当成本机指针位置（归一 0..10000，与 session.input 同口径）。
   void SetPositionNorm(std::uint32_t x_norm, std::uint32_t y_norm) noexcept;
-  void SetVisible(bool visible) noexcept { visible_ = visible; }
 
   bool ReadCursor(media::CursorSample* out) override;
 
@@ -42,7 +41,6 @@ class SyntheticCursorSource final : public media::CursorSource {
   std::uint32_t height_{0};
   std::uint32_t x_norm_{5000};
   std::uint32_t y_norm_{5000};
-  bool visible_{true};
   media::CursorShape shape_;
 };
 

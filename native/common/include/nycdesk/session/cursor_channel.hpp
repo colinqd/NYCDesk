@@ -124,9 +124,6 @@ class CursorChannelSender {
   // 心跳窗口从这一刻重算 —— 一次回退不许把通道锁死。
   void Reactivate();
 
-  // 上一次真正发出 cursor 的时刻（墙钟微秒）。host_runner 用它写回退消息的 last_seq 对照。
-  std::uint64_t last_row_us() const noexcept { return last_row_us_; }
-
   // 客户端点名要某个形状（LRU 淘汰后再遇到）。shape_id = 0 是**协商信号**（"我要光标
   // 通道"），由调用方处理，这里只记账并且不重发任何形状。
   void OnShapeRequest(const protocol::CursorShapeRequest& request);
@@ -168,7 +165,6 @@ class CursorChannelSender {
   // 运行期回退的窗口（3 秒）与心跳间隔（1 秒）。心跳是回退判据的前提：静止桌面本来
   // 就不产生新状态，没有心跳就分不清「静止」与「断了」。
   std::uint64_t last_row_us_{0};
-  std::uint64_t active_since_us_{0};
   std::uint64_t send_failures_base_{0};
   std::uint64_t last_sample_us_{0};
   // 有没有采过样。用独立标志而不是 last_sample_us_ != 0：FakeClock 从 0 起步时

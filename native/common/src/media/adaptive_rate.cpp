@@ -319,9 +319,7 @@ bool AdaptiveRateController::Improve(std::uint64_t now_ms) {
 
 bool AdaptiveRateController::OnFeedback(std::uint64_t recv_bytes, std::uint32_t interval_ms,
                                         std::uint32_t recv_frames,
-                                        std::uint32_t congestion_evidence, std::uint16_t rtt_ms,
-                                        std::uint64_t now_ms) {
-  (void)rtt_ms;   // 暂时只进日志：RTT 的判据阈值要先有真机数据才敢定，不拍脑袋降档
+                                        std::uint32_t congestion_evidence, std::uint64_t now_ms) {
   if (interval_ms == 0) {
     return false;   // 畸形样本：没有可测量的量
   }

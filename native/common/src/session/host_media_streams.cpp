@@ -345,7 +345,6 @@ void HostMediaStreams::WireHandlers(PeerSession& session) {
                 std::string(protocol::ErrorCodeName(protocol::ErrorCode::CaptureFailed));
             response->message = "this build has no AAC encoder";
           } else {
-            audio_frame_index = 0;
             audio_tx_frames = 0;
             audio_tx_bytes = 0;
             audio_send_failures = 0;
@@ -630,24 +629,15 @@ void HostMediaStreams::PumpAudio(PeerSession& session) {
           level.rms_dbfs <= media::kSilentDbfs ? 0.0 : std::pow(10.0, level.rms_dbfs / 10.0);
       audio_live_window_sum_squares += block_power * static_cast<double>(sample_count);
       audio_live_window_samples += sample_count;
-      audio_level_sum_squares += block_power * static_cast<double>(sample_count);
-      audio_level_samples += sample_count;
       if (level.peak_dbfs > audio_live_window_peak_dbfs) {
         audio_live_window_peak_dbfs = level.peak_dbfs;
       }
-      if (level.peak_dbfs > audio_level_peak_dbfs) {
-        audio_level_peak_dbfs = level.peak_dbfs;
-      }
       audio_live_window_limited += gain.limited_blocks;
       audio_live_window_clipped += gain.clipped_samples;
-      audio_gain_limited_blocks += gain.limited_blocks;
-      audio_gain_clipped_samples += gain.clipped_samples;
       if (!audio_gain_seen) {
-        audio_gain_applied_db_min = gain.applied_db;
         audio_gain_applied_db_max = gain.applied_db;
         audio_gain_seen = true;
       } else {
-        audio_gain_applied_db_min = std::min(audio_gain_applied_db_min, gain.applied_db);
         audio_gain_applied_db_max = std::max(audio_gain_applied_db_max, gain.applied_db);
       }
       audio_last_submit_us = clock.NowUs();

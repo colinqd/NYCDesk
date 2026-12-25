@@ -109,7 +109,6 @@ struct FileSendStats {
   std::uint64_t chunks_sent{0};
   std::uint64_t bytes_sent{0};
   std::uint64_t sink_busy{0};      // 发送口满导致这一拍没发出去的次数
-  std::uint64_t window_waits{0};   // 窗口耗尽等信用的次数
   // 信用轮数 = 收到多少条 file_accept。吞吐 / 轮数 = 每一轮（RTT）实际搬了多少字节，
   // 这是"RTT 受限还是带宽受限"的判据，不靠推理。
   std::uint64_t credit_rounds{0};
@@ -131,9 +130,7 @@ struct FileRecvStats {
   std::uint64_t chunks{0};
   std::uint64_t bytes{0};
   std::uint64_t crc_errors{0};
-  std::uint64_t offset_errors{0};
   std::uint64_t sha_errors{0};
-  std::uint64_t written_errors{0};
   std::uint64_t resumed{0};
   // 落盘与收尾校验各自花的时间。分开记的理由：磁盘慢（含杀毒实时扫描）与整文件
   // 复算 sha256 是两个完全不同的瓶颈，混在一起就分不出该治哪一个。
@@ -355,6 +352,7 @@ class FileTransferReceiver {
   // .part 打不开 → 按 status 选拒绝原因（只有 Busy 表示可重试），具体状态进 detail。
   void RejectOpenFailure(const protocol::FileOffer& offer, Status status);
   void Abort(std::string_view reason);
+  void FailAndCleanup(std::string error);
   void SendCancel(std::string_view reason);
   void Complete(const protocol::FileDone& done);
   void SendAccept();
