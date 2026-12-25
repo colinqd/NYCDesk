@@ -996,7 +996,7 @@ class _PairingPageState extends State<PairingPage> {
     if (channel == null) {
       return null;
     }
-    return FfiRemoteFiles(channel);
+    return FfiRemoteFiles(channel, transfer: widget.gateway.transferChannel);
   }
 
   /// 配置层的地址是否还等于"当前选中的服务器"：不等就是用户自己在簿里换过。

@@ -986,7 +986,8 @@ set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
 # 依赖 nycdesk_ffi 保证 DLL 与 exe 同目录（ctest 的 cwd 是 build/win_media）。
 add_executable(ffi_smoke_test tests/ffi_smoke_test.cpp)
 # COMMON_INCLUDE：ffi_status.hpp 的全覆盖断言要看见 Status 枚举本体（与 .so 同一份头）。
-target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR} ${NYCDESK_COMMON_INCLUDE})
+# TEST_DIR：ffi_host_proc.hpp 放在 tests/native（用例夹具不该记进平台 LOC 预算）。
+target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR} ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
 target_compile_options(ffi_smoke_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 # ws2_32：1d) 段自己起一个只听不 accept 的 socket 当「沉默对端」（重复拨号用例）。
 # 它不会经 nycdesk_ffi 传递过来（PRIVATE 链接不给导入方）。
@@ -1006,3 +1007,17 @@ target_compile_options(ffi_lifecycle_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(ffi_lifecycle_test PRIVATE nycdesk_ffi)
 add_dependencies(ffi_lifecycle_test nycdesk_ffi)
 add_test(NAME ffi_lifecycle COMMAND ffi_lifecycle_test)
+
+# 跨机复制双向补齐（v1.28）：真 host + 真 DLL + 真磁盘，1KB/10MB 双向 sha 相等。
+# 用例与 host 拉起器放 tests/native：验的是平台层行为，但代码行不该记进平台 LOC 预算。
+add_executable(ffi_cross_copy_test ${NYCDESK_TEST_DIR}/ffi_cross_copy_test.cpp)
+target_include_directories(ffi_cross_copy_test PRIVATE
+  ${NYCDESK_FFI_DIR}
+  ${NYCDESK_COMMON_INCLUDE}
+  ${NYCDESK_TEST_DIR}
+  ${NYCDESK_TEST_DIR}/../support)
+target_compile_options(ffi_cross_copy_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+# nycdesk_common：文件哈希复用产品侧的 Sha256Hasher（不另写一份哈希）。
+target_link_libraries(ffi_cross_copy_test PRIVATE nycdesk_ffi nycdesk_common ncrypt ws2_32)
+add_dependencies(ffi_cross_copy_test nycdesk_ffi)
+add_test(NAME ffi_cross_copy COMMAND ffi_cross_copy_test)

@@ -681,6 +681,11 @@ class FileTransferBridge {
   // 文件族，之后的发送不再等 —— 否则每一次发送都要白等 1 秒。
   static constexpr std::uint64_t kFileChannelAnnounceGraceMs = 1000;
 
+  // file_get 发出后等对端回 file_offer（或失败回包）的上限。对端要先算整文件 SHA-256
+  // 才发 offer，大文件会慢；但「对端不支持 file_get」时它什么都不会回，没有这条超时
+  // 界面就会永远转圈。
+  static constexpr std::uint64_t kFileGetOfferTimeoutMs = 60000;
+
   explicit FileTransferBridge(std::string peer_label);
   ~FileTransferBridge();
 
@@ -702,7 +707,13 @@ class FileTransferBridge {
   // ---- UI 线程（只入队）----
   // 返回本次传输的 id（调用方拿它来对事件）；kNoTransferId = 参数非法。
   // id 在**入队时**就分配：Dart 侧要能立刻把"这条进度"对到"我点的那次发送"上。
-  std::uint32_t RequestSend(std::string path);
+  // target_dir 非空 = 上传到被控端指定目录（相对被控端允许的根）；name_override 非空 =
+  // 覆盖 offer.name（冲突策略「重命名」用，仍然只允许基名）。
+  std::uint32_t RequestSend(std::string path, std::string target_dir = std::string(),
+                            std::string name_override = std::string());
+  // 请求对端把远端文件推给本端（session.file_get）。返回请求 id；对端回 file_offer 时
+  // 这条 offer 会绑定到同一个 id 上（调用方据此 accept 到用户选的本机目录）。
+  std::uint32_t RequestGet(std::string path, std::uint64_t offset = 0);
   bool RequestAccept(std::uint32_t id, std::string directory);
   bool RequestReject(std::uint32_t id);
   bool RequestCancel(std::uint32_t id);
@@ -743,17 +754,22 @@ class FileTransferBridge {
     std::uint32_t id{0};
     protocol::FileOffer offer{};
   };
-  enum class RequestKind : std::uint8_t { kSend, kAccept, kReject, kCancel };
+  enum class RequestKind : std::uint8_t { kSend, kAccept, kReject, kCancel, kGet };
   struct Request {
     RequestKind kind{RequestKind::kSend};
     std::uint32_t id{0};
     std::string text;
+    std::string target_dir;
+    std::string name;
+    std::uint64_t offset{0};
   };
 
   void ApplyRequest(Request request);
   void WireReceiver();
   void Emit(Event event);
   void HandleOffer(const protocol::FileOffer& offer);
+  void HandleGetFailure(const protocol::FileGet& failure);
+  void EmitGetFailure(std::uint32_t id, const std::string& path, const std::string& detail);
   void StartFileChannel();
   void OnFileTask(const FileTask& task);
   void OnFileChannelResult(bool outgoing, const std::string& name, const std::string& path,
@@ -799,6 +815,12 @@ class FileTransferBridge {
   std::string pending_send_name_;
   // 等文件通道连上的起点（毫秒；0 = 没在等）。见 Pump 里的"先别落到会话通道上"。
   std::uint64_t file_channel_wait_ms_{0};
+  // 已发出 file_get、还没等到 file_offer 的那一条（把 offer 认领成"我点的那份"）。
+  std::uint32_t pending_get_id_{kNoTransferId};
+  std::string pending_get_path_;
+  std::uint64_t pending_get_deadline_ms_{0};
+  // 用户在 offer 到达之前就取消了：offer 晚到时直接拒掉，不再弹给界面。
+  bool pending_get_cancelled_{false};
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。

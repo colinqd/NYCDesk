@@ -499,6 +499,7 @@ class FfiDesktopNative
     implements
         DesktopNative,
         TransferChannel,
+        RemoteTransferChannel,
         CameraChannel,
         AudioChannel,
         HostAudioChannel,
@@ -528,6 +529,21 @@ class FfiDesktopNative
   /// 发起发送；返回原生事件 id（0 = 失败，原因在 lastError）。
   @override
   int transferSend(String path) => _ffi.transferSend(_instance, path);
+
+  /// v1.28：上传到被控端指定目录（可指定落盘文件名）。
+  @override
+  bool get transferSupportsSendTo => _ffi.transferSupportsSendTo;
+
+  @override
+  int transferSendTo(String path, String targetDir, String name) =>
+      _ffi.transferSendTo(_instance, path, targetDir, name);
+
+  /// v1.28：请求被控端把远端文件推给本端。
+  @override
+  bool get fileGetSupported => _ffi.fileGetSupported;
+
+  @override
+  int fileGet(String path, int offset) => _ffi.fileGet(_instance, path, offset);
 
   @override
   int transferAccept(int id, String directory) => _ffi.transferAccept(_instance, id, directory);

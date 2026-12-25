@@ -1023,3 +1023,148 @@ TEST(file_channel_factory_requires_pinned_tls) {
   bad.tls.peer_spki_pin_sha256_hex.clear();
   CHECK(client.Start(bad) == Status::InvalidArgument);
 }
+
+// 跨机复制双向补齐（v1.28）：桥的 target_dir 上传与 file_get 下载。
+//
+// 上传：RequestSend(path, "sub") 的 offer 必须带 target_dir，宿主按它落到 <root>/sub；
+// 下载：RequestGet 发 session.file_get，对端回 file_offer 时绑定到同一个请求 id，accept
+// 后落到本机目录。两条都走真回环文件通道（不是 RecordingChannel 的「发出去就算到」）。
+TEST(file_channel_bridge_target_dir_upload_and_file_get_download) {
+  nycdesk::test::ScratchDirectory dir("file-channel-bridge-cross");
+  CHECK(dir.ok);
+  const fs::path root = dir.root / "browse";
+  const fs::path target = root / "sub";
+  const fs::path host_recv = dir.root / "host_recv";
+  const fs::path client_recv = dir.root / "client_recv";
+  std::error_code error;
+  fs::create_directories(target, error);
+  fs::create_directories(host_recv, error);
+  fs::create_directories(client_recv, error);
+
+  const std::vector<std::uint8_t> upload_bytes = nycdesk_test::BytePattern(4096, 0x31);
+  const fs::path upload_source = dir.root / "upload.bin";
+  nycdesk_test::WriteBytes(upload_source, upload_bytes);
+  const std::vector<std::uint8_t> download_bytes = nycdesk_test::BytePattern(8192, 0x52);
+  const fs::path download_source = target / "remote.bin";
+  nycdesk_test::WriteBytes(download_source, download_bytes);
+
+  FileChannelServer server;
+  CHECK(IsOk(server.Open(LoopbackServerConfig())));
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = host_recv.u8string();
+  const std::string target_text = target.u8string();
+  auto resolve_target = [&target_text](const std::string& request, std::string* absolute,
+                                       nycdesk::protocol::FileRejectReason*, std::string*) {
+    if (request == "sub") {
+      *absolute = target_text;
+      return true;
+    }
+    return false;
+  };
+  const std::string token = server.BeginSession(policy, resolve_target);
+
+  nycdesk::SteadyClock clock;
+  RecordingChannel channel;
+  nycdesk::session::PeerSessionConfig session_config;
+  session_config.local_role = nycdesk::protocol::Role::Client;
+  session_config.auto_active = true;
+  nycdesk::session::PeerSession session(channel, clock, session_config);
+  nycdesk::session::FileTransferBridge bridge("host");
+  std::atomic<int> sent{0};
+  std::atomic<int> received{0};
+  std::atomic<int> failed{0};
+  const std::string client_recv_text = client_recv.u8string();
+  bridge.set_event_sink([&](const nycdesk::session::FileTransferBridge::Event& event) {
+    if (event.kind == nycdesk::session::FileTransferBridge::EventKind::kIncoming) {
+      (void)bridge.RequestAccept(event.id, client_recv_text);
+    } else if (event.kind == nycdesk::session::FileTransferBridge::EventKind::kResult) {
+      if (event.outcome == nycdesk::session::FileTransferBridge::Outcome::kSent) {
+        sent.fetch_add(1);
+      } else if (event.outcome == nycdesk::session::FileTransferBridge::Outcome::kReceived) {
+        received.fetch_add(1);
+      } else {
+        failed.fetch_add(1);
+      }
+    }
+  });
+  nycdesk::transport::Endpoint endpoint{};
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+  endpoint.port = server.port();
+  bridge.set_file_channel_factory(
+      [endpoint](const nycdesk::protocol::FileChannel& announce,
+                 nycdesk::session::FileChannelClientConfig* out) {
+        if (out == nullptr || !announce.available || announce.port == 0 || announce.token.empty()) {
+          return false;
+        }
+        out->host = endpoint.host;
+        out->port = announce.port;
+        out->tls.enabled = false;
+        out->token = announce.token;
+        out->policy.enabled = false;
+        out->max_tasks = announce.max_tasks == 0 ? nycdesk::session::kFileChannelMaxTasks
+                                                 : announce.max_tasks;
+        out->max_bytes = announce.max_bytes == 0 ? nycdesk::session::kFileMaxBytes
+                                                 : announce.max_bytes;
+        return true;
+      });
+  bridge.Attach(session, channel, clock);
+  nycdesk::protocol::FileChannel announce{};
+  announce.available = true;
+  announce.port = server.port();
+  announce.token = token;
+  announce.max_tasks = 4;
+  announce.max_bytes = nycdesk::session::kFileMaxBytes;
+  bridge.OnFileChannel(announce);
+  CHECK(WaitUntil(
+      [&]() {
+        bridge.Pump(nycdesk::session::FileTransferBridge::kPumpBudgetUs);
+        return bridge.file_channel_active();
+      },
+      5000));
+  CHECK(bridge.file_channel_active());
+
+  const std::uint32_t upload_id = bridge.RequestSend(upload_source.u8string(), "sub");
+  CHECK(upload_id != nycdesk::session::FileTransferBridge::kNoTransferId);
+  CHECK(WaitUntil(
+      [&]() {
+        bridge.Pump(nycdesk::session::FileTransferBridge::kPumpBudgetUs);
+        return sent.load() == 1;
+      },
+      10000));
+  CHECK_EQ(failed.load(), 0);
+  CHECK(fs::exists(target / "upload.bin"));
+  CHECK(nycdesk_test::ReadBytes(target / "upload.bin") == upload_bytes);
+  CHECK(!fs::exists(host_recv / "upload.bin"));
+
+  const std::uint32_t get_id = bridge.RequestGet("sub/remote.bin", 0);
+  CHECK(get_id != nycdesk::session::FileTransferBridge::kNoTransferId);
+  CHECK(WaitUntil(
+      [&]() {
+        bridge.Pump(nycdesk::session::FileTransferBridge::kPumpBudgetUs);
+        for (const std::vector<std::uint8_t>& raw : channel.messages) {
+          const std::string text(raw.begin(), raw.end());
+          nycdesk::json::Value root_json;
+          if (IsOk(nycdesk::json::Parse(text, &root_json)) &&
+              nycdesk::protocol::ClassifyFileBrowseMessage(root_json) ==
+                  nycdesk::protocol::FileBrowseKind::GetRequest) {
+            return true;
+          }
+        }
+        return false;
+      },
+      5000));
+  CHECK(server.RequestSend(download_source.u8string(), 0));
+  CHECK(WaitUntil(
+      [&]() {
+        bridge.Pump(nycdesk::session::FileTransferBridge::kPumpBudgetUs);
+        return received.load() == 1;
+      },
+      10000));
+  CHECK_EQ(failed.load(), 0);
+  CHECK(fs::exists(client_recv / "remote.bin"));
+  CHECK(nycdesk_test::ReadBytes(client_recv / "remote.bin") == download_bytes);
+  bridge.Shutdown("test done");
+  server.EndSession();
+  server.Close();
+}

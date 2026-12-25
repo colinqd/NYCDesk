@@ -97,15 +97,35 @@ FFI `nycdesk_file_*` + `NYCDESK_EVENT_FILE_OP`），界面依赖那份契约，�
 **实测（真宿主 + 真 DLL + 真磁盘）**：列目录、新建文件夹、重命名、`file_stat` 判存在、删除
 五件事都在被控端那台机器的文件系统上真的发生了。
 
-### 9.2 还缺的一半：跨机复制/移动
+### 9.2 跨机复制/移动（NYCD-416 已接通）
 
-`FileSideOps` 因此把两件事分开：`available`（这一侧能不能做远端命名空间操作）与
-`transferAvailable`（**跨机收发**通不通）。能力层这一版的 `file_copy_start` 源与目标都是
-被控端自己的路径，FFI 里没有 `file_get`、也没有「把本机文件推到被控端某个目录」的导出 ——
-所以「复制到对侧 / 移动到对侧」在两端都保持灰，并给出「还缺哪一段」的原因，
-而不是点下去卡到超时。
+`FileSideOps` 把两件事分开：`available`（这一侧能不能做远端命名空间操作）与
+`transferAvailable`（**跨机收发**通不通）。v1.28 起 FFI 补上了两条导出，跨机复制
+在文件管理器里真的能走：
 
-同一版里被控端内部的 `file_copy_start` 也有缺：宿主把文件复制出来了，但主控端收不到
+* **本机 → 被控端**：`nycdesk_transfer_send_to(path, target_dir, name, out_id)` 发
+  `file_offer`，`target_dir` 是当前远端目录（相对被控端允许的根，`.` = 根），`name`
+  是落盘名（冲突策略选「重命名」时由界面给出新名字）。被控端用与 `file_list` 相同的
+  根校验，越界回 `file_reject`。
+* **被控端 → 本机**：`nycdesk_file_get(path, offset)` 发 `session.file_get`；被控端回
+  `file_offer`（`NYCDESK_EVENT_FILE_INCOMING`，id 与请求同一个），适配层按 id 认领后
+  `nycdesk_transfer_accept(id, 本机当前目录)` 落盘。控制面板的「接收文件」弹窗会跳过
+  这条已被文件管理器认领的 offer（`IncomingOfferClaimer`）。
+* **目录**：协议没有目录传输消息，适配层按「建目录 + 逐文件」递归（远端 `file_mkdir
+  parents=true` / 本机 `Directory.create`）；失败或取消时删掉本次已建的根目录。
+* **覆盖**：接收端遇到同名只会自动加序号、不会覆盖，所以 `overwrite` 由适配层先删
+  目标再传；`rename` 由 controller 先算出唯一名字，上传走 `name`、下载在落盘后改名。
+* **队列与取消**：文件管理器发起的传输通过 `TransferQueueAware` 挂进会话页那条
+  `FileTransferController`（控制面板能看到同一条进度与结局）；取消由适配层轮询
+  `cancelled` 并调 `nycdesk_transfer_cancel`，抛 `FileOpCancelled`。
+* **窗口代理**：文件管理是第二个 Flutter 引擎，传输经 `file_proxy.dart` 的
+  `transfer` / `transferCancel` / `transferProgress` 三条方法过桥（主窗口执行、进度
+  推回子窗口），子窗口不持有 DLL 实例。
+
+老 DLL 缺 v1.28 导出时 `transferAvailable` 为 false，界面把「复制到对侧 / 移动到对侧」
+保持灰并给出缺 `file_get` / `transfer_send_to` 的原因。
+
+同一版里被控端内部的 `file_copy_start` 仍有缺：宿主把文件复制出来了，但主控端收不到
 `file_copy_done`（`PeerSession` 的 CopyDone 分支没把结束事件交上来）。所以适配层**不提供**
 远端内复制，界面也不接它；等能力层修好再加，免得用户点了等 30 分钟超时。
 
@@ -142,10 +162,16 @@ SAF 的 tree URI 会把一半动作改写成另一套 API。
   移动先复制后删源、删除汇总、未接入时的文案；
 * `file_manager_local_ops_test.dart`：真实临时目录上的建/改名/删/存在性；
 * `file_manager_remote_ffi_test.dart`：假通道上的请求/应答关联、超时、协议错误文案、`file_stat` 判存在、
-  「跨机复制明确不可用」；
+  「跨机复制明确不可用」，以及跨机复制双向（`target_dir` 上传 / `file_get` 下载 / 目录递归 /
+  覆盖 / 取消 / 失败清理 / 认领 offer / 挂控制面板队列）；
+* `file_manager_proxy_test.dart`：跨引擎代理（可用性 / 进度回传 / 取消）；
 * `file_manager_window_test.dart`：目录优先与 `—`、表头排序、多选计数、冲突对话框三选一、
   进度与取消、未接入时按钮灰、双击进目录，以及会话工具栏「文件」打开独立窗口 / 关窗回会话页 /
   未连接时按钮灰（入口用例与窗口用例同一个 harness，合在一份文件里跑）。
+
+原生（MSVC ctest）：`tests/native/ffi_cross_copy_test.cpp` —— 真 host + 真 DLL + 真磁盘，
+本机 → 被控端指定目录（1 KB 改名 + 10 MB 根目录）与被控端 → 本机（1 KB + 10 MB）四段，
+判据是两边文件 SHA-256 相等。
 
 Android（`:app:testDebugUnitTest`）：`FileManagerModelTest`（排序/多选/冲突/进度/路径/错误文案）、
 `LocalFileStoreTest`（真实临时目录：建/删/改名、复制进度单调、取消不留半截、目录整棵复制）、

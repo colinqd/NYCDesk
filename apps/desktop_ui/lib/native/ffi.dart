@@ -476,6 +476,12 @@ typedef _TransferSnapshotNative = Int32 Function(Pointer<Void>, Pointer<NycdeskT
 typedef _TransferSnapshotDart = int Function(Pointer<Void>, Pointer<NycdeskTransferInfo>);
 typedef _TransferSendNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Pointer<Uint32>);
 typedef _TransferSendDart = int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Uint32>);
+typedef _TransferSendToNative = Int32 Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint32>);
+typedef _TransferSendToDart = int Function(
+    Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint32>);
+typedef _FileGetNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint64);
+typedef _FileGetDart = int Function(Pointer<Void>, Pointer<Utf8>, int);
 typedef _TransferAcceptNative = Int32 Function(Pointer<Void>, Uint32, Pointer<Utf8>);
 typedef _TransferAcceptDart = int Function(Pointer<Void>, int, Pointer<Utf8>);
 typedef _TransferIdNative = Int32 Function(Pointer<Void>, Uint32);
@@ -933,6 +939,9 @@ class NycdeskFfi {
   // v1.16 文件互传；老 DLL 没有这些导出 → 全部为 null，界面据此显示"未接入"。
   _Int32InstanceDart? _transferAvailable;
   _TransferSendDart? _transferSend;
+  // v1.28 跨机复制双向；老 DLL 没有这两个导出 → null，界面据此把跨机复制保持灰。
+  _TransferSendToDart? _transferSendTo;
+  _FileGetDart? _fileGet;
   _TransferAcceptDart? _transferAccept;
   _TransferIdDart? _transferReject;
   _TransferIdDart? _transferCancel;
@@ -1295,6 +1304,16 @@ class NycdeskFfi {
       _transferPeer = null;
       _transferPath = null;
       _transferDetail = null;
+    }
+    // v1.28 的导出单独一组：老 DLL 缺它们时只该让跨机复制不可用，不能把上面
+    // 已经拿到的 v1.16 单文件收发一起清空（同一个 try 里缺一个符号会整组作废）。
+    try {
+      _transferSendTo = _library.lookupFunction<_TransferSendToNative, _TransferSendToDart>(
+          'nycdesk_transfer_send_to');
+      _fileGet = _library.lookupFunction<_FileGetNative, _FileGetDart>('nycdesk_file_get');
+    } on Object {
+      _transferSendTo = null;
+      _fileGet = null;
     }
     // v1.27 剪贴板（schema_rev 34）。老 DLL 没有这些导出 → 全 null，
     // 界面据此隐藏剪贴板入口，而不是给一个按下去永远失败的按钮。
@@ -1761,6 +1780,39 @@ class NycdeskFfi {
       out.value = 0;
       final int rc = bind(instance, encoded, out);
       return rc == nycdeskOk ? out.value : 0;
+    });
+  }
+
+  /// v1.28：上传到被控端指定目录（并可指定落盘文件名）。返回原生事件 id；0 = 不可用或参数非法。
+  bool get transferSupportsSendTo => _transferSendTo != null;
+
+  int transferSendTo(Pointer<Void> instance, String path, String targetDir, String name) {
+    final _TransferSendToDart? bind = _transferSendTo;
+    if (bind == null) {
+      return 0;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> encodedPath = path.toNativeUtf8(allocator: arena);
+      final Pointer<Utf8> encodedDir = targetDir.toNativeUtf8(allocator: arena);
+      final Pointer<Utf8> encodedName = name.toNativeUtf8(allocator: arena);
+      final Pointer<Uint32> out = arena<Uint32>();
+      out.value = 0;
+      final int rc = bind(instance, encodedPath, encodedDir, encodedName, out);
+      return rc == nycdeskOk ? out.value : 0;
+    });
+  }
+
+  /// v1.28：请求被控端把一个远端文件推给本端（session.file_get）。
+  bool get fileGetSupported => _fileGet != null;
+
+  int fileGet(Pointer<Void> instance, String path, int offset) {
+    final _FileGetDart? bind = _fileGet;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> encoded = path.toNativeUtf8(allocator: arena);
+      return bind(instance, encoded, offset);
     });
   }
 

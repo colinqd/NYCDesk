@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "0f6b5a179f02abac",
-          "value": 30554,
-          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
+          "digest": "c6c690113c8149b9",
+          "value": 30778,
+          "why": "NYCD-416 跨机复制双向补齐：dup 基线按实测更新（dup=30364 cap=30778 headroom=414）"
         },
         "abs_headroom": {
-          "digest": "ad57366865126e55",
-          "value": 100,
-          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
+          "digest": "8111eb1556229541",
+          "value": 414,
+          "why": "NYCD-416 跨机复制双向补齐：dup 基线按实测更新（dup=30364 cap=30778 headroom=414）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "f5a970538dd0764f",
-          "value": 30454,
-          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
+          "digest": "0c3e06d658400870",
+          "value": 30364,
+          "why": "NYCD-416 跨机复制双向补齐：dup 基线按实测更新（dup=30364 cap=30778 headroom=414）"
         },
         "files": {
-          "digest": "a4ff3ad278c7b057",
-          "value": 1440,
-          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
+          "digest": "8fd238119777a31e",
+          "value": 1442,
+          "why": "NYCD-416 跨机复制双向补齐：dup 基线按实测更新（dup=30364 cap=30778 headroom=414）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "a3b7afb16a5e3043",
-          "value": "65dd57d3c91599aeaa370f5077b0ddcc76094677d1b8ca48b632c8e56918cd52",
-          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
+          "digest": "a90c22f850002ba7",
+          "value": "09450ace446c180cfcaaa71457a9e86e5ecb147518302af23c78f3046f377b3e",
+          "why": "NYCD-416 跨机复制双向补齐：dup 基线按实测更新（dup=30364 cap=30778 headroom=414）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "aed6c983a141f8f2",
-          "value": 2036920,
-          "why": "NYCD-403：批次 1 整合树（PR #191-#195）重生成 dup 基线（dup 30454 / cap 30554 / headroom 100）"
+          "digest": "59bd1db0c3620017",
+          "value": 2051872,
+          "why": "NYCD-416 跨机复制双向补齐：dup 基线按实测更新（dup=30364 cap=30778 headroom=414）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

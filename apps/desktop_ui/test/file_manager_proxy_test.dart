@@ -50,8 +50,15 @@ class _DeniedRenameOps extends FakeSideOps {
 /// 返回的 [ProxiedRemoteFiles] 就是**子窗口里真正会用的那个对象**；唯一的区别是
 /// 真实的 `invoke` 走 `WindowMethodChannel`，这里走一个函数。
 class _ProxyPair {
-  _ProxyPair(RemoteFilesBinding? binding)
-      : _host = FileProxyHost(binding: () => binding) {
+  _ProxyPair(RemoteFilesBinding? binding) {
+    _host = FileProxyHost(
+      binding: () => binding,
+      sendProgress: (int windowId, String method, Object? arguments) {
+        if (method == kFileProxyTransferProgress) {
+          client.handleTransferProgress(arguments);
+        }
+      },
+    );
     client = ProxiedRemoteFiles(
       (String method, Object? arguments) async {
         final Object? envelope = await _host.handle(MethodCall(method, arguments));
@@ -62,7 +69,7 @@ class _ProxyPair {
     );
   }
 
-  final FileProxyHost _host;
+  late final FileProxyHost _host;
   late final ProxiedRemoteFiles client;
 }
 
@@ -204,13 +211,65 @@ void main() {
     );
   });
 
-  test('跨机复制仍然不可用：理由与主窗口那一侧同一句（不是「窗口还没接」）', () {
+  test('跨机复制不可用：主窗口说缺 v1.28 导出时，子窗口给同一句原因', () async {
+    final FakeSideOps ops = FakeSideOps(side: FileSide.remote)..transferAvailable = false;
     final _ProxyPair pair = _ProxyPair(_Binding(
       FakeFileSource(side: FileSide.remote, displayName: '被控端'),
-      FakeSideOps(side: FileSide.remote),
+      ops,
     ));
+    await pair.client.refresh();
     expect(pair.client.ops.transferAvailable, isFalse);
     expect(pair.client.ops.transferUnavailableReason, kRemoteTransferUnavailableReason);
+    await expectLater(
+      receiveToRemote(pair.client.ops, localPath: 'C:/tmp/a.txt', name: 'a.txt'),
+      throwsFileOpError(kRemoteTransferUnavailableReason),
+    );
+  });
+
+  test('跨机复制可用：主窗口执行 receive，真实字节进度按 transferId 推回子窗口', () async {
+    final FakeSideOps ops = FakeSideOps(side: FileSide.remote);
+    final _ProxyPair pair = _ProxyPair(_Binding(
+      FakeFileSource(side: FileSide.remote, displayName: '被控端'),
+      ops,
+    ));
+    await pair.client.refresh();
+    expect(pair.client.ops.transferAvailable, isTrue);
+    final List<String> progress = <String>[];
+    await receiveToRemote(
+      pair.client.ops,
+      localPath: 'C:/tmp/report.txt',
+      directory: 'docs',
+      name: 'report.txt',
+      policy: ConflictPolicy.overwrite,
+      onBytes: (int done, int total) => progress.add('$done/$total'),
+    );
+    expect(ops.received.single, (from: 'C:/tmp/report.txt', name: 'report.txt'));
+    expect(progress, <String>['0/100', '100/100']);
+  });
+
+  test('跨机复制取消：子窗口发 transferCancel，主窗口执行侧停手并回 CANCELLED', () async {
+    final FakeSideOps ops = FakeSideOps(side: FileSide.remote)
+      ..holdAt = 1
+      ..hold = Completer<void>();
+    final _ProxyPair pair = _ProxyPair(_Binding(
+      FakeFileSource(side: FileSide.remote, displayName: '被控端'),
+      ops,
+    ));
+    await pair.client.refresh();
+    bool cancelled = false;
+    final Future<void> transfer = receiveToRemote(
+      pair.client.ops,
+      localPath: 'C:/tmp/big.bin',
+      name: 'big.bin',
+      cancelled: () => cancelled,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    cancelled = true;
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    ops.hold!.complete();
+    await expectLater(transfer, throwsA(isA<FileOpCancelled>()));
+    expect(ops.transferCalls, 1);
+    expect(ops.received, isEmpty);
   });
 
   test('方法名是两边的契约：少一个分支的表现是「点下去没反应」，不是编译报错', () {
@@ -221,11 +280,15 @@ void main() {
       kFileProxyRemove,
       kFileProxyMakeDirectory,
       kFileProxyRename,
+      kFileProxyTransferAvailable,
+      kFileProxyTransfer,
+      kFileProxyTransferCancel,
+      kFileProxyTransferProgress,
       kFileProxyGeometry,
       kFileProxyClosed,
       kFileProxyFocus,
       kFileProxyCloseRequest,
-    }, hasLength(10));
+    }, hasLength(14));
   });
 
   // 关文件管理窗口不能走 windowManager.destroy()：它调 PostQuitMessage(0)，而子引擎与

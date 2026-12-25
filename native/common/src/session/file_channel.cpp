@@ -220,7 +220,8 @@ void FileChannelSession::set_target_resolver(FileTransferReceiver::TargetResolve
 }
 
 Status FileChannelSession::Offer(const std::string& path, FileDirection direction,
-                                 std::uint64_t resume_from) {
+                                 std::uint64_t resume_from, const std::string& remote_dir,
+                                 const std::string& offer_name) {
   if (shutting_down_) {
     return Status::InvalidArgument;
   }
@@ -270,7 +271,7 @@ Status FileChannelSession::Offer(const std::string& path, FileDirection directio
       }
     }
   });
-  const Status offered = raw->sender->Offer(path, direction, resume_from);
+  const Status offered = raw->sender->Offer(path, direction, resume_from, remote_dir, offer_name);
   if (!IsOk(offered)) {
     return offered;
   }
@@ -1482,7 +1483,8 @@ std::string FileChannelClient::error() const {
   return error_;
 }
 
-Status FileChannelClient::Offer(const std::string& path, std::uint64_t resume_from) {
+Status FileChannelClient::Offer(const std::string& path, std::uint64_t resume_from,
+                                const std::string& target_dir, const std::string& name_override) {
   if (!connected_.load()) {
     return Status::IoError;
   }
@@ -1491,6 +1493,8 @@ Status FileChannelClient::Offer(const std::string& path, std::uint64_t resume_fr
   request.kind = Request::Kind::kSend;
   request.text = path;
   request.offset = resume_from;
+  request.target_dir = target_dir;
+  request.name = name_override;
   requests_.push_back(std::move(request));
   return Status::Ok;
 }
@@ -1717,7 +1721,7 @@ void FileChannelClient::DrainRequests(FileChannelSession& session) {
     switch (request.kind) {
       case Request::Kind::kSend: {
         const Status offered = session.Offer(request.text, FileDirection::ClientToHost,
-                                             request.offset);
+                                             request.offset, request.target_dir, request.name);
         if (!IsOk(offered)) {
           std::fprintf(stderr, "client: 文件通道发起发送失败（%s）\n", StatusName(offered));
         }

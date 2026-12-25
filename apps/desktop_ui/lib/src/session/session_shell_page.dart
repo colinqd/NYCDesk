@@ -274,6 +274,12 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 对端发来的文件：先问人再收。收文件是往用户磁盘上写东西，不问就收等于让远端决定本机存什么。
   void _watchIncoming() {
     _incoming = _transfer.gateway.incomingRequests.listen((IncomingFileRequest request) {
+      // 文件管理器自己发起的下载（file_get）已经选好了落盘目录：这条 offer 是它的应答，
+      // 不能再弹一次「要不要接收」—— 用户刚在文件管理器里点过下载。
+      final Object? remote = widget.remoteFiles;
+      if (remote is IncomingOfferClaimer && remote.claimIncoming(request)) {
+        return;
+      }
       _transfer.handleIncoming(request);
       if (!mounted) {
         return;
@@ -432,6 +438,11 @@ class _SessionShellPageState extends State<SessionShellPage>
   @override
   void initState() {
     super.initState();
+    // 文件管理器发起的跨机复制也挂进控制面板这条队列：用户在一个地方看到进度与结局。
+    final Object? remote = widget.remoteFiles;
+    if (remote is TransferQueueAware) {
+      remote.attachTransferQueue(_transfer);
+    }
     _watchIncoming();
     // 小窗标题必须写清"是谁的摄像头"。这一步以前没人做：CameraController 有
     // bindPeer，但生产路径上没有任何地方调用，于是窗口永远显示"远端摄像头"，
@@ -518,6 +529,10 @@ class _SessionShellPageState extends State<SessionShellPage>
     _imeRetryTimer = null;
     _imeComposing.dispose();
     unawaited(_incoming?.cancel());
+    final Object? remote = widget.remoteFiles;
+    if (remote is TransferQueueAware) {
+      remote.detachTransferQueue();
+    }
     _transfer.dispose();
     _clipboard?.dispose();
     widget.media?.removeListener(_onLanesChanged);

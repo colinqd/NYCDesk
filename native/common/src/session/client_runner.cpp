@@ -2056,6 +2056,15 @@ Status RunClient(const ClientConfig& config) {
 // 以及**谁来回答**对端的 offer —— 一次性模式用目录策略，桌面模式必须问用户。
 // ---------------------------------------------------------------------------
 
+namespace {
+
+std::string BaseNameOf(const std::string& path) {
+  const std::size_t slash = path.find_last_of("/\\");
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+}  // namespace
+
 FileTransferBridge::FileTransferBridge(std::string peer_label) : peer_label_(std::move(peer_label)) {}
 
 FileTransferBridge::~FileTransferBridge() = default;
@@ -2279,16 +2288,50 @@ void FileTransferBridge::Attach(PeerSession& session, transport::Channel& channe
       receiver_->OnCancel(cancel);
     }
   });
+  // file_get 的失败回包（成功时对端发的是 file_offer，不走这里）。
+  session.SetFileGetResponseHandler(
+      [this](const protocol::FileGet& failure) { HandleGetFailure(failure); });
 }
 
 void FileTransferBridge::HandleOffer(const protocol::FileOffer& offer) {
   std::uint32_t id = kNoTransferId;
+  bool reject_cancelled_get = false;
   {
     // 文件通道的 offer 来自它自己的工作线程，所以这里必须加锁；Emit 自己会再取一次锁，
     // 因此锁必须在 Emit 之前释放（std::mutex 不可重入）。
     std::lock_guard<std::mutex> lock(mutex_);
-    id = IdFor(offer.transfer_id, true);
-    pending_offers_.push_back(PendingOffer{id, offer});
+    const bool matches_pending_get =
+        pending_get_id_ != kNoTransferId && offer.direction == "host_to_client" &&
+        offer.name == BaseNameOf(pending_get_path_);
+    if (matches_pending_get && pending_get_cancelled_) {
+      // 用户在 offer 到达前就取消了：把这条 offer 拒掉，不再弹给界面。
+      pending_get_id_ = kNoTransferId;
+      pending_get_path_.clear();
+      pending_get_deadline_ms_ = 0;
+      pending_get_cancelled_ = false;
+      reject_cancelled_get = true;
+    } else if (matches_pending_get) {
+      // 把这条 offer 认领成"我点的那份下载"：id 与 file_get 请求同一个，后续进度/结局
+      // 都按它找；调用方 accept 时也用这个 id。
+      id = pending_get_id_;
+      transfer_to_id_[offer.transfer_id] = id;
+      id_to_transfer_[id] = offer.transfer_id;
+      pending_get_id_ = kNoTransferId;
+      pending_get_path_.clear();
+      pending_get_deadline_ms_ = 0;
+      pending_offers_.push_back(PendingOffer{id, offer});
+    } else {
+      id = IdFor(offer.transfer_id, true);
+      pending_offers_.push_back(PendingOffer{id, offer});
+    }
+  }
+  if (reject_cancelled_get) {
+    if (file_channel_ != nullptr && file_channel_->connected()) {
+      (void)file_channel_->RejectOffer(offer.transfer_id);
+    } else if (receiver_) {
+      receiver_->OnOffer(offer);  // 禁用策略 → 立刻回 file_reject(Denied)
+    }
+    return;
   }
   Event event;
   event.kind = EventKind::kIncoming;
@@ -2300,7 +2343,51 @@ void FileTransferBridge::HandleOffer(const protocol::FileOffer& offer) {
   Emit(std::move(event));
 }
 
-std::uint32_t FileTransferBridge::RequestSend(std::string path) {
+void FileTransferBridge::EmitGetFailure(std::uint32_t id, const std::string& path,
+                                        const std::string& detail) {
+  Event event;
+  event.kind = EventKind::kResult;
+  event.outgoing = false;
+  event.id = id;
+  event.name = BaseNameOf(path);
+  event.outcome = Outcome::kFailed;
+  event.detail = detail;
+  event.peer = peer_label_;
+  Emit(std::move(event));
+}
+
+void FileTransferBridge::HandleGetFailure(const protocol::FileGet& failure) {
+  std::uint32_t id = kNoTransferId;
+  std::string path;
+  bool cancelled = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (pending_get_id_ == kNoTransferId) {
+      return;
+    }
+    id = pending_get_id_;
+    path = pending_get_path_;
+    cancelled = pending_get_cancelled_;
+    pending_get_id_ = kNoTransferId;
+    pending_get_path_.clear();
+    pending_get_deadline_ms_ = 0;
+    pending_get_cancelled_ = false;
+  }
+  if (cancelled) {
+    return;
+  }
+  std::string detail = failure.error_code;
+  if (!failure.message.empty()) {
+    detail += detail.empty() ? failure.message : ": " + failure.message;
+  }
+  if (detail.empty()) {
+    detail = "file_get failed";
+  }
+  EmitGetFailure(id, path, detail);
+}
+
+std::uint32_t FileTransferBridge::RequestSend(std::string path, std::string target_dir,
+                                              std::string name_override) {
   if (path.empty()) {
     return kNoTransferId;
   }
@@ -2309,6 +2396,23 @@ std::uint32_t FileTransferBridge::RequestSend(std::string path) {
   request.kind = RequestKind::kSend;
   request.id = next_id_++;
   request.text = std::move(path);
+  request.target_dir = std::move(target_dir);
+  request.name = std::move(name_override);
+  const std::uint32_t id = request.id;
+  requests_.push_back(std::move(request));
+  return id;
+}
+
+std::uint32_t FileTransferBridge::RequestGet(std::string path, std::uint64_t offset) {
+  if (path.empty()) {
+    return kNoTransferId;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  Request request;
+  request.kind = RequestKind::kGet;
+  request.id = next_id_++;
+  request.text = std::move(path);
+  request.offset = offset;
   const std::uint32_t id = request.id;
   requests_.push_back(std::move(request));
   return id;
@@ -2363,7 +2467,8 @@ bool FileTransferBridge::waiting_for_file_channel() const {
 bool FileTransferBridge::busy() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return !requests_.empty() || active_send_id_ != kNoTransferId || active_recv_id_ != kNoTransferId ||
-         !pending_offers_.empty();
+         !pending_offers_.empty() ||
+         (pending_get_id_ != kNoTransferId && !pending_get_cancelled_);
 }
 
 void FileTransferBridge::ApplyRequest(Request request) {
@@ -2372,15 +2477,14 @@ void FileTransferBridge::ApplyRequest(Request request) {
       // 文件通道已连上：字节走那条连接。UI 的 id 先记下来，状态第一次到达时再绑定
       // （transfer_id 由文件通道的工作线程生成，这里拿不到）。
       if (file_channel_ != nullptr && file_channel_->connected()) {
-        std::string name;
+        std::string name = request.name.empty() ? BaseNameOf(request.text) : request.name;
         {
           std::lock_guard<std::mutex> lock(mutex_);
           pending_send_id_ = request.id;
-          const std::size_t slash = request.text.find_last_of("/\\");
-          name = slash == std::string::npos ? request.text : request.text.substr(slash + 1);
           pending_send_name_ = name;
         }
-        const Status offered = file_channel_->Offer(request.text);
+        const Status offered =
+            file_channel_->Offer(request.text, 0, request.target_dir, request.name);
         if (!IsOk(offered)) {
           {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2417,12 +2521,16 @@ void FileTransferBridge::ApplyRequest(Request request) {
         event.kind = EventKind::kResult;
         event.outgoing = true;
         event.outcome = Outcome::kFailed;
+        event.id = request.id;
+        event.name = request.name.empty() ? BaseNameOf(request.text) : request.name;
         event.detail = "已有发送在进行";
         event.peer = peer_label_;
         Emit(std::move(event));
         return;
       }
-      const Status offered = sender_->Offer(request.text, FileDirection::ClientToHost);
+      sender_->Reset();
+      const Status offered = sender_->Offer(request.text, FileDirection::ClientToHost, 0,
+                                            request.target_dir, request.name);
       if (!IsOk(offered)) {
         // 打不开文件是最常见的一种失败（源文件被移走/权限），必须带着原文回到界面。
         Event event;
@@ -2448,6 +2556,49 @@ void FileTransferBridge::ApplyRequest(Request request) {
       event.outgoing = true;
       event.id = request.id;
       event.name = sender_->name();
+      event.peer = peer_label_;
+      Emit(std::move(event));
+      return;
+    }
+    case RequestKind::kGet: {
+      if (session_ == nullptr) {
+        EmitGetFailure(request.id, request.text, "文件通道未挂载");
+        return;
+      }
+      protocol::FileGet get{};
+      get.path = request.text;
+      get.offset = request.offset;
+      get.reply = false;
+      // 先登记再发：回环上对端可能在本线程从 SendFileGet 返回之前就把 offer 送回来，
+      // 晚一步登记的话 HandleOffer 认不出这是 file_get 的应答，会当成陌生 offer 弹给界面。
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pending_get_id_ = request.id;
+        pending_get_path_ = request.text;
+        pending_get_deadline_ms_ =
+            clock_ != nullptr ? clock_->NowUs() / 1000u + kFileGetOfferTimeoutMs : 0;
+        pending_get_cancelled_ = false;
+      }
+      const Status sent = session_->SendFileGet(get);
+      if (!IsOk(sent)) {
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (pending_get_id_ == request.id) {
+            pending_get_id_ = kNoTransferId;
+            pending_get_path_.clear();
+            pending_get_deadline_ms_ = 0;
+            pending_get_cancelled_ = false;
+          }
+        }
+        EmitGetFailure(request.id, request.text,
+                       std::string("无法请求下载：") + std::string(StatusName(sent)));
+        return;
+      }
+      Event event;
+      event.kind = EventKind::kProgress;
+      event.outgoing = false;
+      event.id = request.id;
+      event.name = BaseNameOf(request.text);
       event.peer = peer_label_;
       Emit(std::move(event));
       return;
@@ -2542,11 +2693,56 @@ void FileTransferBridge::ApplyRequest(Request request) {
       std::string transfer_id;
       bool cancel_sender = false;
       bool cancel_receiver = false;
+      bool cancel_pending_get = false;
+      std::string pending_get_name;
+      protocol::FileOffer pending_offer{};
+      bool has_pending_offer = false;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         transfer_id = TransferIdFor(request.id);
         cancel_sender = active_send_id_ == request.id && sender_ != nullptr && sender_->active();
         cancel_receiver = active_recv_id_ == request.id && receiver_ != nullptr;
+        if (pending_get_id_ == request.id) {
+          // offer 还没到：先记下取消，晚到的 offer 会被直接拒掉（见 HandleOffer）。
+          pending_get_cancelled_ = true;
+          cancel_pending_get = true;
+          pending_get_name = BaseNameOf(pending_get_path_);
+        }
+        for (auto it = pending_offers_.begin(); it != pending_offers_.end(); ++it) {
+          if (it->id == request.id) {
+            pending_offer = it->offer;
+            pending_offers_.erase(it);
+            has_pending_offer = true;
+            break;
+          }
+        }
+      }
+      if (has_pending_offer) {
+        if (file_channel_ != nullptr && file_channel_->connected()) {
+          (void)file_channel_->RejectOffer(pending_offer.transfer_id);
+        } else if (receiver_) {
+          receiver_->OnOffer(pending_offer);  // 禁用策略 → 立刻回 file_reject(Denied)
+        }
+      }
+      if (cancel_pending_get) {
+        Event event;
+        event.kind = EventKind::kResult;
+        event.outcome = Outcome::kCancelled;
+        event.id = request.id;
+        event.name = pending_get_name;
+        event.peer = peer_label_;
+        Emit(std::move(event));
+        return;
+      }
+      if (has_pending_offer) {
+        Event event;
+        event.kind = EventKind::kResult;
+        event.outcome = Outcome::kCancelled;
+        event.id = request.id;
+        event.name = pending_offer.name;
+        event.peer = peer_label_;
+        Emit(std::move(event));
+        return;
       }
       if (file_channel_ != nullptr && file_channel_->connected()) {
         if (!transfer_id.empty()) {
@@ -2593,6 +2789,25 @@ void FileTransferBridge::Pump(std::uint64_t budget_us) {
     }
   }
   const std::uint64_t start_us = clock_->NowUs();
+  // file_get 等 offer 的超时：对端不支持 file_get 时它什么都不回，不在这里收口就会永远转圈。
+  {
+    std::uint32_t timed_out_id = kNoTransferId;
+    std::string timed_out_path;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (pending_get_id_ != kNoTransferId && !pending_get_cancelled_ &&
+          pending_get_deadline_ms_ != 0 && start_us / 1000u >= pending_get_deadline_ms_) {
+        timed_out_id = pending_get_id_;
+        timed_out_path = pending_get_path_;
+        pending_get_id_ = kNoTransferId;
+        pending_get_path_.clear();
+        pending_get_deadline_ms_ = 0;
+      }
+    }
+    if (timed_out_id != kNoTransferId) {
+      EmitGetFailure(timed_out_id, timed_out_path, "被控端没有回应 file_get（可能不支持或已断线）");
+    }
+  }
   // 文件通道已公告但还没连上：**先别把发送请求落到会话通道上**。
   // 为什么必须等：公告与连接之间隔着一次拨号（TLS + hello），而用户点发送往往就在这几十
   // 毫秒里。落到会话通道上的后果是"文件确实传过去了，但走的是画面那条链路" —— 功能看起来
@@ -2630,7 +2845,8 @@ void FileTransferBridge::Pump(std::uint64_t budget_us) {
       if (requests_.empty()) {
         break;
       }
-      if (wait_for_file_channel && requests_.front().kind == RequestKind::kSend) {
+      if (wait_for_file_channel && (requests_.front().kind == RequestKind::kSend ||
+                                    requests_.front().kind == RequestKind::kGet)) {
         break;  // 留在队列里，下一拍再看
       }
       request = std::move(requests_.front());
@@ -2752,7 +2968,16 @@ void FileTransferBridge::OnFileTask(const FileTask& task) {
   std::uint32_t id = kNoTransferId;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    id = IdFor(task.transfer_id, true);
+    // file_get 的下载任务：文件通道的工作线程可能先报任务状态、后交 offer，这里就把它
+    // 绑到 pending get 的 id 上；否则界面会先看到一条 id 不同的进度，offer 到了又换一个 id。
+    if (!task.sending && pending_get_id_ != kNoTransferId && !pending_get_cancelled_ &&
+        task.name == BaseNameOf(pending_get_path_)) {
+      transfer_to_id_[task.transfer_id] = pending_get_id_;
+      id_to_transfer_[pending_get_id_] = task.transfer_id;
+      id = pending_get_id_;
+    } else {
+      id = IdFor(task.transfer_id, true);
+    }
     // 刚点发送的那一条：状态第一次到达时把 UI 的 id 绑到 transfer_id 上。
     if (task.sending && pending_send_id_ != kNoTransferId && task.name == pending_send_name_) {
       transfer_to_id_[task.transfer_id] = pending_send_id_;
@@ -2834,6 +3059,24 @@ void FileTransferBridge::Shutdown(std::string_view reason) {
     return;
   }
   shutting_down_ = true;
+  {
+    std::uint32_t pending_id = kNoTransferId;
+    std::string pending_path;
+    bool cancelled = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      pending_id = pending_get_id_;
+      pending_path = pending_get_path_;
+      cancelled = pending_get_cancelled_;
+      pending_get_id_ = kNoTransferId;
+      pending_get_path_.clear();
+      pending_get_deadline_ms_ = 0;
+      pending_get_cancelled_ = false;
+    }
+    if (pending_id != kNoTransferId && !cancelled) {
+      EmitGetFailure(pending_id, pending_path, std::string("会话已结束：") + std::string(reason));
+    }
+  }
   if (sender_ && sender_->active()) {
     sender_->Cancel(std::string(reason));
   }
@@ -2864,6 +3107,7 @@ void FileTransferBridge::Shutdown(std::string_view reason) {
     session_->SetFileChunkHandler(nullptr);
     session_->SetFileDoneHandler(nullptr);
     session_->SetFileCancelHandler(nullptr);
+    session_->SetFileGetResponseHandler(nullptr);
   }
   if (out_) {
     (void)out_->Pump();

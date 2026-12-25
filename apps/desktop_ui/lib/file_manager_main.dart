@@ -77,6 +77,9 @@ Future<void> runFileManagerWindow(List<String> args) async {
         // 引擎还活着」的孤儿（任务栏会留一格点不动的白框）。
         await lifecycle.shutdown();
         return null;
+      case kFileProxyTransferProgress:
+        remote.handleTransferProgress(call.arguments);
+        return null;
     }
     return null;
   });
