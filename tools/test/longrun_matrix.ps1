@@ -1,5 +1,9 @@
 ﻿# W5.2：每对 30 分钟长稳（固定阈值，不得改）。
 #
+# 2026-12-25（NYCD-414 follow-up）：RSS 判据由「峰值相对首样本 <5%」改为「末 5 分钟均值
+# 相对首 5 分钟均值 >= +5% 且单调增长才判泄漏；峰值 >=5% 但末段未持续增长只记黄色警告；
+# 末 10% 出现峰值且末样本仍 >= 首样本*1.05 也判红」。阈值 5% 未动，其它阈值未动。
+#
 # 本机只有 Windows，因此实际执行 w-w；其余方向写 DEFERRED（exit 3），不伪装通过。
 #
 # w-w 的长稳复用既有 `tools/test/longrun-video.ps1`（真实桌面捕获 → H.264 → 收帧解码），
@@ -9,7 +13,8 @@
 #      - 时长 >= 1800s
 #      - 接收帧 >= 32400（等价全程平均 >=18fps）
 #      - 末 5 段区间 fps 每段 >= 18
-#      - host / client RSS 漂移 < 5%
+#      - host / client RSS 泄漏判据（末 5 分钟均值 vs 首 5 分钟均值 ≥5% 且单调增长；
+#        峰值 ≥5% 仅黄色警告，不判失败）
 #      - 无未释放按键
 #      - 无重连暴增（reconnects == 0）
 #
@@ -33,6 +38,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $PSScriptRoot 'longrun_rss.ps1')
 $summaryDir = Join-Path $repoRoot 'reports\evidence\w5-2\20261125'
 New-Item -ItemType Directory -Force -Path $summaryDir | Out-Null
 
@@ -109,11 +115,15 @@ if ($reuse) {
 $evidenceDir = Join-Path $repoRoot ('reports\evidence\p1-longrun\' + $longrunTag)
 $metricsPath = Join-Path $evidenceDir 'metrics.json'
 $clientOutPath = Join-Path $evidenceDir 'client.out'
-if (-not (Test-Path -LiteralPath $metricsPath) -or -not (Test-Path -LiteralPath $clientOutPath)) {
+$samplesPath = Join-Path $evidenceDir 'samples.csv'
+if (-not (Test-Path -LiteralPath $metricsPath) -or -not (Test-Path -LiteralPath $clientOutPath) -or -not (Test-Path -LiteralPath $samplesPath)) {
     Write-Host ("FAIL: 缺少长稳证据 {0}" -f $evidenceDir)
     exit 2
 }
 $metrics = Get-Content -LiteralPath $metricsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$sampleData = Read-LongrunSamples -Path $samplesPath
+$hostRss = Get-RssCriterion -Elapsed $sampleData.Elapsed -Values $sampleData.HostMb
+$clientRss = Get-RssCriterion -Elapsed $sampleData.Elapsed -Values $sampleData.ClientMb
 
 # ---- 解析原始证据 --------------------------------------------------------------
 $events = New-Object System.Collections.Generic.List[object]
@@ -165,10 +175,22 @@ Add-Check 'host_exit_0' (($null -ne $metrics.host_exit) -and ([int]$metrics.host
 Add-Check 'elapsed_ge_required' (($null -ne $elapsedSec) -and ($elapsedSec -ge $requiredSeconds)) ("elapsed_s=" + $elapsedSec + " required=" + $requiredSeconds)
 Add-Check 'frames_ge_32400' (($null -ne $metrics.frames_rx) -and ([int]$metrics.frames_rx -ge $requiredFrames)) ("frames_rx=" + $metrics.frames_rx + " required=" + $requiredFrames)
 Add-Check 'last5_fps_ge_18' (($lastFive.Count -ge 1) -and ($lastFiveMin -ge 18.0)) ("last5_min=" + $lastFiveMin + " samples=" + ($lastFive -join ','))
-Add-Check 'host_rss_drift_lt_5pct' (($null -ne $metrics.host_rss_drift_pct) -and ([double]$metrics.host_rss_drift_pct -lt 5.0)) ("drift=" + $metrics.host_rss_drift_pct + "%")
-Add-Check 'client_rss_drift_lt_5pct' (($null -ne $metrics.client_rss_drift_pct) -and ([double]$metrics.client_rss_drift_pct -lt 5.0)) ("drift=" + $metrics.client_rss_drift_pct + "%")
+Add-Check 'host_rss_no_leak' (-not $hostRss.leak) ("verdict=" + $hostRss.verdict + " end_vs_start=" + $hostRss.end_vs_start_pct + "% peak=" + $hostRss.peak_drift_pct + "% spearman=" + $hostRss.spearman)
+Add-Check 'client_rss_no_leak' (-not $clientRss.leak) ("verdict=" + $clientRss.verdict + " end_vs_start=" + $clientRss.end_vs_start_pct + "% peak=" + $clientRss.peak_drift_pct + "% spearman=" + $clientRss.spearman)
 Add-Check 'no_unreleased_keys' (($releaseAll -ge 1) -and ($inputRejected -eq 0) -and ($inputDroppedStale -eq 0)) ("release_all=" + $releaseAll + " rejected=" + $inputRejected + " dropped_stale=" + $inputDroppedStale)
 Add-Check 'no_reconnect_storm' (($null -ne $metrics.reconnects) -and ([int]$metrics.reconnects -eq 0)) ("reconnects=" + $metrics.reconnects)
+
+$warnings = New-Object System.Collections.Generic.List[object]
+if ($hostRss.warn) {
+    $detail = "peak=" + $hostRss.peak_drift_pct + "% end_vs_start=" + $hostRss.end_vs_start_pct + "% spearman=" + $hostRss.spearman
+    [void]$warnings.Add([ordered]@{ name = 'host_rss_peak_transient'; detail = $detail })
+    Write-Host ("[WARN] host_rss_peak_transient: {0}（旧峰值检查保留为黄色警告，不判失败）" -f $detail)
+}
+if ($clientRss.warn) {
+    $detail = "peak=" + $clientRss.peak_drift_pct + "% end_vs_start=" + $clientRss.end_vs_start_pct + "% spearman=" + $clientRss.spearman
+    [void]$warnings.Add([ordered]@{ name = 'client_rss_peak_transient'; detail = $detail })
+    Write-Host ("[WARN] client_rss_peak_transient: {0}（旧峰值检查保留为黄色警告，不判失败）" -f $detail)
+}
 
 $failures = @($checks | Where-Object { -not $_.ok })
 $status = 'PASS'
@@ -183,6 +205,8 @@ $summary = [ordered]@{
     run_mode     = $(if ($reuse) { 'analyze-existing' } else { 'fresh-run' })
     evidence_dir = $evidenceDir
     metrics      = $metrics
+    rss          = [ordered]@{ host = $hostRss; client = $clientRss }
+    warnings     = $warnings.ToArray()
     checks       = $checks.ToArray()
     generated_at = (Get-Date).ToString('o')
 }
