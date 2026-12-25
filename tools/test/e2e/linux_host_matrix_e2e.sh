@@ -163,7 +163,7 @@ ensure_reference() {  # $1 = tag  $2 = WxH
 host_start() {  # $1 = tag; $2.. = 额外参数
   local tag="$1"; shift
   HLOG="$OUT/host-$tag.log"
-  "$HOST_BIN" --listen 127.0.0.1:7812 --serve --require-code "$CODE" --print-state \
+  "$HOST_BIN" --listen 127.0.0.1:7812 --serve --require-code "$CODE" \
     --identity-dir "$OUT/id/host-$tag" --instance-dir "$OUT/id/inst-$tag" "$@" > "$HLOG" 2>&1 &
   HOST_PID=$!
   local i

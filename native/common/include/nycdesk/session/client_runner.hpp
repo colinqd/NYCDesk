@@ -387,7 +387,6 @@ struct ClientConfig {
   // 整轮（会话内）超时，不是建立阶段的窗口。默认跟总预算同量级：一条会话既然能在
   // budget.total_ms 内建立起来，给它同样的时间跑完这一轮是唯一不互相打架的口径。
   std::uint32_t timeout_ms{SessionBudget::Default().total_ms};
-  bool print_state{false};
   // 反证模式：发一条 **max_message_bytes + 1** 的消息，断言被本地拒收（InvalidArgument）。
   // 用来证明"上限真的生效"，而不是"上限写在头文件里没人用"。
   bool oversize_probe{false};

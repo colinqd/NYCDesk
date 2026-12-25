@@ -361,7 +361,7 @@ int64_t  nycdesk_texture_create(NycdeskInstance*, int32_t w, int32_t h);  // [sp
 uint64_t nycdesk_texture_shared_handle(NycdeskInstance*);                 // [spec §6.2]
 int32_t  nycdesk_texture_resize(NycdeskInstance*, int32_t w, int32_t h);  // [spec §6.2]
 void     nycdesk_texture_release(NycdeskInstance*);                       // [spec §6.2]
-int32_t  nycdesk_texture_set_engine_id(NycdeskInstance*, int64_t engine_texture_id); // [v1 追加]
+int32_t  nycdesk_texture_set_engine_id(NycdeskInstance*, int64_t engine_texture_id); // [v1 追加] ABI 保留的 no-op
 
 // 独立渲染器（不绑定实例）
 NycdeskRenderer nycdesk_renderer_create(void);                            // [v1 追加]
@@ -378,8 +378,9 @@ int32_t         nycdesk_simulate_frame(NycdeskInstance*, int32_t width, int32_t 
   **纹理 token**：单调递增、从 1 开始、`<0` 表示错误（值为 §4 错误码）。
 - token 是 Dart `Texture(textureId:)` 使用的句柄；它**必须在 Flutter 引擎侧先注册**
   （见 §8：v1 未内置注册器，Dart 侧已接线但屏幕不会出现远端画面）。
-- `nycdesk_texture_set_engine_id` 是给嵌入层预留的桥：C++ runner 的 `TextureRegistrar`
-  注册拿到引擎 id 后回填。未调用时 token 即占位 id。
+- `nycdesk_texture_set_engine_id` 是 **ABI 保留的 no-op**：FFI 不消费引擎纹理 id
+  （纹理 token 才是 Dart 侧句柄；引擎 id 由 runner 的 `TextureRegistrar` 注册后直接返回给
+  Dart）。保留导出只为兼容旧调用方，恒返回 OK。
 - `nycdesk_texture_shared_handle` 返回 **legacy DXGI 共享句柄**（`D3D11_RESOURCE_MISC_SHARED` +
   `IDXGIResource::GetSharedHandle`，**不是** NT 句柄），只在 `texture_create/resize` 返回 Ok
   后有效；`resize` 后旧句柄失效。为什么必须是 legacy：Flutter/ANGLE 的
@@ -1002,7 +1003,7 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 
 | 项 | 状态 | 说明 / 解锁条件 |
 |---|---|---|
-| Flutter 引擎侧 `TextureRegistrar` 注册 | **已接通（v1.2 修复）** | `apps/desktop_ui/windows/runner/native_texture_bridge.cpp` 用 `FlutterDesktopTextureRegistrarRegisterExternalTexture` 把共享句柄注册为 GPU surface，引擎 id 经 `nycdesk_texture_set_engine_id` 回填。**关键**：必须用 `kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle` 且句柄是 **legacy DXGI 共享句柄**（`D3D11_RESOURCE_MISC_SHARED` + `IDXGIResource::GetSharedHandle`）；ANGLE 的 `EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE` 用 `OpenSharedResource` 打开，不认 NT 句柄（`SHARED_NTHANDLE`）。曾因用 NT 句柄导致引擎绑定空表面、注册返回正 id 却显示黑屏。 |
+| Flutter 引擎侧 `TextureRegistrar` 注册 | **已接通（v1.2 修复）** | `apps/desktop_ui/windows/runner/native_texture_bridge.cpp` 用 `FlutterDesktopTextureRegistrarRegisterExternalTexture` 把共享句柄注册为 GPU surface，引擎 id 由该注册调用直接返回给 Dart（`nycdesk_texture_set_engine_id` 是 ABI 保留的 no-op）。**关键**：必须用 `kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle` 且句柄是 **legacy DXGI 共享句柄**（`D3D11_RESOURCE_MISC_SHARED` + `IDXGIResource::GetSharedHandle`）；ANGLE 的 `EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE` 用 `OpenSharedResource` 打开，不认 NT 句柄（`SHARED_NTHANDLE`）。曾因用 NT 句柄导致引擎绑定空表面、注册返回正 id 却显示黑屏。 |
 | 可取消常驻会话 | **v1.1 已提供** | `nycdesk_connect_persistent` 循环执行 `RunClient(count=1)` 并在轮次间检查取消标志，`nycdesk_disconnect` 可让线程收敛。边界：每轮重新拨号，不是单连接长流；一轮 `RunClient` 内部的阻塞仍受 `timeout_ms` 约束。persistent 会话设 `config.receive_sec = timeout_ms/1000`，确保 `RunClient` 进入 `RunVideoClient` 收帧分支（否则走 Input 回声模式，视频帧被当回声消息解码失败）。 |
 | 帧就绪通知链（v1.2 起，v1.4 带真实尺寸） | **已提供** | `WinVideoRenderer::Present` 写完共享纹理后 `Flush()` 提交 GPU 工作，再同步触发 `FrameReadyCallback`（带帧宽高）→ FFI event callback 发 `NYCDESK_EVENT_FRAME_READY`（payload = 帧宽高）→ Dart 订阅 → `markFrame`。**帧尺寸是远端分辨率的唯一事实源**：Dart 首次收到（或尺寸变化时）调 `texture_resize` 按真实尺寸重建纹理，再 `unregister` + 重新 `register` 引擎纹理（`resize` 后旧句柄失效），会话页的 letterbox 与点击落点随之改用真实比例。测试/开发可用 `nycdesk_simulate_frame` 灌一帧确定性 BGRA 验证全链路。 |
 | 帧与纹理尺寸不一致 | **已支持（v1.4）** | `Present` 不再对「帧大于纹理」返回 `InvalidArgument`：帧按 `min(纹理宽/帧宽, 纹理高/帧高)` 等比缩进纹理并居中，余下部分刷黑（对称黑边）。这样 1920×1080 远端 + 建纹理时猜的 1280×720 也能**先有画面**，等首帧尺寸到了再重建纹理，此后缩放退化为恒等。 |
