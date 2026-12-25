@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 276 | 50757 |
+| `native/common` | 276 | 50811 |
 | `apps/desktop_ui/lib` | 120 | 33252 |
 | `server/signaling/internal` | 105 | 23149 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2186 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 85 | 11836 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 4 | 332 |
 
-共享合计：**121512** 行。
+共享合计：**121566** 行。
 
 ### 1.2 平台适配层代码
 
@@ -29,15 +29,15 @@
 
 平台合计：**42934** 行。
 
-**复用率 = 121512 / (121512 + 42934) = 73.9%** → PASS（阈值 ≥ 60%）
+**复用率 = 121566 / (121566 + 42934) = 73.9%** → PASS（阈值 ≥ 60%）
 
 > 判定依据：平台层 LOC = 42934，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：29941 / 2018496，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 30277 / 余量 336，input_digest `1d0631ef933d`。
+重复 token：29943 / 2020145，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 30302 / 余量 359，input_digest `e19a61ff2a01`。
 
-诊断口径（额外纳入 Python 工具链）：36441 / 2160642 token，**1.69%**。
+诊断口径（额外纳入 Python 工具链）：36443 / 2162291 token，**1.69%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -63,7 +63,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 276 | 50757 | 共享 |
+| `native/common` | 276 | 50811 | 共享 |
 | `apps/desktop_ui/lib` | 120 | 33252 | 共享 |
 | `server/signaling/internal` | 105 | 23149 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2186 | 共享 |
@@ -73,8 +73,8 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `native/linux_media` | 53 | 8315 | 平台 |
 | `apps/android/app/src/main` | 122 | 18141 | 平台 |
 | `protocol` | 11 | 4379 | 工具/文档（不计入复用率） |
-| `tools` | 132 | 26706 | 工具/文档（不计入复用率） |
-| `tests` | 230 | 41371 | 工具/文档（不计入复用率） |
+| `tools` | 132 | 26728 | 工具/文档（不计入复用率） |
+| `tests` | 231 | 41487 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 15100 行）→ PASS。

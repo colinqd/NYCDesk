@@ -9,6 +9,7 @@
 #ifndef NYCDESK_SESSION_HOST_VIDEO_PIPELINE_HPP_
 #define NYCDESK_SESSION_HOST_VIDEO_PIPELINE_HPP_
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -32,6 +33,7 @@
 #include "nycdesk/media/text_mask.hpp"
 #include "nycdesk/media/viewport_crop.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/session/backpressure.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/transport/send_queue.hpp"
 
@@ -338,6 +340,8 @@ class HostVideoPipeline {
   Status RequestIdrGated(const std::string& reason, std::uint32_t frame_id, bool bypass_gate,
                          bool peer_needs_reference = false);
   Status ReselectCapture(const char* reason);
+  /** 视频道上还没发完的关键帧字节数（反馈门折算积压时扣掉它，见 backpressure.hpp）。 */
+  std::size_t InflightKeyframeBytes() const;
 
  private:
   void ReleaseEncoder();
@@ -491,6 +495,14 @@ class HostVideoPipeline {
   FaultBackoff& capture_backoff;
   FaultBackoff& encoder_backoff;
   media::BitrateBudget& bitrate_budget;
+
+  // 下一帧的字节估计（NYCD-414）：预算放行用它判「这一帧放不放」。上一帧是关键帧时
+  // 不能拿关键帧的大小估下一帧（下一帧几乎必然是 P 帧）—— 低目标下那会让预算在每颗
+  // 关键帧之后拒发整整一秒（2300 kbps 窗口 330 KB，228 KB 关键帧之后 228+228 > 330）。
+  std::uint32_t next_frame_estimate_{4096};
+  std::uint32_t last_p_frame_bytes_{0};
+  bool drained_keyframe_{false};
+  InflightKeyframeTracker keyframe_inflight_;
 
   std::function<void()> print_stats_;
   std::function<void(const char*, bool)> stop_lock_share_;

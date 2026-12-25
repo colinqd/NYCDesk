@@ -115,6 +115,10 @@ void HostVideoPipeline::ApplyAdaptive() {
   std::fflush(stdout);
 }
 
+std::size_t HostVideoPipeline::InflightKeyframeBytes() const {
+  return keyframe_inflight_.InflightBytes(send_queue.stats().video.bytes_sent);
+}
+
 void HostVideoPipeline::ReleaseEncoder() {
   if (video_encoder.encoder != nullptr) {
     video_encoder.encoder->Shutdown();
@@ -446,6 +450,12 @@ void HostVideoPipeline::DrainEncoded() {
       video_live_last_bytes = video_tx_bytes;
     }
     if (packet.keyframe) {
+      // 记下这颗关键帧的在途字节（NYCD-414）：反馈门折算积压时扣掉它。sent_mark 用视频道
+      // 累计已发字节（SendQueue 在每拍 Pump 末尾刷新快照）—— 关键帧没发完之前发出去的
+      // 字节都属于它（FIFO），所以「已发增量」就是它已经送出去的部分。
+      keyframe_inflight_.Record(static_cast<std::uint32_t>(packet.size),
+                                send_queue.stats().video.bytes_sent);
+      drained_keyframe_ = true;
       ++video_tx_keyframes;
       last_idr_us = last_tx_us;
       // 关键帧字节数单独打一行：弱网下"关键帧多大"是判断这条链路能不能出画的第一手数字
@@ -1288,9 +1298,13 @@ void HostVideoPipeline::Pump() {
   // 为什么首帧必须发：主控端此刻还没有任何画面。为什么对端请求的关键帧必须发：
   // 那是它解码器参考链断掉之后的唯一恢复手段，跳过它等于让画面永久定格。
   media::ChangeResult change{};
-  if (config.static_skip && video_encoder.encoder != nullptr) {
+  if (video_encoder.encoder != nullptr) {
     change = change_detector.Analyze(pixels, width, height, stride);
     last_change = change;
+    // 画面实质静止的判定与「跳不跳帧」解耦（NYCD-414）：--no-static-skip 只是不跳帧，
+    // 内容仍然静止；反馈门必须继续冻结自适应，否则静态桌面 30fps 下周期性 IDR 会被
+    // 当成拥塞证据，把目标码率按到地板再触发预算拒发，形成振荡。
+    content_static = change.dirty_area_ratio < media::kContentStaticDirtyRatio;
     if (change.edge_checked) {
       ++edge_recheck_frames;
       // 复核只在「格级判没变」时跑，所以这里的 changed 只可能是复核翻回来的。
@@ -1298,6 +1312,8 @@ void HostVideoPipeline::Pump() {
         ++edge_changed_frames;
       }
     }
+  }
+  if (config.static_skip && video_encoder.encoder != nullptr) {
     const std::uint64_t gate_now_us = clock.NowUs();
     // 静止**不发媒体帧**（Captain 2026-12-01 第 4 条「静止心跳不再发全帧」）。
     //
@@ -1374,7 +1390,6 @@ void HostVideoPipeline::Pump() {
       if (!static_active) {
         // 进静止是**事件**：一行日志，事后才能回答「这 60 秒为什么一个字节没发」。
         static_active = true;
-        content_static = true;
         static_enter_us = skip_now_us;
         static_report_us = skip_now_us;
         std::printf("video_static enter streak=%u cell_threshold=%u after_frames=%llu\n",
@@ -1405,10 +1420,6 @@ void HostVideoPipeline::Pump() {
                                      !change_detector.static_mode() || viewport_refresh_pending;
     if (static_active && static_really_ended) {
       static_active = false;
-      // 「变化才恢复」的判据是**脏区有多大**，不是"有没有变化"：光标移动、插入符闪烁、
-      // 托盘小动效都会让静止判定退出，而画面在用户眼里一动不动。2% 屏是分界：一块光标
-      // （现场 32x16@720,448 = 0.08%）远低于它，换窗口/滚动/打字整行都在它之上。
-      content_static = change.dirty_area_ratio < media::kContentStaticDirtyRatio;
       const std::uint64_t silent_ms =
           last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
       // 字段名按产品口径写全（dirty_*）：这行是「静止了多久 + 哪里在变」的唯一现场，
@@ -1593,19 +1604,20 @@ void HostVideoPipeline::Pump() {
 
   // 超出码率预算就不发这一帧。为什么在编码之前判：编了再丢是白花 CPU，而且帧率也不会降。
   // 为什么必须在这里判：编码器自己在不可压内容上根本不执行码控（BitrateBudget 头注释的实测）。
-  if (!bitrate_budget.TryAdmit(clock.NowUs() / 1000ull, last_frame_bytes)) {
+  if (!bitrate_budget.TryAdmit(clock.NowUs() / 1000ull, next_frame_estimate_)) {
     ++frames_skipped_budget;
     if (from_capture) {
       (void)capture->Release(&frame);
     }
     // 每 30 次打一行：这是'目标码率真的在管住实际输出'的唯一直接证据，但不能刷屏。
     if (frames_skipped_budget % 30u == 1u) {
-      std::printf("video_budget refused=%llu cap_kbps=%u target_kbps=%u last_frame_bytes=%u"
-                  "%c",
+      std::printf("video_budget refused=%llu cap_kbps=%u target_kbps=%u last_frame_bytes=%u "
+                  "estimate=%u%c",
                   static_cast<unsigned long long>(frames_skipped_budget),
                   static_cast<unsigned>(bitrate_budget.cap_kbps()),
                   static_cast<unsigned>(bitrate_budget.target_kbps()),
-                  static_cast<unsigned>(last_frame_bytes), 10);
+                  static_cast<unsigned>(last_frame_bytes),
+                  static_cast<unsigned>(next_frame_estimate_), 10);
       std::fflush(stdout);
     }
     return;
@@ -1659,23 +1671,30 @@ void HostVideoPipeline::Pump() {
   encoder_streamed = true;
   // 这一帧真的编码了（并且马上要发出去）：把它的亮度格记为基线。
   // 注意顺序 —— 必须在 Encode 成功之后，否则「编码失败被跳过」的那些帧会污染基线，
-  // 下次明明该发的变化会被判成没变。
-  if (config.static_skip) {
-    change_detector.Commit();
-  }
+  // 下次明明该发的变化会被判成没变。--no-static-skip 下也要 Commit：Analyze 每帧都跑，
+  // 基线不跟着走的话脏区会一直相对第一帧，content_static 再也回不到静止。
+  change_detector.Commit();
   // 这一帧已经带上了新计划的内容：清掉「必须发一帧」的标记。放在 Encode 成功之后，
   // 编码失败/被丢帧时它仍然挂着，下一拍会重试。
   viewport_refresh_pending = false;
   ++video_frame_index;
+  drained_keyframe_ = false;
   DrainEncoded();
   // 按**真实**字节数记账：估计值只用来判'放不放行'，账只记一次。
-  bitrate_budget.Commit(clock.NowUs() / 1000ull,
-                        static_cast<std::uint32_t>(frame_wire_bytes > 0xFFFFFFFFull
-                                                          ? 0xFFFFFFFFull
-                                                          : frame_wire_bytes));
-  last_frame_bytes = static_cast<std::uint32_t>(frame_wire_bytes > 0xFFFFFFFFull
-                                                     ? 0xFFFFFFFFull
-                                                     : frame_wire_bytes);
+  const std::uint32_t frame_bytes = static_cast<std::uint32_t>(
+      frame_wire_bytes > 0xFFFFFFFFull ? 0xFFFFFFFFull : frame_wire_bytes);
+  bitrate_budget.Commit(clock.NowUs() / 1000ull, frame_bytes);
+  last_frame_bytes = frame_bytes;
+  // 下一帧的字节估计（NYCD-414）：关键帧之后下一帧几乎必然是 P 帧，拿关键帧大小估下一帧
+  // 会让低目标下的预算拒发整整一秒（2300 kbps 窗口 330 KB，228 KB 关键帧之后
+  // 228+228 > 330 → 30 帧全拒 → video_stall）。用上一颗 P 帧的大小估；估小了最多超一帧，
+  // 下一帧立刻被窗口挡住（BitrateBudget 头注释的既有口径）。
+  if (drained_keyframe_) {
+    next_frame_estimate_ = last_p_frame_bytes_ > 0 ? last_p_frame_bytes_ : 4096u;
+  } else {
+    last_p_frame_bytes_ = frame_bytes;
+    next_frame_estimate_ = frame_bytes;
+  }
   frame_wire_bytes = 0;
 }
 
