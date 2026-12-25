@@ -135,8 +135,6 @@ inline void ReleaseMf() noexcept {
 // ---------------------------------------------------------------------------
 // 同步 MFT 选型
 // ---------------------------------------------------------------------------
-// 优先 SYNCMFT|SORTANDFILTER（ProcessInput/ProcessOutput 不需要事件循环）；个别系统上该
-// 过滤会返回 0 个，回退 ALL（文档明确 SORTANDFILTER 不能与 ALL 组合，所以回退只带 ALL）。
 // 激活失败逐个尝试，直到拿到一个实例；所有 IMFActivate 与枚举数组都要释放。
 // 带显式枚举标志的版本。硬件编码器必须用 MFT_ENUM_FLAG_HARDWARE 枚举：
 // 不带这个标志时 MFTEnumEx 返回的是系统默认（通常是软件 MFT），"硬件"就只是日志里的一句话。
@@ -196,45 +194,19 @@ inline Status ActivateSyncTransformWithFlags(REFGUID category, const GUID& input
   return out->Get() != nullptr ? Status::Ok : Status::NotSupported;
 }
 
+// 优先 SYNCMFT|SORTANDFILTER（ProcessInput/ProcessOutput 不需要事件循环）；个别系统上该
+// 过滤会返回 0 个，回退 ALL（文档明确 SORTANDFILTER 不能与 ALL 组合，所以回退只带 ALL）。
 inline Status ActivateSyncTransform(REFGUID category, const GUID& input_subtype, const GUID& output_subtype,
                                     ComPtr<IMFTransform>* out) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
-  out->Reset();
-  MFT_REGISTER_TYPE_INFO input_info{MFMediaType_Video, input_subtype};
-  MFT_REGISTER_TYPE_INFO output_info{MFMediaType_Video, output_subtype};
-
-  IMFActivate** activations = nullptr;
-  UINT32 count = 0;
-  HRESULT hr = ::MFTEnumEx(category, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &input_info,
-                           &output_info, &activations, &count);
-  if (FAILED(hr) || count == 0) {
-    if (activations != nullptr) {
-      ::CoTaskMemFree(activations);
-      activations = nullptr;
-    }
-    count = 0;
-    hr = ::MFTEnumEx(category, MFT_ENUM_FLAG_ALL, &input_info, &output_info, &activations, &count);
+  const Status preferred = ActivateSyncTransformWithFlags(
+      category, input_subtype, output_subtype, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, out);
+  if (IsOk(preferred)) {
+    return preferred;
   }
-  if (FAILED(hr) || activations == nullptr || count == 0) {
-    if (activations != nullptr) {
-      ::CoTaskMemFree(activations);
-    }
-    return Status::NotSupported;
-  }
-
-  for (UINT32 index = 0; index < count && out->Get() == nullptr; ++index) {
-    IMFTransform* raw = nullptr;
-    if (SUCCEEDED(activations[index]->ActivateObject(IID_PPV_ARGS(&raw))) && raw != nullptr) {
-      out->Attach(raw);
-    }
-  }
-  for (UINT32 index = 0; index < count; ++index) {
-    activations[index]->Release();
-  }
-  ::CoTaskMemFree(activations);
-  return out->Get() != nullptr ? Status::Ok : Status::NotSupported;
+  return ActivateSyncTransformWithFlags(category, input_subtype, output_subtype, MFT_ENUM_FLAG_ALL, out);
 }
 
 // 同步用法开关。`reject_async=true` 时**不接受异步 MFT**（编码器走这一条）；默认 false

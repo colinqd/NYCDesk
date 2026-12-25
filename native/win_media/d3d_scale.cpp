@@ -102,9 +102,8 @@ Status D3dFrameDownscaler::EnsureProcessor(ID3D11Device* device, std::uint32_t i
   output_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
   output_desc.SampleDesc.Count = 1;
   output_desc.Usage = D3D11_USAGE_DEFAULT;
-  // RENDER_TARGET 是输出视图的硬要求（CreateVideoProcessorOutputView 的原话），
-  // SHADER_RESOURCE 留给「以后直接从这块表面做 GPU 色彩转换」—— 现在没人用它。
-  output_desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  // RENDER_TARGET 是输出视图的硬要求（CreateVideoProcessorOutputView 的原话）。
+  output_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
   // 纹理属于**设备**，不属于视频设备接口（ID3D11VideoDevice 上只有视图与处理器的入口）。
   hr = device->CreateTexture2D(&output_desc, nullptr, output_.ReleaseAndGetAddressOf());
   if (FAILED(hr) || output_ == nullptr) {

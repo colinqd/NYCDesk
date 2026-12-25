@@ -687,7 +687,6 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
     }
     // max_bitrate_kbps / prefer_hardware / use_udp 属于编码与传输，本交付不涉及，故不应用。
     initialized_ = true;
-    running_ = false;
     return Status::Ok;
   }
 
@@ -695,13 +694,10 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
     if (!initialized_) {
       return Status::InvalidArgument;
     }
-    // 捕获会话是在 capture().Init(request) 里启动的（契约如此），Start 只翻转运行标志。
-    running_ = true;
     return Status::Ok;
   }
 
   Status Stop() override {
-    running_ = false;
     capture_.Shutdown();
     wake_lock_.reset();
     // Stop 之后必须保证「本地没有残留按键」：错误要上报，不能吞
@@ -735,7 +731,7 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
   Status RequestKeyframe(KeyframeReason reason) override {
     // 没有编码器就没有关键帧可请求。返回 NotSupported 而不是假 Ok：假 Ok 会让上层
     // 「花屏 → 请求关键帧」的逻辑永远得不到响应，表现为偶发花屏永不恢复，而日志全是成功。
-    last_keyframe_reason_ = reason;
+    (void)reason;
     return Status::NotSupported;
   }
 
@@ -794,9 +790,6 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
     wake_lock_.reset();
   }
 
-  bool running() const noexcept { return running_; }
-  KeyframeReason last_keyframe_reason() const noexcept { return last_keyframe_reason_; }
-
  private:
   void NoteCapture(Status status) {
     if (IsOk(status)) {
@@ -837,8 +830,6 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
   std::optional<SessionWakeLock> wake_lock_;
   WinInput input_;
   bool initialized_{false};
-  bool running_{false};
-  KeyframeReason last_keyframe_reason_{KeyframeReason::Start};
 
   std::uint64_t frames_captured_{0};
   std::uint64_t dropped_frames_{0};

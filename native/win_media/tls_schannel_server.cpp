@@ -35,6 +35,7 @@
 #include "nycdesk/transport/stored_identity_file.hpp"
 #include "tls_schannel_server_core.hpp"
 #include "tls_schannel_stream.hpp"
+#include "win_text.hpp"
 
 namespace nycdesk {
 namespace transport {
@@ -46,20 +47,6 @@ using tls_detail::ReadOutcome;
 using tls_detail::ReadRecord;
 using tls_detail::SendAll;
 using tls_detail::SpkiSha256;
-
-
-std::wstring WideFromUtf8(const std::string& text) {
-  if (text.empty()) {
-    return std::wstring();
-  }
-  const int needed = ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
-  if (needed <= 0) {
-    return std::wstring();
-  }
-  std::wstring wide(static_cast<std::size_t>(needed), L'\0');
-  (void)::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), wide.data(), needed);
-  return wide;
-}
 
 // 凭据失效时的现场：证书的密钥容器名 + 私钥还能不能拿到。
 //
@@ -129,7 +116,7 @@ bool LoadCertificateFromPfx(const std::string& path, const std::string& password
   CRYPT_DATA_BLOB pfx{};
   pfx.cbData = static_cast<DWORD>(blob.size());
   pfx.pbData = blob.data();
-  HCERTSTORE store = ::PFXImportCertStore(&pfx, WideFromUtf8(password).c_str(), import_flags);
+  HCERTSTORE store = ::PFXImportCertStore(&pfx, win::WideFromUtf8(password).c_str(), import_flags);
   if (store == nullptr) {
     std::fprintf(stderr, "tls: PFXImportCertStore 失败（0x%08lX；密码错或文件不是 PKCS#12）\n", ::GetLastError());
     return false;

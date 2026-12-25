@@ -433,7 +433,6 @@ class WgcCapture final : public CaptureBackend {
   // 三条路按需选：只是裁 → CopySubresourceRegion（逐像素精确）；要缩 → 视频处理器；
   // 都没有 → 整帧读回（与改前逐字节一致）。
   FrameGeometry geometry_{};           // 最近一次请求（region 全 0 = 整帧；out 为 0 = 不缩放）
-  bool geometry_active_{false};        // 上一次 Acquire 是否真的按 geometry_ 交了帧
   bool gpu_scale_failed_{false};       // 视频处理器不可用（一次判定）：之后不再试，直说 NotSupported
   bool gpu_scale_reported_{false};     // 诊断行只打一次，逐帧打会把 stderr 灌满
   std::unique_ptr<D3dFrameDownscaler> gpu_;
@@ -469,7 +468,6 @@ class DxgiCapture final : public CaptureBackend {
   ComPtr<IDXGIOutputDuplication> duplication_;
   std::uint32_t display_id_{0};
   bool access_lost_{false};
-  bool pending_release_{false};
 
   StagingReader reader_;
   std::vector<std::uint8_t> buffer_;
