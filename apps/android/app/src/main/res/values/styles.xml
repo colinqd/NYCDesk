@@ -13,11 +13,4 @@
         <item name="android:colorControlActivated">@color/nyc_primary</item>
         <item name="android:textColorPrimary">@color/nyc_text</item>
     </style>
-
-    <!-- 页面卡片：白底、圆角 10、1dp 描边（阴影由 elevation 给，形状本身不画阴影）。 -->
-    <style name="NycCard">
-        <item name="android:background">@drawable/bg_card</item>
-        <item name="android:orientation">vertical</item>
-        <item name="android:padding">@dimen/nyc_space_card_pad</item>
-    </style>
 </resources>

@@ -49,7 +49,7 @@ class PunchLoopTest {
      * 扮演对端：收到 probe 后，从 [Reply.from] 的地址回一条自己的 probe（token 是它自己的轮次）
      * 与一条 ack（原样回带收到的 token）。
      */
-    private fun peerAnswers(io: ScriptedIo, clock: FakeClock, reply: Reply = Reply()) {
+    private fun peerAnswers(io: ScriptedIo, reply: Reply = Reply()) {
         val ackFrom = reply.ackFrom ?: reply.from
         var peerRound = 0
         io.onSend = { sent ->
@@ -93,7 +93,7 @@ class PunchLoopTest {
     fun coneToConePunches() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, Reply(delayMs = 40))
+        peerAnswers(io, Reply(delayMs = 40))
         val punch = loop(io, clock)
         assertEquals(PunchState.Punched, punch.run())
         assertEquals("203.0.113.77:51000", punch.reason.substringAfter("peer=").substringBefore(' '))
@@ -143,7 +143,7 @@ class PunchLoopTest {
     fun probeAndAckFromDifferentAddressesIsNotSuccess() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, Reply(from = PEER_LOCAL, ackFrom = PEER_OBSERVED))
+        peerAnswers(io, Reply(from = PEER_LOCAL, ackFrom = PEER_OBSERVED))
         val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
         assertEquals(PunchState.Failed, punch.run())
         assertEquals(PunchFailure.Timeout, punch.currentFailure)
@@ -163,7 +163,7 @@ class PunchLoopTest {
     fun singleAckIsNotEnough() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, Reply(ackRounds = 1))
+        peerAnswers(io, Reply(ackRounds = 1))
         val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
         assertEquals(PunchState.Failed, punch.run())
         assertEquals(1, punch.stats.acksReceived)
@@ -180,7 +180,7 @@ class PunchLoopTest {
     fun ackAloneIsNotEnough() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, Reply(probe = false))
+        peerAnswers(io, Reply(probe = false))
         val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
         assertEquals(PunchState.Failed, punch.run())
         assertEquals(PunchFailure.Timeout, punch.currentFailure)
@@ -250,7 +250,7 @@ class PunchLoopTest {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
         val symmetricPeer = PunchAddress("203.0.113.99", 60222)
-        peerAnswers(io, clock, Reply(delayMs = 20, from = symmetricPeer))
+        peerAnswers(io, Reply(delayMs = 20, from = symmetricPeer))
         val punch = loop(io, clock)
         assertEquals(PunchState.Punched, punch.run())
         assertEquals(1, punch.stats.peerReflexiveTargets)
@@ -357,7 +357,7 @@ class PunchLoopTest {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
         // 只从"本机地址"那条路回包；observed 方向一个包都不回来（NAT 回环被丢）。
-        peerAnswers(io, clock, Reply(from = PEER_LOCAL))
+        peerAnswers(io, Reply(from = PEER_LOCAL))
         val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
         assertEquals(PunchState.Punched, punch.run())
         assertTrue(punch.currentTargets.contains(PEER_LOCAL))
@@ -374,7 +374,7 @@ class PunchLoopTest {
     fun absentLocalAddressFallsBackToObservedOnly() {
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock)
+        peerAnswers(io)
         val punch = loop(io, clock, peer = peer(local = PunchAddress("", 0)))
         assertEquals(PunchState.Punched, punch.run())
         assertEquals(1, punch.currentTargets.size)
@@ -395,7 +395,7 @@ class PunchLoopTest {
 
         val clock = FakeClock()
         val io = ScriptedIo(clock)
-        peerAnswers(io, clock, Reply(delayMs = 100))
+        peerAnswers(io, Reply(delayMs = 100))
         val punch = loop(io, clock)
         assertEquals(PunchState.Punched, punch.run())
         assertTrue("rtt 必须是量出来的：${punch.stats.rttMs}", punch.stats.rttMs in 90..110)

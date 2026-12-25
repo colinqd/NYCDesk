@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import com.nycdesk.app.input.GestureVerdict
 import com.nycdesk.app.input.TouchGestureTracker
 import java.util.Locale
 import kotlin.math.hypot

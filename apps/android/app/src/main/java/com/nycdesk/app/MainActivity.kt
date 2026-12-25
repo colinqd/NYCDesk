@@ -25,23 +25,19 @@ import java.util.concurrent.*
 import java.util.concurrent.atomic.*
 
 /**
- * NYCDesk Android 主控端入口。
+ * NYCDesk Android 入口（主控端与被控端共用）。
  *
- * 真实链路（本阶段新增）：
- *   1) [SignalingClient] 连信令服务器：TCP + TLS 1.3 + devcert SPKI pin 校验；
- *   2) ping/ping_reply 确认协议口径 → lookup(配对码) 拿被控端 candidates；
- *   3) [SessionClient] 连 candidate 的 P2P 通道：`[u32 LE][裸 JSON]` 帧发 session.input
- *      （x_norm/y_norm 0..10000，复用 [InputPadView] + InputMapper），读 echo 验证对端解码；
- *      会话层是裸 JSON（无 {id,body} 信封），与 native codec EncodeInput 逐字段对齐。
- *   4) 可选 SRP-6a：若 intent 带 srp_code（对端 --require-code），在 P2P 建立后、输入前跑
- *      hello→challenge→response→start(M2 验证)；走信令的默认路径不握手（配对码只做 lookup）。
+ * 主控端：直连（[DirectLink]）或经信令服务器（[SignalingClient]）建立会话；会话通道是
+ * TLS 1.3 + SRP-6a（[SessionClient]），承载视频/摄像头/音频、键鼠与文本输入、剪贴板、
+ * 文件传输与文件管理、远程解锁与锁屏控制。
+ * 被控端：前台服务 + [HostEngine] 监听端口（直连）或注册到信令服务器，推屏幕画面、
+ * 接收输入注入；摄像头/音频请求按能力如实回绝。
  *
  * 纪律：
- *   - 画面解码本轮做不到真实能力，UI 上显式标注 PARTIAL，不伪造成功；
+ *   - 能力位如实上报（如被控端麦克风/摄像头未交付时 `AUDIO_SUPPORTED=false`），不伪造成功；
  *   - "界面预览（模拟）"始终标注为模拟，不建连接、不发包；
  *   - 连接失败如实写入 errorText，不显示假的"已连接"；
- *   - 界面结构是「角色 × 连接方式」，判断集中在 [ConnectScreen]（纯 Kotlin）：主控端可用的只有
- *     信令服务器；直连与被控端在 Android 端标成「本端暂不支持」，不画假入口（docs/ui-ia.md §4）。
+ *   - 界面结构是「角色 × 连接方式」，判断集中在 [ConnectScreen]（纯 Kotlin）。
  *
  * 本文件只留状态字段、生命周期、事件接线与 `isXxxInitialized` 转发；按内聚拆出的扩展函数在
  * 同包的 `MainActivity*.kt`（Camera / ClipboardFiles / Connect / Dialogs / Dock / Input / Pages /
@@ -222,11 +218,6 @@ class MainActivity : Activity() {
 
     /** `host_audio` 的 seq 是必填回显键；每次请求自增（被控端只拿它对应回执）。 */
     private var hostAudioSeq: Long = 0
-
-    // 被控端外放静音（schema_rev 29）：null = 还没收到过真实状态（界面必须显示"未知"）。
-    internal var hostAudioMuted: Boolean? = null
-    internal var hostAudioUnsupported: Boolean = false
-    internal var hostAudioLastMessage: String = ""
 
     /**
      * 远端音频的播放器（schema_rev 24）：自己的线程、自己的抖动缓冲。
@@ -1239,7 +1230,7 @@ class MainActivity : Activity() {
     internal val CAMERA_WATCH_TICK_MS = 1_000L
 
     private fun wireEvents() {
-        // 角色卡片与方式按钮的点击监听在创建时各自挂好（它们只改一个值，见 showRole/switchMode）。
+        // 角色卡片与方式按钮的点击监听在创建时各自挂好（它们只改一个值，见 switchMode）。
         listOf(connectStringInput).forEach { field ->
             field.addTextChangedListener(AfterTextChanged {
                 errorText.visibility = View.GONE
@@ -1594,9 +1585,6 @@ class MainActivity : Activity() {
     /// 上一次打进日志的几何读数（只在变化时打，避免每帧刷屏）。
     internal var loggedGeometry: String = ""
 
-    /** 最近一次由被控端回报的服务状态说明（仅用于对话框，不进状态机）。 */
-    internal var remoteServiceReason: String = ""
-
     /**
      * 五条通道的发送端：媒体两路直接交给会话（与底栏同一个发送实现），
      * 画面与文件是本地界面动作（没有对应的协议消息，见报告里的协议缺口）。
@@ -1726,18 +1714,6 @@ class MainActivity : Activity() {
         inputExecutor.shutdownNow()
         fileIo.shutdownNow()
         super.onDestroy()
-    }
-
-    /** 切角色。界面只记「现在选了谁」，具体摆什么由 [renderScreen] 按 [ConnectScreen.plan] 决定。 */
-    /**
-     * 切角色：在新骨架里角色由页面表达（主控端页 / 被控端页），所以这就是一次切页。
-     *
-     * 保留这个入口是因为自动化与 intent 预填只认识「角色」，不该逼它们记页面枚举。
-     */
-    private fun showRole(role: ConnectScreen.Role) {
-        showPage(
-            if (role == ConnectScreen.Role.CONTROLLED) AppShell.Page.CONTROLLED else AppShell.Page.CONTROLLER,
-        )
     }
 
     // 拆分后扩展函数访问不到 lateinit 的 backing field（`::field.isInitialized` 只能在类内写），

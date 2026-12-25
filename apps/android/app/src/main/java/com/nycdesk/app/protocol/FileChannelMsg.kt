@@ -19,7 +19,6 @@ object FileChannelMsg {
     const val FILE_CHANNEL: Int = 59
     const val FILE_CHANNEL_HELLO: Int = 60
     const val FILE_CHANNEL_READY: Int = 61
-    const val FILE_RESUME: Int = 62
     const val FILE_TASK_STATUS: Int = 63
     const val FILE_TASK_CONTROL: Int = 64
 

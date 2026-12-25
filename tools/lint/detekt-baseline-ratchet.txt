@@ -12,4 +12,6 @@
 # 条目失效，删条目 → 283 - 1 = 282。
 # NYCD-371：MainActivity 拆分后 27 条 MainActivity 存量告警（LongMethod/Cyclomatic/ComplexCondition/
 # LongParameterList/SwallowedException/UnusedImports）随搬移 + @Suppress 消失，删条目 → 282 - 27 = 255。
-255
+# NYCD-409（复审 §3 死代码清理）：删 32 条 Unused*（死代码/死 import/测试死代码/故意参数加 @Suppress）
+# + 5 条源码已改动的过期条目，删条目 → 255 - 37 = 218。
+218

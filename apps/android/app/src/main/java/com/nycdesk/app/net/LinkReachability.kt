@@ -71,10 +71,6 @@ object LinkReachability {
         else Verdict(Kind.CrossLinkPrivate, REASON_CROSS_LINK_PRIVATE)
     }
 
-    /** 本机这些链路信息里，有没有一条能证明"候选与我在同一网段"。 */
-    fun sameLink(addr: String, local: List<CandidateRouting.Local>): Boolean =
-        classify(addr, local).kind == Kind.SameLink
-
     private fun classifyV6(text: String, local: List<CandidateRouting.Local>): Verdict {
         val ip = parseIpv6(text) ?: return Verdict(Kind.Unknown, REASON_UNKNOWN)
         if (isLoopbackV6(ip)) {

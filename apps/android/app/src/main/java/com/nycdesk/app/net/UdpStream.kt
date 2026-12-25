@@ -86,7 +86,7 @@ class UdpStream(
                 outOfOrderBuffered, foreignDatagrams, bytesSent, bytesReceived, rtoFires,
                 // 未确认 = 还没被（累计或 SACK）确认的片；被 SACK 标过的片仍占序号但已经确认过，
                 // 算进"在途"会让调用方以为窗口还满着（那是 native 同一条判据）。
-                fastRetransmits, cwnd.toInt(), rtoMs, recvNext, inflight.values.count { !it.acked },
+                fastRetransmits, recvNext, inflight.values.count { !it.acked },
             )
         }
 
@@ -140,7 +140,7 @@ class UdpStream(
         synchronized(lock) {
             if (closed) return
             for (datagram in batch) handle(datagram, now)
-            sendAckIfPending(now)
+            sendAckIfPending()
             maybeRetransmit(now)
             sendSegments(now)
             rxBytes.trimToSize()
@@ -248,9 +248,9 @@ class UdpStream(
         if (cwnd > MAX_CWND) cwnd = MAX_CWND
     }
 
-    private fun sendAckIfPending(now: Long) {
+    private fun sendAckIfPending() {
         if (!ackPending) return
-        sendDatagram(null, now, 0)
+        sendDatagram(null, 0)
         ackPending = false
     }
 
@@ -270,7 +270,7 @@ class UdpStream(
         val key = inflight.keys.firstOrNull() ?: return
         val segment = inflight[key] ?: return
         segment.lastSentMs = now
-        sendDatagram(segment.data, now, key)
+        sendDatagram(segment.data, key)
         segmentsRetransmitted += 1
     }
 
@@ -289,14 +289,14 @@ class UdpStream(
             nextSeq += 1
             txOffset += size
             val segment = SentSegment(payload, now)
-            sendDatagram(payload, now, seq)
+            sendDatagram(payload, seq)
             inflight[seq] = segment
             sent += 1
         }
     }
 
     /** 发一条数据报：20 字节头 + 可选载荷。payload 为空 = 纯确认。 */
-    private fun sendDatagram(payload: ByteArray?, now: Long, seq: Long) {
+    private fun sendDatagram(payload: ByteArray?, seq: Long) {
         val header = P2pWire.encodeStreamHeader(ticket, seq, recvNext, buildAckBits())
         val datagram = if (payload == null) header else header + payload
         io.send(datagram, peer.host, peer.port)
@@ -379,8 +379,6 @@ data class UdpStreamStats(
     val bytesReceived: Long = 0,
     val rtoFires: Long = 0,
     val fastRetransmits: Long = 0,
-    val cwndSegments: Int = 0,
-    val rtoCurrentMs: Long = 0,
     val rxWaitingFor: Long = 0,
     val txUnacked: Int = 0,
 )

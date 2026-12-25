@@ -1,3 +1,5 @@
+@file:Suppress("UnusedParameter") // 与 debug 源集保持同一签名；参数在生产实现里没有用途。
+
 package com.nycdesk.app.net
 
 /**

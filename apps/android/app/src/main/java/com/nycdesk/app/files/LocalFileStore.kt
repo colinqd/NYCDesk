@@ -29,9 +29,6 @@ private fun validateFmBaseName(raw: String): String {
     return name
 }
 
-private fun canonicalOrAbsolute(file: File): String =
-    runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-
 /**
  * 与 Android UI 无关的本机文件存储层。
  * 复制先写同目录 staging 文件，完整成功后才替换目标；取消或失败不会截断原目标。
@@ -93,8 +90,8 @@ class LocalFileStore {
         if (target.exists() && target.isDirectory != source.isDirectory) {
             throw IllegalArgumentException("同名目标与源文件类型不同，不能直接覆盖；请改名或先移除目标")
         }
-        val sourcePath = canonicalOrAbsolute(source)
-        val targetPath = canonicalOrAbsolute(target)
+        val sourcePath = fmRealPath(source)
+        val targetPath = fmRealPath(target)
         require(targetPath != sourcePath) {
             "目标和源是同一个位置：换一个目录，或在冲突里选「重命名」"
         }

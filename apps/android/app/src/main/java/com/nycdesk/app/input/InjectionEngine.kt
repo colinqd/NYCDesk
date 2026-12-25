@@ -2,7 +2,6 @@ package com.nycdesk.app.input
 
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * 输入注入的**决策层**：把手势事件合并成一条 gesture、把按键翻译成文字/全局动作。
@@ -75,7 +74,7 @@ class InjectionEngine(
     }
 
     /**
-     * 鼠标键：取值与 `net/host/HostInput.BUTTON_*` 相同（0..5，不是 `MotionEvent` 的位掩码）。
+     * 鼠标键：取值与 `net/host/HostInput.BUTTON_*` 相同（0..2，不是 `MotionEvent` 的位掩码）。
      *
      * 无障碍手势只有「触摸」这一种语义，所以这里只能给按键一个有意义的映射：
      * 左键 = 普通点击/拖动，右键 = 长按（Android 的上下文菜单手势），其余键无法表达、返回 false。
@@ -84,9 +83,6 @@ class InjectionEngine(
         const val NONE = 0
         const val LEFT = 1
         const val RIGHT = 2
-        const val MIDDLE = 3
-        const val X1 = 4
-        const val X2 = 5
     }
 
     /** 按键动作：取值与 `net/host/HostInput.KEY_*` 相同（0=按下，1=抬起，2=文本）。 */

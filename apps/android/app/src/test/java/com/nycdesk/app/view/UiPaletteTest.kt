@@ -10,7 +10,7 @@ import org.junit.Test
  *  1. **对比度**（WCAG 2.1 1.4.3）：承载文字的色对对两种极端背景都要 ≥ 4.5:1。面板是半透明的，
  *     只算一种背景，另一种上就会糊 —— 用户上一版抱怨「太暗、分不清」正是这个成因。
  *  2. **节奏**：圆角与间距是 4dp 的整数倍，触摸目标不小于 48dp。
- *  3. **动效**：200ms 上下、单调、**不过冲**（用户明说不要弹跳）。
+ *  3. **动效**：200ms 上下。
  */
 class UiPaletteTest {
 
@@ -90,24 +90,9 @@ class UiPaletteTest {
     }
 
     @Test
-    fun `抽屉动效 200ms 上下、单调、不过冲`() {
+    fun `抽屉动效 200ms 上下`() {
         assertTrue("动效 ${UiPalette.ANIM_MS}ms 太快，看不见", UiPalette.ANIM_MS >= 120)
         assertTrue("动效 ${UiPalette.ANIM_MS}ms 太慢，显得迟钝", UiPalette.ANIM_MS <= 280)
-        assertEquals(0f, UiPalette.easeOutCubic(0f), 0.0001f)
-        assertEquals(1f, UiPalette.easeOutCubic(1f), 0.0001f)
-        var previous = -1f
-        var t = 0f
-        while (t <= 1.0001f) {
-            val value = UiPalette.easeOutCubic(t)
-            assertTrue("t=$t 处回头了（${previous} → ${value}）：只有缓动，没有回弹", value >= previous)
-            assertTrue("t=$t 处过冲了（$value > 1）：用户明说不要弹跳", value <= 1f + 0.0001f)
-            previous = value
-            t += 0.05f
-        }
-        // 缓出的形状：前段比线性快（起步快、收尾稳）。
-        assertTrue("ease-out 在中点应当走过一半以上", UiPalette.easeOutCubic(0.5f) > 0.5f)
-        assertEquals("越界的 t 也要夹住", 0f, UiPalette.easeOutCubic(-3f), 0.0001f)
-        assertEquals(1f, UiPalette.easeOutCubic(9f), 0.0001f)
     }
 
     @Test

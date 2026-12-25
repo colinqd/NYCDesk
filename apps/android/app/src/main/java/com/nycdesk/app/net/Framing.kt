@@ -44,7 +44,6 @@ class FrameReader(private val maxMessageBytes: Int = Framing.MAX_MESSAGE_BYTES) 
     private var brokenFlag = false
 
     val broken: Boolean get() = brokenFlag
-    val bufferedBytes: Int get() = buffer.size
 
     fun feed(chunk: ByteArray): List<ByteArray> {
         if (brokenFlag) return emptyList()

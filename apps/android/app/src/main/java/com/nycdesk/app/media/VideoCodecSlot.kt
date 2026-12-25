@@ -1,7 +1,5 @@
 package com.nycdesk.app.media
 
-import android.view.Surface
-
 /**
  * 一个**已经启动**的编码器实例。生产实现是 MediaCodec（[H264SurfaceCodec]），
  * 单测里是可数的假件——「降规格真的重建了编码器」这条断言只能靠这里的开/关计数来钉。

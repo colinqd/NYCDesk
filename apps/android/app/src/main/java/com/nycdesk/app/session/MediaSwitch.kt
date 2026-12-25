@@ -1,5 +1,7 @@
 package com.nycdesk.app.session
 
+import com.nycdesk.app.protocol.AudioMsg
+
 /**
  * 摄像头 / 麦克风两个开关的状态与文案（纯 Kotlin，零 `android.*` 依赖，JVM 单测钉死）。
  *
@@ -226,9 +228,9 @@ class MediaSwitch(val kind: MediaKind) {
         "CAMERA_NO_DEVICE" -> "被控端没有可用摄像头（或设备已被拔掉）"
         "CAMERA_BUSY" -> "被控端的摄像头被别的程序占用，请关掉它再试"
         "CAMERA_DENIED" -> deniedHint()
-        "AUDIO_NO_DEVICE" -> "被控端没有可用的麦克风（或设备已被拔掉）"
-        "AUDIO_BUSY" -> "被控端的麦克风被别的程序独占，请关掉它再试"
-        "AUDIO_DENIED" -> deniedHint()
+        AudioMsg.ERROR_NO_DEVICE -> "被控端没有可用的麦克风（或设备已被拔掉）"
+        AudioMsg.ERROR_BUSY -> "被控端的麦克风被别的程序独占，请关掉它再试"
+        AudioMsg.ERROR_DENIED -> deniedHint()
         else -> if (message.isNotEmpty()) message else "打开" + kindLabel() + "失败（" + errorCode + "）"
     }
 
