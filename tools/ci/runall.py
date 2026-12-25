@@ -31,7 +31,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-import gatelib
+# 被别的脚本按路径加载时（tools/test/ci_encoding_test.py），CI 目录不在 sys.path 上。
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import gatelib  # noqa: E402
 
 
 def _decode_output(value: bytes | str | None) -> str:
@@ -42,7 +46,6 @@ def _decode_output(value: bytes | str | None) -> str:
         return value.decode("utf-8", errors="replace")
     return value
 
-_HERE = Path(__file__).resolve().parent
 REPO_ROOT_DEFAULT = _HERE.parents[1]
 
 # 门禁顺序固定：先卡「有没有抄」，再卡「放错层」，再卡「协议漂移」，再卡「三端表一致」/「日志泄漏」/

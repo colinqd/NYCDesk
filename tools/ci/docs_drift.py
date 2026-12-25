@@ -35,7 +35,11 @@ import re
 import sys
 from pathlib import Path
 
-import gatelib
+# 被别的脚本按路径加载时，CI 目录不在 sys.path 上。
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import gatelib  # noqa: E402
 
 try:
     import tomllib
