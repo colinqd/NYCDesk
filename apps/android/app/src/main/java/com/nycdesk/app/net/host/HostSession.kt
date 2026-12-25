@@ -9,7 +9,6 @@ import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.long
 import com.nycdesk.app.protocol.str
 import java.io.EOFException
-import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
@@ -113,7 +112,6 @@ class HostSession(
     private val dispatcher = HostInputDispatcher(input)
     private val replay = HostReplayWindow()
     private val frameIds = AtomicLong(0)
-    private val totalDropped = AtomicLong(0)
 
     @Volatile private var running = false
     @Volatile private var boundPort = 0
@@ -134,25 +132,17 @@ class HostSession(
     /** 已 accept、尚未收尾的连接（含在途握手）：stop() 要能把它们全部关掉。 */
     private val pendingSockets: MutableSet<SSLSocket> = ConcurrentHashMap.newKeySet()
 
-    var inputErrors: Long = 0L
-        private set
-
     /**
      * 因注入后端**不可用**而被拒的输入条数（无障碍服务没开等）。
      *
-     * 与 [inputErrors] 分开：那是"实现抛异常"，这是"本端根本没人能注入"。混在一起会让
+     * 与"实现抛异常"分开：那是注入代码坏了，这是"本端根本没人能注入"。混在一起会让
      * 「服务没开」看起来像「注入代码坏了」，处置完全不同。
      */
     var inputRejected: Long = 0L
         private set
-    var sentFrames: Long = 0L
-        private set
 
-    val droppedFrames: Long get() = totalDropped.get()
     val boundPortOrZero: Int get() = boundPort
     val isRunning: Boolean get() = running
-    val inputApplied: Long get() = dispatcher.applied
-    val inputDroppedStale: Long get() = dispatcher.droppedStale
 
     init {
         if (normalizedCode.isEmpty()) {
@@ -323,7 +313,6 @@ class HostSession(
             clientSocket = null
             activeQueue = null
             if (writer != null && writer !== Thread.currentThread()) writer.join(WRITER_JOIN_MS)
-            totalDropped.addAndGet(queue?.dropped ?: 0)
             runCatching { frames.stop() }
             input.releaseAll()
         } finally {
@@ -541,8 +530,6 @@ class HostSession(
             dispatcher.dispatch(event, seq)
         } catch (_: Exception) {
             // 注入实现抛异常不能杀会话：断开一次被控的代价远大于"这一次点击没落地"。
-            // 计数由 dispatcher 的调用方（这里）暴露，报告与诊断能看出问题存在。
-            inputErrors++
         }
     }
 
@@ -664,7 +651,6 @@ class HostSession(
                     for (packet in HostMedia.packetize(frame, frameId, timestampMs, displayId = 0)) {
                         wire.send(packet)
                     }
-                    sentFrames++
                 } catch (e: Exception) {
                     noteSessionFailure("发送画面失败：${e.javaClass.simpleName} ${e.message.orEmpty()}".trim())
                     closeClient()

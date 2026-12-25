@@ -12,16 +12,9 @@ import com.nycdesk.app.input.NormalizedPoint
  */
 object Msg {
     // ---- MsgID（schema_rev 4，全局唯一；session 1..12 / signaling 101..112）----
-    const val HELLO: Int = 1
     const val INPUT: Int = 6
     const val TEXT: Int = 12
 
-    /**
-     * session.video_feedback（id=25，schema_rev 18）。会话消息线上是**裸 JSON**（无 envelope），
-     * 对端按「有 recv_bytes + interval_ms」判别，所以这里的键集合就是判据的一部分，
-     * 少一个键对端就认不出来（它会当未知消息忽略，表现为"自适应一直不启用"）。
-     */
-    const val VIDEO_FEEDBACK: Int = 25
     const val SIGNALING_REGISTER: Int = 101
     const val SIGNALING_LOOKUP: Int = 102
     const val SIGNALING_CONNECT: Int = 103

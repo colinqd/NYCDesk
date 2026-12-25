@@ -4,8 +4,8 @@ package com.nycdesk.app.view
  * 连接页的信息架构：角色（主控端/被控端）× 连接方式（直连/信令服务器）。
  *
  * 为什么抽成纯函数：三端要同一套骨架与文案（`docs/ui-ia.md` §3），但每端**今天真的能做什么**
- * 不同 —— Android 目前只能主控 + 信令，桌面端只能直连且能当被控端。把「能力」作为数据传进来，
- * 界面结构就只有一份实现，不会出现「入口画出来了，按下去没人接」的假入口。
+ * 不同 —— 能力由调用方以 [Capability] 传进来（Android 的四条路径见 [Capability.ANDROID]），
+ * 界面结构只有一份实现，不会出现「入口画出来了，按下去没人接」的假入口。
  *
  * 零 `android.*`：JVM 单测直接跑，表驱动断言见 [com.nycdesk.app.view.ConnectScreenTest]。
  */

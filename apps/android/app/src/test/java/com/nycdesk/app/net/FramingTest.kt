@@ -247,14 +247,13 @@ class EndpointConfigTest {
         EndpointConfig.resolve(now, """{"schema":2,"version":1,"endpoints":[],"valid_until":"2027-01-01T00:00:00Z"}""")
     }
 
-    // 持久化：用户层写盘后再读回，重启仍是同一个地址（SharedPreferences 里存的就是这个串）。
+    // 旧版用户层的磁盘形态（只存 host/port）：升级后仍能被 resolve 识别为 USER 层。
     @Test
     fun userLayer_roundTripsAcrossRestart() {
-        val written = EndpointConfig.encodeUserLayer(EndpointConfig.Endpoint("user.example.com", 5000))
-        val restored = EndpointConfig.decodeUserLayer(written)!!
+        val written = """{"host":"user.example.com","port":5000}"""
+        val restored = EndpointConfig.parseEndpoint(written)
         val resolved = EndpointConfig.resolve(now, null, "endpoint.json", restored)
         assertEquals(EndpointConfig.Source.USER, resolved.source)
         assertEquals("user.example.com:5000", resolved.endpoint.addr)
-        assertEquals(null, EndpointConfig.decodeUserLayer(null))
     }
 }

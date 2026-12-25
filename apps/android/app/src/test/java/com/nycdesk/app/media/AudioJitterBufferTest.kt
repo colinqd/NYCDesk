@@ -105,7 +105,7 @@ class AudioJitterBufferTest {
     fun `水位超过上限时丢最旧的帧，延迟不会永久累积`() {
         val buffer = makeBuffer()
         var seq = 0L
-        for (index in 0 until 40) {
+        repeat(40) {
             buffer.push(frame(seq++), 0)
         }
         assertTrue("水位必须被夹在上限内，实际 ${buffer.jitterMs}", buffer.jitterMs <= 120)

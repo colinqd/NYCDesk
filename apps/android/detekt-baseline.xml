@@ -10,14 +10,12 @@
     <ID>ComplexCondition:P2pChannel.kt$P2pChannel$!stun.ok &amp;&amp; (exchanged == null || !(peer.observed.valid || peer.local.valid))</ID>
     <ID>ComplexCondition:RemoteViewport.kt$RemoteViewport$declaredWidth != null &amp;&amp; declaredHeight != null &amp;&amp; declaredWidth!! &gt; 0 &amp;&amp; declaredHeight!! &gt; 0</ID>
     <ID>ComplexCondition:SessionClient.kt$SessionClient$body["kind"] != null || body["recv_bytes"] != null || body["applied"] != null || body["profile"] != null || body["session_id"] != null || body["role"] != null</ID>
-    <ID>ComplexCondition:SessionDropNotice.kt$SessionDropNotice.Companion$text.contains("pair_code_invalid") || text.contains("pair_code_taken") || text.contains("配对失败") || text.contains("配对码")</ID>
     <ID>ComplexCondition:SessionDropNotice.kt$SessionDropNotice.Companion$text.contains("timeout") || text.contains("timed out") || text.contains("超时") || text.contains("unreachable") || text.contains("no route") || text.contains("network is unreachable") || text.contains("enetunreach")</ID>
     <ID>ComplexCondition:SessionDropNotice.kt$SessionDropNotice.Companion$text.contains("对端关闭") || text.contains("eof") || text.contains("reset") || text.contains("broken pipe") || text.contains("closed") || text.contains("关闭")</ID>
     <ID>ComplexCondition:SourceRect.kt$SourceRect.Companion$left &lt; 0.0 || top &lt; 0.0 || left + width &gt; 1.0001 || top + height &gt; 1.0001</ID>
     <ID>ComplexCondition:SourceRect.kt$SourceRect.Companion$sourceWidth &lt;= 0 || sourceHeight &lt;= 0 || cropWidth &lt;= 0 || cropHeight &lt;= 0</ID>
     <ID>ComplexCondition:StunChainTest.kt$StunChainTest$bytes.size == Stun.HEADER_BYTES &amp;&amp; bytes[1] == 0x01.toByte() &amp;&amp; sent.host == "203.0.113.200" &amp;&amp; sent.port == 3479</ID>
     <ID>ComplexCondition:StunChainTest.kt$StunChainTest$bytes.size == Stun.HEADER_BYTES &amp;&amp; bytes[1] == 0x01.toByte() &amp;&amp; sent.host == KNOWN_GOOD.host &amp;&amp; sent.port == KNOWN_GOOD.port</ID>
-    <ID>ComplexCondition:TouchGestureTracker.kt$TouchGestureTracker$lastTapTimeMs != NO_TIME &amp;&amp; timeMs != NO_TIME &amp;&amp; !tooFar &amp;&amp; timeMs - lastTapTimeMs in 1..DOUBLE_TAP_WINDOW_MS</ID>
     <ID>ComplexCondition:VideoDiagText.kt$sourceIsFull &amp;&amp; ackDesktopWidth != null &amp;&amp; derivedDesktopWidth != null &amp;&amp; Math.abs(ackDesktopWidth - derivedDesktopWidth) &gt; 2</ID>
     <ID>ComplexCondition:VideoGeometry.kt$VideoGeometry$!slotWidth.isFinite() || !slotHeight.isFinite() || slotWidth &lt;= 0.0 || slotHeight &lt;= 0.0</ID>
     <ID>ComplexCondition:VideoGeometry.kt$VideoGeometry$!source.width.isFinite() || !source.height.isFinite() || source.width &lt;= 0.0 || source.height &lt;= 0.0</ID>
@@ -46,7 +44,6 @@
     <ID>CyclomaticComplexMethod:VideoGeometry.kt$VideoGeometry$fun audit( computed: RenderRect, applied: RenderRect, frameWidth: Int?, frameHeight: Int?, viewportWidth: Double, viewportHeight: Double, scale: Double, usedDesktopAspect: Double, ackDesktopAspect: Double?, source: SourceRect, ): GeomAudit</ID>
     <ID>EmptyFunctionBlock:DropdownPicker.kt$DropdownPicker.&lt;no name provided&gt;${}</ID>
     <ID>EmptyFunctionBlock:FileSenderTest.kt$FileSenderTest.&lt;no name provided&gt;${}</ID>
-    <ID>EmptyFunctionBlock:MainActivity.kt$MainActivity.&lt;no name provided&gt;${}</ID>
     <ID>LargeClass:MainActivity.kt$MainActivity : Activity</ID>
     <ID>LargeClass:SessionClient.kt$SessionClient : CloseableMediaLinkSessionMediaSender</ID>
     <ID>LargeClass:TouchGestureTrackerTest.kt$TouchGestureTrackerTest</ID>
@@ -71,7 +68,6 @@
     <ID>LongParameterList:DirectLink.kt$DirectLink$( target: DirectAddress.Target, code: String, pins: DirectPinStore, factory: ConnectionFactory, onStage: (Stage) -&gt; Unit = {}, confirm: (DirectPin.Verdict.FirstUse, DirectAddress.Target) -&gt; Boolean, )</ID>
     <ID>LongParameterList:DirectTestSupport.kt$( outcome: DirectLink.Outcome, store: DirectPinStore, target: DirectAddress.Target, stored: String, sessionCalls: Int, signalingCalls: Int, )</ID>
     <ID>LongParameterList:EdgeAutoPan.kt$EdgeAutoPan$( boxWidth: Float, boxHeight: Float, contentLeft: Float, contentTop: Float, contentWidth: Float, contentHeight: Float, )</ID>
-    <ID>LongParameterList:FileMsg.kt$FileMsg$( transferId: String, direction: String, name: String, size: Long, sha256: ByteArray, resumeFrom: Long = 0, )</ID>
     <ID>LongParameterList:FloatingToolbar.kt$FloatingToolbar$( anchor: ToolbarAnchor, barWidth: Int, barHeight: Int, boxWidth: Int, boxHeight: Int, marginPx: Int, )</ID>
     <ID>LongParameterList:FloatingToolbar.kt$FloatingToolbar$( centerX: Int, centerY: Int, barWidth: Int, barHeight: Int, boxWidth: Int, boxHeight: Int, marginPx: Int, snapPx: Int, current: ToolbarAnchor, )</ID>
     <ID>LongParameterList:FloatingToolbarTest.kt$FloatingToolbarTest$( centerX: Int, centerY: Int, boxWidth: Int = portraitWidth, boxHeight: Int = portraitHeight, current: ToolbarAnchor = ToolbarAnchor(), width: Int = barWidth, height: Int = barHeight, )</ID>
@@ -90,7 +86,6 @@
     <ID>LongParameterList:P2pChannel.kt$P2pChannel.Outcome.Punched$( val socket: Socket, val peer: PunchAddress, val rttMs: Long, val stun: StunProbeResult, val punch: PunchStats, val comparison: PathSpeed.Verdict, val line: String, )</ID>
     <ID>LongParameterList:P2pChannelTest.kt$P2pChannelTest$( stunTargets: List&lt;PunchAddress&gt; = listOf(PunchAddress("stun.example", 3478)), peerMapping: NatMapping = NatMapping.EndpointIndependent, localMapping: NatMapping = NatMapping.EndpointIndependent, baselineRttMs: Long? = 890, punchTimeoutMs: Long = 3000, secondTarget: String? = null, )</ID>
     <ID>LongParameterList:P2pTestSupport.kt$( stunTargets: List&lt;PunchAddress&gt;, ticket: Long = 0x51L, punchTimeoutMs: Long = 3000, stunTimeoutMs: Int = 500, onLocalReady: ((PunchAddress?) -&gt; Unit)? = null, onProbed: ((StunProbeResult, PunchAddress?) -&gt; PunchPeer?)? = null, )</ID>
-    <ID>LongParameterList:PunchLoopTest.kt$PunchLoopTest$( io: ScriptedIo, clock: FakeClock, delayMs: Long = 10, replyFrom: PunchAddress = PEER_OBSERVED, sendProbe: Boolean = true, sendAck: Boolean = true, )</ID>
     <ID>LongParameterList:RegistrationFixtures.kt$( server: ServerBook.Entry = serverEntry(), pairCode: String = "abcd1234", listenPort: Int = 7812, sessionPin: String? = "e".repeat(64), advertise: String? = null, manifestPin: String? = null, )</ID>
     <ID>LongParameterList:RelayPrelude.kt$RelayPrelude$( endpoint: RelayEndpoint, candidates: List&lt;RelayTargets.Candidate&gt;, timeoutMs: Int, nowMs: Long = System.currentTimeMillis(), opener: (String, Int, Int) -&gt; Socket = ::connectTcp, /** 每失败一跳回调一次：调用方据此把"换过目标"写进日志与面板（不许静默换）。 */ onFailed: (RelayTargets.Attempt) -&gt; Unit = {}, )</ID>
     <ID>LongParameterList:RemoteControlState.kt$RemoteControlState$( seq: Long, ok: Boolean, enabled: Boolean, captureExcluded: Boolean, errorCode: String, message: String, )</ID>
@@ -222,40 +217,8 @@
     <ID>TooManyFunctions:UdpStream.kt$UdpStream</ID>
     <ID>TooManyFunctions:UiWidgets.kt$Ui</ID>
     <ID>TooManyFunctions:VideoGeometry.kt$VideoGeometry</ID>
-    <ID>UnusedImports:AudioPlaybackWatchTest.kt$import org.junit.Assert.assertEquals</ID>
-    <ID>UnusedImports:ConnectionHistoryTest.kt$import org.junit.Assert.assertNull</ID>
-    <ID>UnusedImports:DeviceIdentity.kt$import java.security.interfaces.ECPublicKey</ID>
-    <ID>UnusedImports:FileTransferControllerTest.kt$import org.junit.Assert.fail</ID>
-    <ID>UnusedImports:HostCertificateTest.kt$import org.junit.Assert.assertArrayEquals</ID>
-    <ID>UnusedImports:HostSession.kt$import java.net.Socket</ID>
-    <ID>UnusedImports:InjectionEngine.kt$import kotlin.math.min</ID>
-    <ID>UnusedImports:InputPadView.kt$import com.nycdesk.app.input.GestureVerdict</ID>
-    <ID>UnusedImports:MousePanelView.kt$import android.os.Build</ID>
-    <ID>UnusedImports:MousePanelView.kt$import android.view.View</ID>
     <ID>UnusedImports:PlatformCompatTest.kt$import java.io.File</ID>
-    <ID>UnusedImports:PunchLoopTest.kt$import org.junit.Assert.assertFalse</ID>
-    <ID>UnusedImports:SessionClient.kt$import com.nycdesk.app.protocol.long</ID>
-    <ID>UnusedImports:SessionClient.kt$import com.nycdesk.app.session.MediaSwitches</ID>
-    <ID>UnusedImports:SessionDockTest.kt$import org.junit.Assert.assertNotEquals</ID>
-    <ID>UnusedImports:UdpStreamTest.kt$import org.junit.Assert.assertNotNull</ID>
     <ID>UnusedImports:UpdateManifest.kt$import org.json.JSONArray</ID>
     <ID>UnusedImports:UpdateManifestTest.kt$import com.nycdesk.server.core.ApkVerification</ID>
-    <ID>UnusedImports:VideoCodecSlot.kt$import android.view.Surface</ID>
-    <ID>UnusedParameter:DevTrust.kt$DevTrust$debugBuild: Boolean = false</ID>
-    <ID>UnusedParameter:DevTrust.kt$DevTrust$intent: android.content.Intent?</ID>
-    <ID>UnusedParameter:DevTrust.kt$DevTrust$reason: String</ID>
-    <ID>UnusedParameter:DevTrust.kt$DevTrust$requested: Boolean = false</ID>
-    <ID>UnusedParameter:DropdownPicker.kt$DropdownPicker.OptionAdapter$parent: ViewGroup?</ID>
-    <ID>UnusedParameter:PunchLoopTest.kt$PunchLoopTest$clock: FakeClock</ID>
-    <ID>UnusedParameter:SessionDock.kt$SessionDockLayout$density: Float</ID>
-    <ID>UnusedParameter:UdpStream.kt$UdpStream$now: Long</ID>
-    <ID>UnusedPrivateMember:ConnectionHistoryTest.kt$ConnectionHistoryTest$private fun entry(target: String, at: Long, mode: ConnectionHistory.Mode = ConnectionHistory.Mode.DIRECT)</ID>
-    <ID>UnusedPrivateMember:ControllerAuth.kt$ControllerAuth$private fun nonEmptyOrNull(code: String): String?</ID>
-    <ID>UnusedPrivateMember:MainActivity.kt$MainActivity$private fun showRole(role: ConnectScreen.Role)</ID>
-    <ID>UnusedPrivateMember:SessionFileQueueTest.kt$SessionFileQueueTest$private fun inputText(n: Int): String</ID>
-    <ID>UnusedPrivateProperty:AudioJitterBufferTest.kt$AudioJitterBufferTest$index</ID>
-    <ID>UnusedPrivateProperty:Crc32c.kt$Crc32c$bit</ID>
-    <ID>UnusedPrivateProperty:HostRegistration.kt$HostRegistration$private val lock = Any()</ID>
-    <ID>UnusedPrivateProperty:StunProbe.kt$StunProbe$val last = skipped.lastOrNull()</ID>
   </CurrentIssues>
 </SmellBaseline>

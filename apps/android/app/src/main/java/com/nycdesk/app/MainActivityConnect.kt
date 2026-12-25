@@ -107,7 +107,7 @@ internal fun MainActivity.loadTrust(): ManifestTrust.Resolved? {
         resolved
     } catch (e: ManifestTrust.TrustException) {
         // 没有可信身份**不再是错误**（方案 §P0）：留空 pin 走 TOFU，第一次连上就把对端记下来。
-        // 这里只留一行日志——再用 NO_TRUST_MESSAGE 报红，用户会以为必须先弄到一份 manifest。
+        // 这里只留一行日志——再报红，用户会以为必须先弄到一份 manifest。
         trust = null
         Log.w(TAG, "trust.unavailable (fallback=tofu) " + e.message)
         null

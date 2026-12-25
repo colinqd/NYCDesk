@@ -7,7 +7,8 @@ import kotlin.math.floor
  * 纯 Kotlin 输入映射：坐标口径与协议 `session.input` 的 `x_norm`/`y_norm` 一致（0..10000）。
  *
  * 纪律：本文件**不得** import 任何 `android.*` 类型，保证无模拟器也能在 JVM 单测里直接验证；
- * `MotionEvent` → 本类的转换属于 platform 层，后续在 W4 末段接入（本卡不含）。
+ * `MotionEvent` 的读取与坐标归一化在 platform 层（`InputPadView` / `LetterboxFit`），
+ * 本类保留协议刻度常量与纯函数映射供单测与协议层共用。
  *
  * 舍入语义：四舍五入且 0.5 远离零（-0.5 → -1），与「触摸坐标四舍五入」的直觉一致。
  */

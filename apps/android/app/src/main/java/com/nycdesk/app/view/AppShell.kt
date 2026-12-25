@@ -71,7 +71,4 @@ object AppShell {
         Page.CONTROLLER -> "主控端：控制另一台设备"
         Page.SETTINGS -> "设置：设备、安全、外观与关于"
     }
-
-    /** 进入会话时顶栏、底部导航、状态条全部让位给画面（与改前隐藏页签同一条理由）。 */
-    fun shellVisibleInSession(): Boolean = false
 }

@@ -21,7 +21,6 @@ class FmPageState(
     /** 位置表本身（可进入的根 + 读不到的根及其授权提示），由界面层现场探测后送进来。 */
     var roots: List<FmRoot> = emptyList()
     var localEntries: List<FsEntry> = emptyList()
-    var localErrorText: String = ""
     var remote: FmRemoteSnapshot = FmRemoteSnapshot()
     var localSort: FmSort = FmSort()
     var remoteSort: FmSort = FmSort()

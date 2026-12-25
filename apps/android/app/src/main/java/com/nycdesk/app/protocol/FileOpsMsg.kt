@@ -15,15 +15,6 @@ package com.nycdesk.app.protocol
  * 不是为了"分层"——判别顺序仍然只有这一处实现。
  */
 object FileOpsMsg {
-    const val MKDIR: Int = 50
-    const val DELETE: Int = 51
-    const val MOVE: Int = 52
-    const val RENAME: Int = 53
-    const val STAT: Int = 54
-    const val COPY_START: Int = 55
-    const val COPY_PROGRESS: Int = 56
-    const val COPY_DONE: Int = 57
-
     // 错误码（errors.toml schema_rev 31；判据是用户的下一步动作不同）。
     const val ERR_EXISTS: String = "FILE_EXISTS"
     const val ERR_NOT_FOUND: String = "FILE_NOT_FOUND"

@@ -53,8 +53,8 @@ data class ToolbarAnchor(
                 else -> null
             }
             // 两种格式的纵向都在第 2 段，只有横向的表示不同（side 名字 vs 归一化值）。
-            val x = legacyX ?: fractionAt(parts, 0, DEFAULT.xFraction)
-            val y = fractionAt(parts, 1, DEFAULT.yFraction)
+            val x = legacyX ?: parseFraction(parts, 0, DEFAULT.xFraction)
+            val y = parseFraction(parts, 1, DEFAULT.yFraction)
             val collapsed = when (parts.getOrNull(2)?.trim()) {
                 "1", "true" -> true
                 "0", "false" -> false
@@ -62,15 +62,15 @@ data class ToolbarAnchor(
             }
             return ToolbarAnchor(x, y, collapsed)
         }
-
-        /** 取第 [index] 段当 0..1 的归一化值；缺段、非数、非有限值一律回落默认。 */
-        private fun fractionAt(parts: List<String>, index: Int, fallback: Double): Double =
-            parts.getOrNull(index)?.trim()?.toDoubleOrNull()
-                ?.takeIf { it.isFinite() }
-                ?.coerceIn(0.0, 1.0)
-                ?: fallback
     }
 }
+
+/** 取第 [index] 段当 0..1 的归一化值；缺段、非数、非有限值一律回落 [fallback]。 */
+internal fun parseFraction(parts: List<String>, index: Int, fallback: Double): Double =
+    parts.getOrNull(index)?.trim()?.toDoubleOrNull()
+        ?.takeIf { it.isFinite() }
+        ?.coerceIn(0.0, 1.0)
+        ?: fallback
 
 /** 工具条左上角在可视区里的像素位置。 */
 data class ToolbarPosition(val left: Int, val top: Int)

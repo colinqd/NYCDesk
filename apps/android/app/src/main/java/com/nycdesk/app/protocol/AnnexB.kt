@@ -12,7 +12,6 @@ package com.nycdesk.app.protocol
  * `encoder.hpp:17` 的契约（「关键帧必须携带 SPS/PPS，不允许猜测 true」）。
  */
 object AnnexB {
-    const val NAL_SLICE = 1
     const val NAL_IDR = 5
     const val NAL_SPS = 7
     const val NAL_PPS = 8

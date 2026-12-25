@@ -66,6 +66,4 @@ object ControllerAuth {
      */
     private fun canonOrNull(code: String): String? =
         ConnectCode.normalize(code).let { if (it.isEmpty()) null else it }
-
-    private fun nonEmptyOrNull(code: String): String? = if (code.isEmpty()) null else code
 }

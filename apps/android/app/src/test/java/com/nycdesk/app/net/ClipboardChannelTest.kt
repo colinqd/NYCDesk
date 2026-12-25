@@ -230,7 +230,7 @@ class ClipboardChannelTest {
             "internal fun MainActivity.sessionDropped(",
         )
         assertTrue("断线/断开必须摘掉剪贴板通道", close.contains("detachClipboard()"))
-        val destroy = MainActivitySource.section("override fun onDestroy()", "private fun showRole(")
+        val destroy = MainActivitySource.section("override fun onDestroy()", "internal fun isCameraCanvasInitialized(")
         assertTrue("Activity 销毁必须摘掉剪贴板监听器", destroy.contains("detachClipboard()"))
     }
 
