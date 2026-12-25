@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "4c9b0a2482cf0de7",
-          "value": 30527,
-          "why": "NYCD-416 合并 origin/main 后按实测重签 dup 基线（dup=29853 cap=30527 headroom=674）"
+          "digest": "11f0ba943b0256e2",
+          "value": 30447,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "abs_headroom": {
-          "digest": "8ef532f440c91b5d",
-          "value": 674,
-          "why": "NYCD-416 合并 origin/main 后按实测重签 dup 基线（dup=29853 cap=30527 headroom=674）"
+          "digest": "02837c1944876b4f",
+          "value": 719,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "81938673d2e664d8",
-          "value": 29853,
-          "why": "NYCD-416 合并 origin/main 后按实测重签 dup 基线（dup=29853 cap=30527 headroom=674）"
+          "digest": "36911a78da6f5cf8",
+          "value": 29728,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "files": {
-          "digest": "95fc6cd8aeb992c4",
-          "value": 1434,
-          "why": "NYCD-416 合并 origin/main 后按实测重签 dup 基线（dup=29853 cap=30527 headroom=674）"
+          "digest": "74bbcf773c82f8b9",
+          "value": 1430,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "40e94c88bb415d9f",
-          "value": "abf377e304d25b5e67586e7308efa07f2a2ca2f0f758963f64972618784d4b41",
-          "why": "NYCD-416 合并 origin/main 后按实测重签 dup 基线（dup=29853 cap=30527 headroom=674）"
+          "digest": "fcef68c4da5d6348",
+          "value": "2a7a50b736de6782ee31b46f4ed8556c3efc330d11b475fd345429779dc519c6",
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "852868413da6d936",
-          "value": 2035124,
-          "why": "NYCD-416 合并 origin/main 后按实测重签 dup 基线（dup=29853 cap=30527 headroom=674）"
+          "digest": "a0688c21369e630e",
+          "value": 2029767,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

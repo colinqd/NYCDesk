@@ -18,7 +18,11 @@ import com.nycdesk.app.net.host.FrameSource
  *   * 屏幕 → [ScreenCapture] + [VideoEncoder]，`streamId=0`，走 [FrameSource] 的 sink；
  *   * 麦克风 → [AudioCapture]，`streamId=3`（[MediaStreams.AUDIO]），走 [audioSink]。
  *     音频不能塞进 [EncodedFrame]（那是 Annex-B H.264 的容器），所以单独一个出口；
- *   * 摄像头 → **本批未交付**，见 [CAMERA_SUPPORTED]。
+ *   * 摄像头 → **本版未交付**，见 [CAMERA_SUPPORTED]。
+ *
+ * **本版未交付**：生产路径只采集屏幕。麦克风/摄像头链路没有接线——[updateGrants] 没有调用方
+ * （授权 UI 未接）、[audioSink] 没有赋值、[AudioCapture] 与 [MediaGrantGate] 只有单测驱动；
+ * 能力位 [CAMERA_SUPPORTED]/[AUDIO_SUPPORTED] 恒 false 并如实上报，不要改成 true。
  *
  * 授权：麦克风/摄像头只由 [updateGrants] 打开，关闭立刻停。[MediaGrantGate] 是唯一入口，
  * 所以「授权关着但麦克风在录」在这条路径上不可能发生。
@@ -43,8 +47,9 @@ class AndroidFrameSource(
     /**
      * PCM 块出口（48 kHz/16 bit/单声道，10 ms 一块）。
      *
-     * 接线方需要在这里接**音频编码**：协议里音频帧是 AAC，本批只交付采集（见 [AUDIO_SUPPORTED]），
-     * 直接把 PCM 当媒体帧发出去会让对端解不出声音。
+     * **本版未交付**：生产代码没有任何地方给 [audioSink] 赋值，所以即使 [AudioCapture] 起来，
+     * PCM 块也没有出口；协议里音频帧是 AAC，还缺编码这一跳（见 [AUDIO_SUPPORTED]）。
+     * 接线方要接的是音频编码，不是把 PCM 当媒体帧发出去——对端解不出声音。
      */
     var audioSink: ((AudioPcmBlock) -> Unit)? = null
 
@@ -55,6 +60,10 @@ class AndroidFrameSource(
     override fun needsUserConsent(): Boolean =
         projectionProvider() == null || state?.consentRequired == true
 
+    /**
+     * **本版未交付**：生产代码没有调用方（被控端媒体授权 UI 未接），只有单测直接驱动
+     * [MediaGrantGate]；能力位 [CAMERA_SUPPORTED]/[AUDIO_SUPPORTED] 恒 false。
+     */
     fun updateGrants(grants: MediaGrants) = gate.update(grants)
 
     override fun start(sink: (EncodedFrame) -> Unit, onError: (String) -> Unit) {
@@ -185,15 +194,16 @@ class AndroidFrameSource(
             "摄像头这一路本批未交付（capability.camera=0）：被控端目前只采集屏幕与麦克风"
 
         /**
-         * 摄像头能力：**本批不做**。接线方必须据此上报 `capability.camera=0`，
+         * 摄像头能力：**本版未交付**。接线方必须据此上报 `capability.camera=0`，
          * 不要因为我们有个开关就说支持——主控端会按能力位去请求 `camera_start`，
          * 报 1 而实际起不来，用户看到的是「一直正在启动」。
          */
         const val CAMERA_SUPPORTED = false
 
         /**
-         * 音频能力：本批只到 PCM 采集，协议要的是 AAC 帧，还没有编码器。
-         * 所以 `capability` 里**不要**报音频，除非接线方自己补上了 AAC 那一跳。
+         * 音频能力：**本版未交付**。只到 PCM 采集，协议要的是 AAC 帧，还没有编码器；
+         * 而且 `audioSink` 无赋值、`updateGrants` 无调用方。所以 `capability` 里**不要**报音频，
+         * 除非接线方自己补上了 AAC 那一跳与授权 UI。
          */
         const val AUDIO_SUPPORTED = false
     }

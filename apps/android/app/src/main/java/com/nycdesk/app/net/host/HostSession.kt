@@ -70,10 +70,11 @@ class HostSession(
         /**
          * 采集端**真的能出**这一路吗（能力位，不是授权位）。
          *
-         * 当前是 false：NYCD-192 报 `capability.camera=0`（摄像头未交付）、
-         * `AUDIO_SUPPORTED=false`（只有 PCM，没有 AAC 编码）。列表里的 `allowed`
-         * 必须是「用户允许 && 本端做得到」，否则主控端会按能力去请求，然后一直等一张
-         * 永远不会来的帧。
+         * **本版未交付**：被控端麦克风/摄像头链路没有接线（`AndroidFrameSource.updateGrants`
+         * 无调用方、`audioSink` 无赋值，`AudioCapture`/`MediaGrantGate` 只有单测驱动），
+         * 所以 `MainActivity` 传进来的 `CAMERA_SUPPORTED`/`AUDIO_SUPPORTED` 恒 false。
+         * 列表里的 `allowed` 必须是「用户允许 && 本端做得到」，否则主控端会按能力去请求，
+         * 然后一直等一张永远不会来的帧；不要为了「看起来支持」把能力位改成 true。
          */
         val cameraSupported: Boolean = false,
         val audioSupported: Boolean = false,

@@ -280,7 +280,7 @@ func main() {
 		"端点配置文件路径（省略则用内置默认 signal.aisvr.asia:3000）")
 	deviceID := flags.String("device-id", "signtool-device", "设备标识")
 	code := flags.String("code", "", "配对码（lookup / connect 用）")
-	pairCode := flags.String("pair-code", "", "自设配对码（register 用；schema_rev 19 起必填，缺失会被服务端拒）")
+	pairCode := flags.String("pair-code", "", "自设配对码（register / tofu 用；schema_rev 19 起必填，缺失会被服务端拒）")
 	sessionID := flags.String("session-id", "sess-signtool", "会话标识")
 	port := flags.Int("port", 5000, "候选端口")
 	proto := flags.String("proto", "udp", "候选传输协议")
@@ -355,8 +355,8 @@ func main() {
 	// tofu 同样要两条请求共用一个连接：服务端的 TOFU 判定要求 connect 与 register 在同一条
 	// 连接上（peer.Device 只在 register 之后才有值），分两条连接测不出真实语义。
 	if command == "tofu" {
-		os.Exit(tofuCheck(*addr, *transport, clientTLS, *deviceID, *targetID, *sessionID,
-			*registerPubKeyHex, *connectPubKeyHex))
+		os.Exit(tofuCheck(resolvedAddr, *transport, clientTLS, *deviceID, *targetID, *sessionID,
+			*pairCode, *registerPubKeyHex, *connectPubKeyHex))
 	}
 
 	var messageID protocol.MsgID
@@ -449,7 +449,8 @@ func keyBytes(text string, fallback []byte) ([]byte, error) {
 // 这是 TOFU 的唯一可复现测法：服务端要求 connect 携带的 pub_key 与"这条连接注册时的公钥"
 // 逐字节相同，且请求方必须已注册（registry/peer.go:122-134）。分成两条连接就只能测到
 // "请求方未注册 → AUTH_FAILED"，测不到真正的比对。
-func tofuCheck(addr, transport string, clientTLS *tls.Config, viewerID, targetID, sessionID,
+// register 必须带自设配对码（schema_rev 19 起服务端不再生成码，缺码回 PAIR_CODE_REQUIRED）。
+func tofuCheck(addr, transport string, clientTLS *tls.Config, viewerID, targetID, sessionID, pairCode,
 	registerKeyHex, connectKeyHex string) int {
 	if viewerID == "" || targetID == "" {
 		fmt.Fprintf(os.Stderr, "signtool tofu 需要 -device-id（请求方）与 -target-id（目标设备）\n")
@@ -474,7 +475,7 @@ func tofuCheck(addr, transport string, clientTLS *tls.Config, viewerID, targetID
 	defer func() { _ = conn.Close() }()
 
 	registerReply, err := requestOn(conn, client, protocol.MsgSignalingRegister,
-		protocol.SignalingRegister{DeviceID: viewerID, PubKey: registerKey})
+		protocol.SignalingRegister{DeviceID: viewerID, PairCode: pairCode, PubKey: registerKey})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "signtool tofu register 失败：%v\n", err)
 		return exitTransport

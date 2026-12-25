@@ -502,7 +502,8 @@ NYCDESK_FFI_API uint64_t nycdesk_texture_shared_handle(NycdeskInstance* instance
 NYCDESK_FFI_API int32_t nycdesk_texture_resize(NycdeskInstance* instance, int32_t width,
                                                int32_t height);
 NYCDESK_FFI_API void nycdesk_texture_release(NycdeskInstance* instance);
-/* 嵌入层拿到 Flutter 引擎纹理 id 后回填；未调用时 token 即占位 id。 */
+/* ABI 保留的 no-op：FFI 不消费引擎纹理 id（纹理 token 才是 Dart 侧句柄，引擎 id 由
+   runner 的 RegisterTexture 返回）。保留导出只为兼容旧调用方，恒返回 OK。 */
 NYCDESK_FFI_API int32_t nycdesk_texture_set_engine_id(NycdeskInstance* instance,
                                                       int64_t engine_texture_id);
 

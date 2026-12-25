@@ -1534,7 +1534,7 @@ class Config {
   /// `input_mode`（`enum:InputMode`）：可选。输入模式：绝对坐标 / 相对鼠标
   final InputMode inputMode;
 
-  /// `use_udp`（`bool`）：可选。媒体是否走 UDP（false 表示 TCP 承载）
+  /// `use_udp`（`bool`）：可选。保留未实现：媒体当前走 TCP，无 UDP 承载
   final bool useUdp;
 
   /// `keyframe_interval`（`u16`）：可选。关键帧间隔（帧数）
@@ -4831,7 +4831,7 @@ class FileChannelReady {
   }
 }
 
-/// FileResume 对应 session.file_resume（both）。FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）
+/// FileResume 对应 session.file_resume（both）。FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）；保留未实现：native 会话不发送也不处理，不排期
 class FileResume {
   const FileResume({
     this.transferId = '',

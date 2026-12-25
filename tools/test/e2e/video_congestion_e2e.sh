@@ -48,14 +48,14 @@
 #   bash tools/test/e2e/video_congestion_e2e.sh --release-at 9999 --receive-sec 20  # 反证：不放开就不恢复
 set -u
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-WORK="${NYCD_E2E_WORK:-$HOME/.capy/work/nycd-128/e2e-congestion}"
+WORK="${NYCD_E2E_WORK:-$REPO/build/e2e/video-congestion}"
 RATE_KBPS=400
 BITRATE=8000
 RELEASE_AT=20
 RECEIVE_SEC=100
 RECOVERY_BUDGET=10
 EXPECT=congestion
-SCENE="$HOME/.capy/work/nycd-128/desk-scaled"
+SCENE="${NYCD_E2E_SCENE:-$REPO/build/e2e/scenes/desk-scaled}"
 HOST_BIN="$REPO/build/win_media/nycdesk_host.exe"
 CLIENT_BIN="$REPO/build/win_media/nycdesk_client.exe"
 
@@ -73,7 +73,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -x "$HOST_BIN" ] || { echo "缺 $HOST_BIN（先跑 tools/build/build_win_media.sh）"; exit 1; }
-[ -d "$SCENE" ] || { echo "缺激励目录 $SCENE（mkdesk.py 生成）"; exit 1; }
+[ -d "$SCENE" ] || { echo "缺激励目录 $SCENE（生成：python tools/bench/mkdesk.py --out \"$SCENE\" --frames 48 --motion scroll --downscale 1920x1080）"; exit 1; }
 rm -rf "$WORK"; mkdir -p "$WORK/iso/host" "$WORK/iso/client" "$WORK/iso/inst"
 RATE_FILE="$WORK/iso/rate.txt"
 
@@ -86,7 +86,7 @@ echo "scene=$SCENE rate_kbps=$RATE_KBPS release_at=${RELEASE_AT}s receive_sec=${
   --settings-file "$(cygpath -w "$WORK/iso/host-settings.json")" \
   --require-code ABCD12 \
   --listen 127.0.0.1:0 --print-port \
-  --video --bitrate "$BITRATE" --fps 30 --print-state --echo-only \
+  --video --bitrate "$BITRATE" --fps 30 --echo-only \
   --stimulus-seq "$(cygpath -w "$SCENE")" \
   > "$WORK/host.log" 2>&1 &
 HOST_PID=$!

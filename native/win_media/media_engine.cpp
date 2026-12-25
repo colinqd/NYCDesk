@@ -676,16 +676,15 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
   // ---- MediaEngine ----
   Status Init(const MediaConfig& config) override {
     EnsureDpiAwareness();
-    // 只读数值字段；MediaConfig.profile 刻意**不读**：平台层不得感知 profile
-    // （边界规则③⑤）。这里的检查是参数合法性校验，不是能力裁剪 ——
-    // 真正生效的捕获参数是调用方随后构造的 CaptureRequest。
+    // 只读数值字段：平台层不得感知 profile（边界规则③⑤）。这里的检查是参数合法性校验，
+    // 不是能力裁剪 —— 真正生效的捕获参数是调用方随后构造的 CaptureRequest。
     if (config.max_width > 32767 || config.max_height > 32767) {
       return Status::InvalidArgument;  // 超过 D3D11 常规纹理边长，一定是上层算错了
     }
     if (config.max_fps > 240) {
       return Status::InvalidArgument;
     }
-    // max_bitrate_kbps / prefer_hardware / use_udp 属于编码与传输，本交付不涉及，故不应用。
+    // max_bitrate_kbps / prefer_hardware 属于编码与传输，本交付不涉及，故不应用。
     initialized_ = true;
     return Status::Ok;
   }

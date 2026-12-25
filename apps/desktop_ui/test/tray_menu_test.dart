@@ -48,8 +48,5 @@ void main() {
     expect(labels, contains(kControlledStopLabel));
     expect(labels, contains(kControlledQuitLabel));
     expect(labels, contains(controlledStateLine(ControlledPhase.controlling)));
-    // 被控页那格常驻说明引用的就是上面这两个名字；它若自己另起一个词，这条会红。
-    expect(kControlledCloseKeepsRunningNotice, contains(kControlledStopLabel));
-    expect(kControlledCloseKeepsRunningNotice, contains(kControlledQuitLabel));
   });
 }

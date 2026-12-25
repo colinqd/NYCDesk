@@ -470,8 +470,8 @@ void FileChannelSession::OnMessage(std::string_view text, const json::Value& roo
       break;
     }
     case protocol::FileMessageKind::Resume:
-      // file_resume 当前不发送也不处理：跨会话自动续传未实现（见头文件），同名文件重发时
-      // 靠接收端 .part 实际长度续传。收到时忽略，不建任务。
+      // file_resume 当前不发送也不处理：跨会话自动续传未实现（见头文件；保留未实现、不排期），
+      // 同名文件重发时靠接收端 .part 实际长度续传。收到时忽略，不建任务。
       break;
     case protocol::FileMessageKind::TaskStatus: {
       protocol::FileTaskStatus message{};

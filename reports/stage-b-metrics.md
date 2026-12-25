@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 276 | 51090 |
-| `apps/desktop_ui/lib` | 120 | 34065 |
+| `native/common` | 272 | 50760 |
+| `apps/desktop_ui/lib` | 120 | 34059 |
 | `server/signaling/internal` | 105 | 23149 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2186 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 85 | 11836 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 4 | 332 |
 
-共享合计：**122658** 行。
+共享合计：**122322** 行。
 
 ### 1.2 平台适配层代码
 
@@ -29,15 +29,15 @@
 
 平台合计：**42707** 行。
 
-**复用率 = 122658 / (122658 + 42707) = 74.2%** → PASS（阈值 ≥ 60%）
+**复用率 = 122322 / (122322 + 42707) = 74.1%** → PASS（阈值 ≥ 60%）
 
 > 判定依据：平台层 LOC = 42707，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：29853 / 2035124，重复率 **1.47%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 30527 / 余量 674，input_digest `abf377e304d2`。
+重复 token：29728 / 2029767，重复率 **1.46%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 30447 / 余量 719，input_digest `2a7a50b736de`。
 
-诊断口径（额外纳入 Python 工具链）：36353 / 2177270 token，**1.67%**。
+诊断口径（额外纳入 Python 工具链）：36218 / 2171917 token，**1.67%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -52,7 +52,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
   2. `harness.Dial` 与 `harness.DialWS` 的「拨号 + 失败即 Fatal」同构 → `harness.dialTCP`；
   3. 收尾轮（F10/F11）新增 ws 客户端 + 真子进程 e2e 后一度冲到 2.87%，继续按消除重复处理：
      三处「关闭幂等」→ `assertCloseIsIdempotent`、四处「协议错误 + 文案」→ `assertBadFrameMentions`、两处「跳握手 + 读帧」→ `readClientFrame`、两处 126/127 扩展长度 → `decodeTestFrameLength`（测试侧独立实现）、两处半关闭断言 → `assertServerClosedAfterHalfClose`、三处配对码失效 → `assertPairCodeInvalid`、生产侧帧组装 → `ws_frame.go`（`appendFrame`/`frameWriter`）。
-  净效果：重复率由修复前的 1.83% 降到 **1.47%**（没有排除文件、没有调阈值）。
+  净效果：重复率由修复前的 1.83% 降到 **1.46%**（没有排除文件、没有调阈值）。
 
 剩余重复（约 1.5%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
 
@@ -63,8 +63,8 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 276 | 51090 | 共享 |
-| `apps/desktop_ui/lib` | 120 | 34065 | 共享 |
+| `native/common` | 272 | 50760 | 共享 |
+| `apps/desktop_ui/lib` | 120 | 34059 | 共享 |
 | `server/signaling/internal` | 105 | 23149 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2186 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 85 | 11836 | 共享 |
@@ -73,8 +73,8 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `native/linux_media` | 53 | 8315 | 平台 |
 | `apps/android/app/src/main` | 122 | 18141 | 平台 |
 | `protocol` | 11 | 4379 | 工具/文档（不计入复用率） |
-| `tools` | 134 | 27033 | 工具/文档（不计入复用率） |
-| `tests` | 233 | 42269 | 工具/文档（不计入复用率） |
+| `tools` | 134 | 27034 | 工具/文档（不计入复用率） |
+| `tests` | 232 | 41996 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 15100 行）→ PASS。
@@ -87,8 +87,8 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 指标 | 实测 | 阈值 | 结论 |
 |---|---|---|---|
-| 复用率 | 74.2% | ≥ 60% | PASS |
-| 重复率（门禁口径） | 1.47% | ≤ 3% | PASS |
+| 复用率 | 74.1% | ≥ 60% | PASS |
+| 重复率（门禁口径） | 1.46% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.67% | — | 观测项 |
 | 平台目录 LOC | 42707 | 各目录 ≤ 其预算（默认 15100） | PASS |
 

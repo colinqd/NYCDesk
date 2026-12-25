@@ -3,7 +3,7 @@
 // 的正确反应不同（静默走随机码 / 大声告警后走随机码 / 大声告警后走随机码）。
 //
 // 这里不重复验 ACL：写入走 crypto::WriteFileAtomically，它的权限与原子性由
-// pin_store_test / verifier_store_test 钉住（同一条实现）。本文件验的是"我们写进去的
+// pin_store_test 钉住（同一条实现）。本文件验的是"我们写进去的
 // 内容与读回来的语义"。
 
 #include <filesystem>

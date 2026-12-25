@@ -128,7 +128,7 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
 $HostExe = Join-Path $RepoRoot "build/win_media/nycdesk_host.exe"
 $TargetExe = Join-Path $RepoRoot "build/win_media/.e2e/win32_target.exe"
 $Apk = Join-Path $RepoRoot "apps/android/app/build/outputs/apk/debug/app-debug.apk"
-$DevTls = "D:/MyProg/NYCDesk/build/dev-tls"
+$DevTls = Join-Path $RepoRoot "build/dev-tls"
 $Adb = "adb"
 
 if ([string]::IsNullOrWhiteSpace($WorkDir)) { $WorkDir = Join-Path $RepoRoot "build/e2e/android-control" }

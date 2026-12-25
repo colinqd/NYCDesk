@@ -1,7 +1,7 @@
 // SHA-256 / SHA-1 / HMAC 与常量时间比较。
 //
 // ⚠ 同为 vendored 原语的本地替身：上线安全评审前替换为审计库实现（BCrypt / mbedTLS）。
-//   正确性由 NIST / RFC 4231 / RFC 2202 的 KAT 兜底（tests/native/crypto_kdf_test.cpp）。
+//   正确性由 NIST / RFC 4231 / RFC 2202 的 KAT 兜底（tests/native/crypto_sha2_test.cpp）。
 //
 // SHA-1 的位置：**只用于复现 RFC 5054 附录 B 的已知答案测试**（那批向量基于 SHA-1）。
 // 生产路径是 SHA-256；不要在 SRP 之外使用 SHA-1（碰撞已破，禁止用于签名/证书）。
