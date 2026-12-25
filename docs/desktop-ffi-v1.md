@@ -573,8 +573,10 @@ NYCDESK_FFI_API int32_t nycdesk_peer_pin(NycdeskInstance* instance, char* out_pi
 * 本次会话还没观察到对端证书（线程没起、TCP 都没通）→ `NYCDESK_ERR_NOT_FOUND`；
 * 容量不足 → `NYCDESK_ERR_INVALID_ARGUMENT`（**不截断**：半条指纹比没有更误导）；
 * 新会话开始时清零，只读、可在任意线程调用；
-* 老 DLL 没有这条导出 → Dart 绑定拿到 `null`（`supportsPeerPin` 为 false），桌面壳退回
-  "先握一次手取叶子"的老办法。
+* 老 DLL 没有这条导出 → Dart 绑定 `peerPin` 拿到 `null`（与"本次会话还没观察到对端证书"同形）。
+  桌面壳不再退回"先握一次手取叶子"的旧办法：空 pin 会话拿不到指纹就断开并报
+  `kSessionPeerPinMissingMessage`（请升级 `nycdesk_ffi.dll` ≥ v1.19）；错 pin 时拿不到
+  "对面现在是谁"也只提示升级 DLL，不自动更新身份。
 
 ### 3.7c 摄像头（v1.20）
 

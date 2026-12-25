@@ -1556,11 +1556,6 @@ class NycdeskFfi {
         modifiers);
   }
 
-  /// 帧状态快照（真实帧尺寸 / 纹理尺寸 / 帧级失败原因）。
-  ///
-  /// 返回 null 表示老 DLL 没有这个函数（调用方按「尺寸未知」降级）。
-  bool get transferSupported => _transferSend != null && _transferSnapshot != null;
-
   int transferAvailable(Pointer<Void> instance) {
     final _Int32InstanceDart? bind = _transferAvailable;
     return bind == null ? 0 : bind(instance);
