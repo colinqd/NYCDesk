@@ -26,7 +26,6 @@ import time
 from ctypes import POINTER, Structure, c_char_p, c_int32, c_uint16, c_uint32, c_void_p
 
 NYCDESK_OK = 0
-EVENT_CONNECTED = 2
 EVENT_FAILED = 4
 EVENT_FRAME_READY = 6
 

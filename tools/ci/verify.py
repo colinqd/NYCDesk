@@ -56,13 +56,7 @@ _SELF_FILES = ("tools/ci/verify.py", "tools/ci/affected.json", "tools/ci/steps.j
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import ci_step  # noqa: E402  （workflow 解析只此一份实现）
-
-
-def _configure_utf8_output() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8", errors="replace")
+import gatelib  # noqa: E402
 
 
 def _sha256_file(path: Path) -> str:
@@ -715,7 +709,7 @@ def cmd_status() -> int:
 
 
 def main(argv: list[str]) -> int:
-    _configure_utf8_output()
+    gatelib.configure_utf8_output()
     parser = argparse.ArgumentParser(prog="verify.py", description="按受影响/全量跑验证车道，内容摘要命中即复用")
     parser.add_argument("--root", default=str(REPO_ROOT_DEFAULT))
     mode = parser.add_mutually_exclusive_group(required=False)

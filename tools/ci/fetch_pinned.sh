@@ -23,6 +23,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/native_path.sh
+. "$SCRIPT_DIR/../lib/native_path.sh"
 
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -50,14 +52,7 @@ verified() {
 
 # Windows 上 curl 是原生程序，不认 MSYS 的 /c/... 路径：本仓库的开发 shell 设了
 # MSYS_NO_PATHCONV=1，`-o /c/Users/...` 会被它写成 C:/c/Users/... 然后报 curl: (23)。
-# 这里统一换成原生路径，调用方传哪种写法都行。
-native_path() {
-    if command -v cygpath >/dev/null 2>&1; then
-        cygpath -w "$1"
-    else
-        printf '%s' "$1"
-    fi
-}
+# 这里统一换成原生路径（native_path_w，见 tools/lib/native_path.sh），调用方传哪种写法都行。
 
 # ---------------------------------------------------------------------------
 # 自测：用假 curl 把每个判断分支的证据做出来。
@@ -239,7 +234,7 @@ for ((attempt = 1; attempt <= retries; attempt++)); do
     # curl 自己的 stderr 要留住：走 HTTPS 代理时 429 只能从 "CONNECT tunnel failed, response 429"
     # 这一行看出来（curl 此时退出码是 56、http_code 是 000）。原始事故的日志里只有 `curl: (22)`，
     # 谁都读不出「被限流」三个字 —— 这里把那一行原样带进 reason。
-    code="$(curl -sS -L --connect-timeout 20 --max-time 600 -o "$(native_path "$tmp")" -w '%{http_code}' "$url" 2>"$tmp.err")"
+    code="$(curl -sS -L --connect-timeout 20 --max-time 600 -o "$(native_path_w "$tmp")" -w '%{http_code}' "$url" 2>"$tmp.err")"
     rc=$?
     detail="$(tail -n 1 "$tmp.err" 2>/dev/null | tr -d '\r')"
     rm -f "$tmp.err"

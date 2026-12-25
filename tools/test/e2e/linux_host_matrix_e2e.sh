@@ -77,7 +77,6 @@ say() { printf '%s\n' "$*"; }
 # 从 "k=v k=v" 这类行里按字段名取值。不能用 `.*k=` 的 sed：greedy 会命中 keyframes= 这种后缀字段，
 # 2026-12-09 第一次跑就这样把 300 帧读成了 5 帧。
 field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
-have() { command -v "$1" >/dev/null 2>&1; }
 
 # 结果表：方向|格|结论|证据
 RESULTS=()
@@ -177,7 +176,6 @@ host_start() {  # $1 = tag; $2.. = 额外参数
 }
 
 host_stop() { [ -n "${HOST_PID:-}" ] && kill "$HOST_PID" 2>/dev/null; wait "$HOST_PID" 2>/dev/null; }
-host_alive() { kill -0 "${HOST_PID:-0}" 2>/dev/null; }
 
 # --- 客户端抽象：两个方向只有「可执行文件 / 路径形态 / 怎么杀掉」这三处不同 --------------
 client_path() {  # WSL 路径 → 客户端自己看得懂的路径
@@ -406,10 +404,8 @@ stage_file() {  # 双向 1 MB / 10 MB：判据是两端 sha256 相同（大小�
 }
 
 
-stage_clipboard() {  # 协议里没有剪贴板消息：如实 DEFERRED，并给出「确实没有」的证据
-  local hits
-  hits=$(grep -rciI "session\.clipboard\|clipboard_set\|clipboard_get" "$REPO/protocol/schema" 2>/dev/null | awk -F: '{s+=$2} END{print s+0}')
-  record "$DIR" clipboard DEFERRED "协议无实现：protocol/schema 里剪贴板消息命中 ${hits} 处（真值应为 0），能力位只有 capabilities 里的字符串 \"clipboard\""
+stage_clipboard() {  # Linux 宿主 clipboard 后端是 x11_not_implemented 桩（schema_rev 34 已有消息）：如实 DEFERRED
+  record "$DIR" clipboard DEFERRED "Linux 宿主 clipboard 后端为 x11_not_implemented 桩（native/linux_media/clipboard_stub_linux.cpp 返回 NotSupported），双向文本往返无从验起"
 }
 
 stage_audio() {  # WSL2 没有 PulseAudio/PipeWire：如实 DEFERRED，不假装通过

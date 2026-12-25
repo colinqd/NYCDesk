@@ -23,11 +23,11 @@ require_cmd() {
 abs_path() { ( cd "$1" && pwd -P ); }
 
 # openssl 在 Windows 上是原生 PE 程序，不认 MSYS 的 /c/... 路径（会当成当前盘的 /c/... 建失败）。
-# cygpath -m 给出 C:/Users/... 的混合形式，两个平台都能用；Linux 上没有 cygpath，原样返回。
-# 所有**传给 openssl 的文件参数**都要过这一层，包括 openssl.cnf 里的 dir。
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
+# 所有**传给 openssl 的文件参数**都要过 native_path（cygpath -m，见 tools/lib/native_path.sh），
+# 包括 openssl.cnf 里的 dir。
+PKI_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/native_path.sh
+. "$PKI_LIB_DIR/../lib/native_path.sh"
 
 # PKI 材料绝不能落在 git 工作区里：一次 `git add -A` 就会把 CA 私钥送进历史，
 # 而 git 历史里的密钥等于永久泄露（删文件、force push 都救不回来）。

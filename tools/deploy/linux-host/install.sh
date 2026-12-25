@@ -177,9 +177,6 @@ else
   echo "      仅限回环自测使用；要认证请改用 --require-code <6 位数字>。" >&2
 fi
 EXEC_ARGS="--serve --listen ${LISTEN} --tls-cert-pfx ${PFX_PATH} ${AUTH_ARGS}"
-if [[ -n "${PFX_PASSWORD}" ]]; then
-  EXEC_ARGS+=" --tls-cert-password ${PFX_PASSWORD}"
-fi
 if [[ "${ALLOW_INPUT}" -eq 1 ]]; then
   EXEC_ARGS+=" --allow-input"
 fi

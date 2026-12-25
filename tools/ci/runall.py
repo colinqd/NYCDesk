@@ -31,6 +31,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import gatelib
+
 
 def _decode_output(value: bytes | str | None) -> str:
     """Decode child-process output independently of the Windows console code page."""
@@ -493,14 +495,6 @@ def run_all(root: Path, only: list[str] | None, as_json: bool, gate_lines: bool 
     return 0 if not failed else 1
 
 
-def _configure_utf8_output() -> None:
-    """让 runall 自己的中文输出在 GBK 控制台也能打全（门禁脚本由 gatelib 做同样的事）。"""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8", errors="replace")
-
-
 def run_selftest(root: Path, as_json: bool) -> int:
     """对违规夹具做反向断言，返回退出码。"""
     detected: dict[tuple[str, str], str] = {}
@@ -572,7 +566,7 @@ def run_selftest(root: Path, as_json: bool) -> int:
 
 
 def main(argv: list[str]) -> int:
-    _configure_utf8_output()
+    gatelib.configure_utf8_output()
     parser = argparse.ArgumentParser(
         prog="runall.py",
         # 道数从 GATES 现算：写死会在下次加门禁时变成假话（2026-12-02 这里还写着「七道」）。
