@@ -169,7 +169,6 @@ Status DxgiCapture::Init(const CaptureRequest& request) {
   }
   duplication_.Attach(duplication);
   access_lost_ = false;
-  pending_release_ = false;
   acquire_failure_reported_ = false;
   ReportCaptureReady("dxgi", cursor_baked_);
   return Status::Ok;
@@ -225,7 +224,6 @@ Status DxgiCapture::Acquire(FrameBuffer* out) {
   // 无论成败都要 ReleaseFrame：漏掉一次，下一次 AcquireNextFrame 永远返回
   // DXGI_ERROR_INVALID_CALL，整条路径就此报废（而错误信息完全不指向真正的原因）。
   const HRESULT release_hr = duplication_->ReleaseFrame();
-  pending_release_ = false;
   if (FAILED(release_hr) && IsOk(status)) {
     return StatusFromHr(release_hr);
   }
@@ -257,11 +255,6 @@ void DxgiCapture::Release(FrameBuffer* frame) {
 std::vector<DisplayInfo> DxgiCapture::EnumerateDisplays() const { return ToDisplayInfos(EnumerateMonitors()); }
 
 void DxgiCapture::Shutdown() {
-  if (duplication_ != nullptr && pending_release_) {
-    const HRESULT hr = duplication_->ReleaseFrame();
-    (void)hr;
-    pending_release_ = false;
-  }
   duplication_.Reset();
   bundle_.Reset();
   reader_.Reset();

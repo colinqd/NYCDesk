@@ -131,7 +131,15 @@ void PrintUsage() {
       "  --max-width <px>       降规格：宽度缩到这么小、高度等比（弱网出不来画面时用；默认不缩）\n"
       "  --scale <0.25..1.0>    降规格：等比缩小系数（与 --max-width 二选一）\n"
       "  --frames <N>           发满 N 帧停发并打印 video_tx（0 = 不限，默认 0）\n"
+      "  --duration-ms <ms>     视频发满这么多毫秒就收工（0 = 不限，默认 0；静止跳帧时按帧数卡不住窗口）\n"
+      "  --no-static-skip       关掉静止画面跳过（对照测量用：同一段内容在改前/改后各跑一次）\n"
+      "  --static-cell-threshold <n> 静止检测的脏块亮度阈值（默认 6；越小越敏感）\n"
+      "  --text-protect <auto|0|1|2> 文字区域保护强度（默认 auto = 按目标码率双阈值滞回开关；给固定档位即关自动）\n"
+      "  --text-protect-enter-kbps <kbps> 自动开启文字保护的码率阈值（默认 800）\n"
+      "  --text-protect-exit-kbps <kbps> 自动关闭文字保护的码率阈值（默认 1200）\n"
+      "  --region-smooth <0|1|2> 非文字区域平滑档位（默认 0）\n"
       "  --stimulus-bmp <path>  用一张 BMP 作为每帧内容（不需要真实桌面捕获）\n"
+      "  --stimulus-seq <dir>   用目录里按文件名排序的 *.bmp 轮流作每帧内容（复现「窗口在动」）\n"
       "  --stimulus-frame-ms <N>  --stimulus-seq 的每帧时长（默认 33ms ≈ 30fps）\n"
       "  --display <id>         捕获显示器编号（默认 0）\n"
       "  --capture <wgc|dxgi|gdi> 强制捕获后端（默认按阶梯选 wgc）\n"
@@ -147,6 +155,9 @@ void PrintUsage() {
       "                         挂上信令后同时接受推送来的中继票（直连与中继两条路同时武装，\n"
       "                         没有「切换模式」这种参数）\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+      "  --stun <addr:port>    打洞用的 STUN（缺省：信令主机:3478 → 内置兜底；只在 --via-signaling 下有效）\n"
+      "  --via-relay            兼容保留：收下但不改变行为（中继与直连同时武装）；无 --via-signaling 时报错\n"
+      "  --relay-reauth / --relay-sessions / --relay-wait-ms 已删除（2026-12-04）：传入即报错退出\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
       "  --instance-dir <dir>   实例锁记录的目录（默认 %%LOCALAPPDATA%%/NYCDesk；只给联调/验收用，\n"
       "                         桌面壳永远读默认目录）\n"
@@ -160,7 +171,7 @@ void PrintUsage() {
       "                         空串或非 64 位 hex 在启动时即拒，不会静默关闭双向认证）\n"
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
       "  --no-input             只传画面、不注入键鼠（反方向的调试开关；桌面壳不传它）\n"
-      "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
+      "  --allow-input          显式授权远程注入（默认**拒绝**：长驻不等于默认放权）\n"
       "  --allow-camera         显式授权采集本机摄像头并推给主控端（默认**拒绝**；与 --allow-audio 互不牵连）\n"
       "  --camera-synthetic     用合成摄像头替代真实设备（没有摄像头的机器/CI；仍需 --allow-camera）\n"
       "  --allow-audio          显式授权采集本机麦克风并推给主控端（默认**拒绝**；与 --allow-camera 互不牵连）\n"
@@ -177,6 +188,10 @@ void PrintUsage() {
       "                         独立连接，不再与画面/输入共用一条 TCP（schema_rev 33）\n"
       "  --no-file-channel      关掉独立文件通道，退回会话内文件族（排障用：\n"
       "                         \"是不是那条新连接的问题\"必须能用一个开关回答）\n"
+      "  --allow-file-transfer  显式授权文件互传（默认**拒绝**；与 --allow-clipboard 互不牵连）\n"
+      "  --file-recv-dir <dir>  接收文件的落盘目录（默认 <下载目录>/NYCDesk；需 --allow-file-transfer）\n"
+      "  --browse-root <dir>    远端文件浏览的根目录（默认用户主目录；需 --allow-file-transfer）\n"
+      "  --send-file <path>     会话建立后主动把这份文件发给主控端，传完收工（需 --allow-file-transfer）\n"
       "  --allow-clipboard      显式授权剪贴板同步（默认**拒绝**；与 --allow-file-transfer 互不牵连）\n"
       "  --pull-clipboard       收到对端剪贴板通知后拉一次内容写进本机剪贴板并收工（需 --allow-clipboard）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
@@ -443,8 +458,8 @@ int RunMain(int argc, char** argv) {
   // 只传画面、不注入：被控端设置页的「允许远程输入」关闭时由桌面壳传进来。
   // 做成显式参数而不是环境变量：宿主是一份可独立运行的 CLI，参数就是它的契约。
   bool no_input = false;
-  // 注入授权：**默认拒绝**。Linux 侧（本交付新增）必须显式 --allow-input；
-  // Windows 侧保持既有行为（默认允许），否则历史脚本与真机验收会静默变成「只传画面」。
+  // 注入授权：**默认拒绝**（两个平台一致，理由见下方 input_authorized 处的注释）：
+  // 必须显式 --allow-input，否则会静默变成「只传画面」。
   bool allow_input = false;
   // 文件通道：默认关闭（与 --allow-input 同一哲学）。--send-file 也要求它，因为
   // "文件通道"是一条通道，不该出现"能发不能收"的半开状态。
@@ -459,8 +474,6 @@ int RunMain(int argc, char** argv) {
   std::uint16_t file_port_flag = nycdesk::session::kDefaultFilePort;
   bool file_channel_flag = true;
   std::string send_file_flag;
-  // Windows 侧用它区分「没给 --allow-input」与「显式给了」；Linux 侧只看 allow_input。
-  [[maybe_unused]] bool allow_input_explicit = false;
   // 摄像头：--allow-camera 是唯一放行入口（与 --allow-input 同一条纪律）。
   bool allow_camera = false;
   bool camera_synthetic = false;
@@ -880,7 +893,6 @@ int RunMain(int argc, char** argv) {
     }
     if (is("--allow-input")) {
       allow_input = true;
-      allow_input_explicit = true;
       continue;
     }
     if (is("--allow-file-transfer")) {
