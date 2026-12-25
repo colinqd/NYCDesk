@@ -73,7 +73,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `native/linux_media` | 53 | 8315 | 平台 |
 | `apps/android/app/src/main` | 122 | 18141 | 平台 |
 | `protocol` | 11 | 4379 | 工具/文档（不计入复用率） |
-| `tools` | 132 | 26728 | 工具/文档（不计入复用率） |
+| `tools` | 134 | 27033 | 工具/文档（不计入复用率） |
 | `tests` | 231 | 41487 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
