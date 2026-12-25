@@ -18,13 +18,11 @@
 
 #include "mf_common.hpp"
 
-#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
 
 #include "nycdesk/media/audio_encoder.hpp"
-#include "win_internal.hpp"
 
 namespace nycdesk {
 namespace media {

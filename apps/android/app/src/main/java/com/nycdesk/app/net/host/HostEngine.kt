@@ -22,8 +22,8 @@ import java.util.concurrent.Executors
  * - 每次启动有一个 [generation] 票据：用户启动后立刻又断开时，迟到的启动结果必须被丢弃，
  *   否则会出现"界面显示未开启、端口却真的在监听"。
  *
- * 采集与注入由外部注入（[frames] / [inputSink]）：NYCD-192 / 193 交付后由 MainActivity
- * 各装一行；在这之前用占位实现，链路其余部分仍然是真的。
+ * 采集与注入由外部注入（[frames] / [inputSink]）：由 `MainActivity.onCreate` 注入；
+ * 默认占位仅兜底/测试。
  */
 class HostEngine private constructor(private val context: Context) {
 

@@ -35,6 +35,12 @@ import re
 import sys
 from pathlib import Path
 
+# 被别的脚本按路径加载时，CI 目录不在 sys.path 上。
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import gatelib  # noqa: E402
+
 try:
     import tomllib
 except ModuleNotFoundError:  # Python < 3.11
@@ -43,14 +49,6 @@ except ModuleNotFoundError:  # Python < 3.11
 ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_SCOPES = ("docs", "README.md", "DOC/STATUS.md")
-
-
-def _configure_utf8_output() -> None:
-    """Windows 控制台默认 GBK：不钉住就会把中文漂移信息打成乱码（CI 里无影响，本机复现时才需要）。"""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8", errors="replace")
 
 
 PATH_EXTENSIONS = (
@@ -506,7 +504,7 @@ def collect_files(scopes: list[str], root: Path = ROOT) -> list[Path]:
 
 
 def main(argv: list[str]) -> int:
-    _configure_utf8_output()
+    gatelib.configure_utf8_output()
     parser = argparse.ArgumentParser(description="只读检查文档漂移（路径 / schema_rev / 版本 / file:line）")
     parser.add_argument("paths", nargs="*", help="要检查的 Markdown 文件或目录（默认 docs/ 与 README.md）")
     parser.add_argument("--root", default=str(ROOT), help="仓库根目录")

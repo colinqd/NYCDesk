@@ -399,8 +399,7 @@ function Measure-WindowPixels {
     [string]$OutDir,
     [string]$Tag = 'screen',
     [int]$Step = 0,
-    [switch]$PrintWindow,
-    [switch]$KeepBitmaps
+    [switch]$PrintWindow
   )
   $rect = Get-ClientScreenRect $Hwnd
   if ($rect.width -lt 8 -or $rect.height -lt 8) { throw "client area too small ($($rect.width)x$($rect.height)), cannot judge" }

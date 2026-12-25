@@ -6,7 +6,6 @@ import 'package:window_manager/window_manager.dart';
 
 import 'file_manager_main.dart';
 import 'native/desktop_native.dart';
-import 'native/ffi.dart';
 import 'src/camera/camera_window.dart';
 import 'src/controlled/adopted_host_log.dart';
 import 'src/controlled/auto_listen.dart';
@@ -70,24 +69,6 @@ const String kOpenFileManagerDefine = String.fromEnvironment('NYCDESK_OPEN_FILE_
 /// 与 [kInitialTabDefine] 同一个理由：验收要在真实窗口里截「信令服务器」那一节的图，
 /// 而切分段控件意味着往真实桌面投递输入。发布包里没有值，行为与没有这段代码时一致。
 const String kInitialLinkModeDefine = String.fromEnvironment('NYCDESK_INITIAL_LINK_MODE');
-
-LinkMode? initialLinkModeFromDefine(String value) {
-  for (final LinkMode mode in LinkMode.values) {
-    if (mode.name == value) {
-      return mode;
-    }
-  }
-  return null;
-}
-
-ShellTab? initialTabFromDefine(String value) {
-  for (final ShellTab tab in ShellTab.values) {
-    if (tab.name == value) {
-      return tab;
-    }
-  }
-  return null;
-}
 
 /// 单实例锁：`%LOCALAPPDATA%/NYCDesk/.instance.lock` 上的排他锁。
 ///
@@ -306,8 +287,7 @@ Future<void> main(List<String> args) async {
     // 用户在设置里固定过配对码就用它；没填（空）= 还没设码，开启监听会被拒绝（空码不再现生成）。
     fixedPairCode: () => settingsStore.current?.controlled.pairCode ?? '',
     // 只有截图入口会传非默认值（见 [kInitialLinkModeDefine]）。
-    initialListenMode:
-        initialLinkModeFromDefine(kInitialLinkModeDefine) ?? LinkMode.direct,
+    initialListenMode: linkModeFromName(kInitialLinkModeDefine),
     // 自愈：宿主异常退出时在同一授权内重启（配对码不变），最多 3 次。
     // 这条只在真实进程里打开：widget 测试拿到的是"一次失败就是一次失败"。
     //
@@ -432,8 +412,7 @@ Future<void> main(List<String> args) async {
 
   // 登录自启：`--autostart` 表示这次是自启拉起来的 —— 直接停在托盘，不抢前台。
   // 写这个入口的是安装脚本注册的计划任务 / Run 键；它只影响"谁把进程叫起来"，不影响授权。
-  final bool startedByAutostart = Platform.environment['NYCDESK_AUTOSTART'] == '1' ||
-      (Platform.executableArguments.contains('--autostart'));
+  final bool startedByAutostart = Platform.executableArguments.contains('--autostart');
   if (startedByAutostart && tray != null) {
     debugPrint('[nycdesk] 登录自启：窗口保持隐藏，停在托盘');
     await windowManager.hide();
@@ -469,7 +448,7 @@ Future<void> main(List<String> args) async {
     // 绝不会因此"放行任意证书"。
     trust: DesktopTrust(
       paths: paths,
-      verifier: CallbackEcdsaVerifier(platform.manifestVerifier ?? _loadVerifier()),
+      verifier: CallbackEcdsaVerifier(platform.manifestVerifier ?? (_, __, ___) => null),
       devTrust: devTrustEnabled(),
       // 随包内置的签名 manifest（pki/manifest.json 的副本）。没有运维下发时它就是身份来源，
       // 这样新装的客户端第一次打开就有可信身份，而不是先红一条"没有可信的下发身份"再等人放文件。
@@ -489,39 +468,12 @@ Future<void> main(List<String> args) async {
     autoSignaling: autoSignaling,
     controlled: controlled,
     autostart: autostart,
-    initialTab: initialTabFromDefine(kInitialTabDefine),
+    initialTab: shellTabFromName(kInitialTabDefine),
     navigatorKey: navigatorKey,
   ));
 
   if (kOpenFileManagerDefine == '1') {
     unawaited(OsFileManagerWindowLauncher.instance!.open(null));
-  }
-}
-
-/// 取 native DLL 的验签原语。
-///
-/// 失败（DLL 缺失 / 系统不匹配 / 老 ABI）时返回一个恒为 null 的验签器：
-/// 语义是"本机无法验签"，信任取值会据此明确失败并按"无可用 manifest"处理。
-/// 这里刻意**不**抛异常给 UI：验签能力缺失是可以解释的状态，不是崩溃。
-VerifySignature _loadVerifier() {
-  if (!Platform.isWindows) {
-    return (_, __, ___) => null;
-  }
-  try {
-    // 与 `FfiDesktopNative.open` 走同一条查找链（NYCDESK_FFI_PATH → exe 同目录 → 系统库名）：
-    // 直接 `NycdeskFfi.open()` 会绕过环境变量，联调时验签找的是另一份 DLL（D-14）。
-    final String path = resolveNativeLibraryPath(
-      libraryName: defaultDesktopNativeLibraryName() ?? 'nycdesk_ffi.dll',
-      envPath: Platform.environment['NYCDESK_FFI_PATH'],
-      resolvedExecutable: Platform.resolvedExecutable,
-    );
-    final NycdeskFfi ffi = NycdeskFfi.open(path);
-    if (!ffi.supportsManifestVerify) {
-      return (_, __, ___) => null;
-    }
-    return ffi.verifyEcdsaP256;
-  } on Object {
-    return (_, __, ___) => null;
   }
 }
 

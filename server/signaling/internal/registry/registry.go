@@ -111,7 +111,6 @@ type RelayGrant struct {
 	Port      uint16
 	Token     string
 	ExpiresAt time.Time
-	Role      relaytoken.Role
 	// Generation 是本次授权在本会话内的代数（重新授权时递增）。中继按它判新旧：
 	// 低代数的票在新一代出现过之后一律拒 —— 这是"一次会话同一时刻只有一张有效票"的落地方式。
 	Generation int64
@@ -278,7 +277,6 @@ type sessionState struct {
 	// 中继按（session, role）比较时仍然严格单调。重授权（断链后重新申请）就靠它区分
 	// "新一次授权"与"旧的同一次授权"。
 	relayGen int64
-	created  time.Time
 	// updated 是会话最近一次活动（connect/candidate/punch/relay/连接摘除）的时刻。
 	// 没有任何连接挂着的会话在 SessionTTL 之后由 Sweep 回收；不立即删是为了让
 	// 同一 session_id 的重连沿用 relayGen 单调序列（删了会让新会话从 1 重新计数，
@@ -580,7 +578,7 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 
 	// 第一道闸：单码节流（防"盯着一个码猜"）。放在 IP 限流之前——
 	// 单码锁定是更强的信号，retry_after 也更准（锁到该码过期）。
-	if allowed, retryAfter := r.codeGuard.allow(req.RemoteAddr, code, now); !allowed {
+	if allowed, retryAfter := r.codeGuard.allow(code, now); !allowed {
 		return LookupReply{}, rateLimitedError(
 			fmt.Sprintf("该配对码尝试次数过多（上限 %d 次）", r.opts.maxAttemptsPerCode()), retryAfter)
 	}
@@ -637,7 +635,7 @@ func (r *registry) deviceForCodeLocked(code PairCode) (*deviceState, bool) {
 
 // rejectCodeLocked 记录一次配对码失败：计单码失败、必要时销毁该码、计 IP 失败。
 func (r *registry) rejectCodeLocked(code PairCode, requesterAddr string, now time.Time) {
-	r.codeGuard.fail(requesterAddr, code, now)
+	r.codeGuard.fail(code, now)
 	if r.codeGuard.lockedFor(code, now) > 0 {
 		// 达上限：**销毁**该码（推导见 codeguard.go 头部）。
 		// 合法用户重新 register 即可拿到新码，代价远小于"允许慢速磨码"。
@@ -664,9 +662,6 @@ func (r *registry) ExchangeCandidate(ctx context.Context, sid SessionID, c Candi
 func (r *registry) Relay(ctx context.Context, sid SessionID) (RelayGrant, error) {
 	return r.RelayTo(ctx, sid, Peer{})
 }
-
-// String 让 DeviceID 在拼接调试字符串时不必显式转换。
-func (d DeviceID) String() string { return string(d) }
 
 func (r *registry) Heartbeat(ctx context.Context, id DeviceID) error {
 	if err := ctxError(ctx); err != nil {

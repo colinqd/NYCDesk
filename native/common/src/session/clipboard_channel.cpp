@@ -47,20 +47,6 @@ std::string FormatBytes(std::uint64_t bytes) {
 
 }  // namespace
 
-const char* ClipboardKindName(ClipboardKind kind) noexcept {
-  switch (kind) {
-    case ClipboardKind::Text:
-      return "text";
-    case ClipboardKind::Png:
-      return "png";
-    case ClipboardKind::Dib:
-      return "dib";
-    case ClipboardKind::Files:
-      return "files";
-  }
-  return "unknown";
-}
-
 protocol::ClipboardFormat ToProtocolFormat(ClipboardKind kind) noexcept {
   switch (kind) {
     case ClipboardKind::Text:

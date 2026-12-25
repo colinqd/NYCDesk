@@ -221,7 +221,6 @@ object HostTexts {
 
     /** 停止动作的名字：「断开被控」仍然用在通知、服务与托盘口径上（那三处说的就是断开）。 */
     const val BUTTON_STOP = "断开被控"
-    const val BUTTON_STARTING = "正在启动监听…"
     const val BUTTON_STOPPING = "正在停止…"
     const val BUTTON_CONSENT = "等待系统授权…"
 

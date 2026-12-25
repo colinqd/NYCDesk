@@ -262,7 +262,6 @@ constexpr UINT kPollIntervalMs = 500;
 
 struct LockWatch {
   std::atomic<HWND> hwnd{nullptr};
-  std::atomic<DWORD> last_error{0};
   std::atomic<bool> polling{false};
   // 初始状态是否查成功了。查询失败时这条通道给不出真话，WatchLockState 据此退回
   // NotSupported，而不是把「查不到」当成「解锁」推给客户端。
@@ -329,9 +328,7 @@ void ReportLocked(bool locked) {
 // （≥1 个周期）读数一致才上报；锁定方向相反，一次就报（「锁着」是保守方向，早报无害）。
 void ReportCurrentLocked() {
   bool locked = false;
-  DWORD error = 0;
-  if (!QuerySessionLocked(&locked, &error)) {
-    g_watch.last_error.store(error);
+  if (!QuerySessionLocked(&locked, nullptr)) {
     g_watch.unlock_streak.store(0);
     return;
   }
@@ -392,7 +389,6 @@ void RunWatchThread() {
   const HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kWatchClass, L"NYCDesk session watch",
                                     WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
   if (hwnd == nullptr) {
-    g_watch.last_error.store(GetLastError());
     SetEvent(g_watch.ready);
     return;
   }
@@ -402,18 +398,14 @@ void RunWatchThread() {
   // 空窗，恰好在这几毫秒里锁屏的话，客户端拿到的第一个状态就是错的，而且再也没有第二次
   // 通知来纠正（那次变化已经被空窗吃掉了）。
   if (!WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)) {
-    g_watch.last_error.store(GetLastError());
     g_watch.polling.store(true);
     SetTimer(hwnd, kPollTimerId, kPollIntervalMs, nullptr);
   }
 
   bool locked = false;
-  DWORD query_error = 0;
-  if (QuerySessionLocked(&locked, &query_error)) {
+  if (QuerySessionLocked(&locked, nullptr)) {
     g_watch.initial_known.store(true);
     ReportLocked(locked);
-  } else {
-    g_watch.last_error.store(query_error);
   }
   SetEvent(g_watch.ready);
 
@@ -487,7 +479,6 @@ class WinSessionControl final : public session::SessionControlBackend {
     if (g_watch.ready == nullptr) {
       g_watch.ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
       if (g_watch.ready == nullptr) {
-        g_watch.last_error.store(GetLastError());
         return Status::Internal;
       }
     }

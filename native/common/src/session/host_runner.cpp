@@ -353,7 +353,6 @@ Status RunHost(const HostConfig& config) {
   bool viewport_pending = false;  // 有未处理的请求（要回 ack）
   media::NormRectQ16 viewport_rect{};
   std::uint32_t viewport_device_width = 0;
-  std::uint32_t viewport_device_height = 0;
   double viewport_client_scale = 1.0;
   std::uint32_t viewport_seq = 0;
   std::uint64_t viewport_request_us = 0;  // 请求到达时刻（日志里报 apply_ms）
@@ -1100,7 +1099,6 @@ Status RunHost(const HostConfig& config) {
       viewport_applied,
       viewport_client_scale,
       viewport_crop_unavailable_reported,
-      viewport_device_height,
       viewport_device_width,
       viewport_idr,
       viewport_pending,
@@ -1156,6 +1154,16 @@ Status RunHost(const HostConfig& config) {
   std::function<void(protocol::LockSharePhase, protocol::LockShareReason, std::string)>
       publish_lock_share_state;
 
+  const auto reset_capture_state = [&]() {
+    capture_geometry_applied = media::FrameGeometry{};
+    capture_source_width = 0;
+    capture_source_height = 0;
+    capture_black_streak = 0;
+    capture_black_active = false;
+    capture_idle = false;
+    capture_failing = false;
+  };
+
   const auto stop_lock_screen_share = [&](const char* why, bool unlocked) {
     if (!lock_capture_active) {
       // 共享没起来也要把路由解除/钉住：锁定态下起共享失败时，路由停在
@@ -1172,13 +1180,7 @@ Status RunHost(const HostConfig& config) {
     capture = base_capture;
     lock_capture_active = false;
     geometry_supported = base_geometry_supported;
-    capture_geometry_applied = media::FrameGeometry{};
-    capture_source_width = 0;
-    capture_source_height = 0;
-    capture_black_streak = 0;
-    capture_black_active = false;
-    capture_idle = false;
-    capture_failing = false;
+    reset_capture_state();
     Status reinit = Status::Ok;
     if (capture != nullptr) {
       media::CaptureRequest request;
@@ -1285,13 +1287,7 @@ Status RunHost(const HostConfig& config) {
     lock_capture_active = true;
     input_router.SetLocked(true, channel->input());
     geometry_supported = false;
-    capture_geometry_applied = media::FrameGeometry{};
-    capture_source_width = 0;
-    capture_source_height = 0;
-    capture_black_streak = 0;
-    capture_black_active = false;
-    capture_idle = false;
-    capture_failing = false;
+    reset_capture_state();
     if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
       forced_keyframe_pending = true;
     }
@@ -1695,7 +1691,6 @@ Status RunHost(const HostConfig& config) {
     viewport_rect.width = viewport.width;
     viewport_rect.height = viewport.height;
     viewport_device_width = viewport.device_px_width;
-    viewport_device_height = viewport.device_px_height;
     viewport_client_scale = static_cast<double>(viewport.scale);
     viewport_seq = viewport.seq;
     viewport_request_us = clock.NowUs();
@@ -1825,7 +1820,7 @@ Status RunHost(const HostConfig& config) {
     }
     const std::uint32_t lost = gate.evidence;
     if (!adaptive.OnFeedback(feedback.recv_bytes, feedback.interval_ms, feedback.recv_frames,
-                             lost, feedback.rtt_ms, clock.NowUs() / 1000ull)) {
+                             lost, clock.NowUs() / 1000ull)) {
       return;
     }
     video.ApplyAdaptive();

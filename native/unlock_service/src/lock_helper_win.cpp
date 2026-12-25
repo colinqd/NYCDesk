@@ -3,9 +3,10 @@
 // 它由 SYSTEM 服务用 CreateProcessAsUser 投放进交互会话，落地在 winsta0\default，
 // 然后自己 OpenInputDesktop 跟到**当前输入桌面**（锁屏壁纸态是 Default、口令框态是
 // Winlogon —— 由系统决定，本进程不假设；NYCD-321 的 share=lost 就是假设成 Winlogon
-// 之后桌面名一变就退出）。采集走 GDI
-// BitBlt（DXGI 的复制会话绑定在创建时的桌面上，切不到安全桌面），输入走 SendInput
-// （SendInput 作用在**调用线程**的桌面上，所以采集与注入必须同一条线程）。
+// 之后桌面名一变就退出）。采集按 DDA → PrintWindow → BitBlt 的顺序退让（安全桌面上
+// DDA 优先，SYSTEM 可采安全桌面；DDA 初始化失败/未就绪时 PrintWindow 兜底，BitBlt 是
+// 最后能出帧的那一档），输入走 SendInput（SendInput 作用在**调用线程**的桌面上，
+// 所以采集与注入必须同一条线程）。
 //
 // 三条不许越过的线：
 //   1. **只有锁屏时才注入**：每一批输入之前都复核会话锁状态（session_lock_win.cpp 那一份）。
@@ -158,8 +159,6 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       break;
     }
     const ULONGLONG now = ::GetTickCount64();
-    // 每拍写一次助手心跳：宿主判「助手没了」之前会先看它是否还在跳（见 DecideHelperLiveness）。
-    share.header->helper_heartbeat_ms = now;
     if (!announced_ready && now - started_ms > kBindTimeoutMs) {
       // 6 秒内既没看到 Winlogon 也没确认锁定：宿主已经不该等这条通道了。
       // 不置 ready 直接退出，服务会把它报成「助手没有就绪」，宿主保持「锁定+拒绝输入」。
@@ -401,11 +400,11 @@ int RunLockScreenHelper(const LockScreenHelperOptions& options) {
       if (::PrintWindow(fullscreen_window, memory_dc, kRenderFullContent) != FALSE) {
         printwindow_luma = MeasureFrameLuma(static_cast<const std::uint32_t*>(dib_pixels),
                                             capture_w, capture_h, 4096);
-        captured = AcceptCompositedFrame(true, printwindow_luma, kMinCompositedLuma);
+        captured = AcceptCompositedFrame(true, printwindow_luma, detail::kMinCompositedLuma);
       }
     }
-    // 安全桌面上 BitBlt 出的是黑图，但**黑图也是图** —— 它是唯一能出帧的那一档
-    // （WGC/DDA 在安全桌面上 `DuplicateOutput` 直接失败）。删掉它等于把「采到黑图」
+    // 安全桌面上 BitBlt 出的是黑图，但**黑图也是图** —— 它是 DDA 初始化失败/未就绪、
+    // PrintWindow 也没拿到内容时的兜底，是最后能出帧的那一档。删掉它等于把「采到黑图」
     // 换成「永远等不到帧」，助手会卡在等首帧上（2026-12-22 14:42 现场：推进之后
     // 5 分钟零输出）。所以这一档保留，改的是**判据**：安全桌面上不因全黑重建/退出。
     if (!captured) {

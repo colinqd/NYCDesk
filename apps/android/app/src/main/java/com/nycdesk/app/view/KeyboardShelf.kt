@@ -89,15 +89,11 @@ object KeyboardShelf {
         if (raw.isNullOrBlank()) return DEFAULT
         val parts = raw.split(',')
         // 收起位不解析：键盘面板没有收起态，读了它只会让「坏值回落」落到一个不是默认的值上。
-        return ToolbarAnchor(fractionAt(parts, 0), fractionAt(parts, 1), DEFAULT.collapsed)
-    }
-
-    private fun fractionAt(parts: List<String>, index: Int): Double {
-        val fallback = if (index == 0) DEFAULT.xFraction else DEFAULT.yFraction
-        return parts.getOrNull(index)?.trim()?.toDoubleOrNull()
-            ?.takeIf { it.isFinite() }
-            ?.coerceIn(0.0, 1.0)
-            ?: fallback
+        return ToolbarAnchor(
+            parseFraction(parts, 0, DEFAULT.xFraction),
+            parseFraction(parts, 1, DEFAULT.yFraction),
+            DEFAULT.collapsed,
+        )
     }
 }
 

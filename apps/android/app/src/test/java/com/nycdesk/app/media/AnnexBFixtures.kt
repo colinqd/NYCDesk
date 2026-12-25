@@ -39,4 +39,4 @@ internal fun annexB3(vararg nals: ByteArray): ByteArray {
 internal val testSps: ByteArray = nal(AnnexB.NAL_SPS, byteArrayOf(0x64, 0x00, 0x1F, 0xAC.toByte()))
 internal val testPps: ByteArray = nal(AnnexB.NAL_PPS, byteArrayOf(0xCE.toByte(), 0x3C, 0x80.toByte()))
 internal val testIdr: ByteArray = nal(AnnexB.NAL_IDR, byteArrayOf(0x88.toByte(), 0x84.toByte(), 0x21, 0xA0.toByte()))
-internal val testSlice: ByteArray = nal(AnnexB.NAL_SLICE, byteArrayOf(0x9A.toByte(), 0x02, 0x11))
+internal val testSlice: ByteArray = nal(1, byteArrayOf(0x9A.toByte(), 0x02, 0x11))

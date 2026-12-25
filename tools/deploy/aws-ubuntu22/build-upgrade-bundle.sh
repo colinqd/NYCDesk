@@ -34,22 +34,13 @@ KEY_ID=""
 APK=""
 ARCHS="amd64 arm64"
 ARCHS_EXPLICIT=0   # --arch 显式给了吗？显式给了就按它要，缺产物报错而不是悄悄缩水
-PLATFORMS=""   # 额外登记的平台（给 --apk 用）
 
 die() { echo "build-upgrade-bundle: $*" >&2; exit 2; }
 
-# tar 是原生程序：`-f /c/...` 会被它当成「远程主机 c」，报 Cannot connect to C:。
-# 与 build-deploy.sh 的 native_path 同一条规矩。
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
-
-# openssl / go 是**原生**程序（不是 MSYS 的 sh），它们不认识 `/d/...` 这种 MSYS 路径：
-# 传进去的 --key / --in / --out 会变成"文件不存在"，而报错还得靠人眼分辨到底是路径问题
-# 还是密钥问题。交给它们的路径一律先转成 Windows 形式。
-native_exe_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
-}
+# tar / openssl / go 是原生程序，不认 MSYS 的 /c/... 路径：转换函数在 tools/lib/native_path.sh
+# （native_path = cygpath -m；native_path_w = cygpath -w，给 openssl / go 用）。
+# shellcheck source=../../../lib/native_path.sh
+. "$HERE/../../../tools/lib/native_path.sh"
 
 # GNU tar 把输出路径里的 `C:` 当远程主机（"Cannot connect to C:"），即使路径来自 cygpath。
 # --force-local 关掉这个解析；非 GNU tar 不认这个参数，所以按版本决定加不加。
@@ -180,21 +171,21 @@ if [ -n "$APK" ]; then
 fi
 
 # 公钥与待签清单：openssl 只从私钥推导公钥，私钥内容不进任何产物。
-openssl pkey -in "$(native_exe_path "$KEY")" -pubout -out "$(native_exe_path "$OUT_DIR/upgrade-pub.pem")"   || die "从私钥导出公钥失败（私钥路径 $(native_exe_path "$KEY")；openssl 是原生程序，给它的必须是 Windows 路径）"
+openssl pkey -in "$(native_path_w "$KEY")" -pubout -out "$(native_path_w "$OUT_DIR/upgrade-pub.pem")"   || die "从私钥导出公钥失败（私钥路径 $(native_path_w "$KEY")；openssl 是原生程序，给它的必须是 Windows 路径）"
 cat > "$OUT_DIR/manifest.unsigned.json" <<JSON
 {"schema":1,"channel":"$CHANNEL","version":"$VERSION","released_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","min_from_version":"$MIN_FROM","signing_key_id":"$KEY_ID","artifacts":[$ARTIFACTS]}
 JSON
 
 cd "$REPO/server/signaling"
 go run ./cmd/manifesttool upgrade-sign \
-  --key "$(native_exe_path "$KEY")" --in "$(native_exe_path "$OUT_DIR/manifest.unsigned.json")" \
-  --out "$(native_exe_path "$OUT_DIR/manifest.json")" --key-id "$KEY_ID" 2>&1 | sed 's/^/  /'
+  --key "$(native_path_w "$KEY")" --in "$(native_path_w "$OUT_DIR/manifest.unsigned.json")" \
+  --out "$(native_path_w "$OUT_DIR/manifest.json")" --key-id "$KEY_ID" 2>&1 | sed 's/^/  /'
 
 # 每个平台都按"从 min_from 升"的口径复核一遍：签出来的清单必须能得出"可升级"。
 for platform in $(printf '%s' "$ARTIFACTS" | tr ',' '\n' | sed -n 's/.*"platform":"\([^"]*\)".*/\1/p'); do
   go run ./cmd/manifesttool upgrade-verify \
-    --manifest "$(native_exe_path "$OUT_DIR/manifest.json")" --key-id "$KEY_ID" \
-    --pub "$(native_exe_path "$OUT_DIR/upgrade-pub.pem")" \
+    --manifest "$(native_path_w "$OUT_DIR/manifest.json")" --key-id "$KEY_ID" \
+    --pub "$(native_path_w "$OUT_DIR/upgrade-pub.pem")" \
     --platform "$platform" --version "$MIN_FROM" --channel "$CHANNEL" | sed 's/^/  /'
 done
 

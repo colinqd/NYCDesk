@@ -384,7 +384,6 @@ class MfCameraBackend final : public CameraBackend {
     actual->height = static_cast<std::uint16_t>(std::min<UINT32>(height & ~1u, 2160u));
     const UINT32 fps = std::max<UINT32>(1, fps_num / std::max<UINT32>(1, fps_den));
     actual->max_fps = static_cast<std::uint16_t>(std::min<UINT32>(fps, 120));
-    frame_interval_us_ = 1000000ull / static_cast<std::uint64_t>(actual->max_fps);
     negotiated_width_ = actual->width;
     negotiated_height_ = actual->height;
     *outcome = CameraStartOutcome::Started;
@@ -413,7 +412,6 @@ class MfCameraBackend final : public CameraBackend {
   }
 
   void ReadLoop() {
-    std::uint64_t last_emit_us = 0;
     while (!stop_.load()) {
       DWORD flags = 0;
       LONGLONG timestamp = 0;
@@ -431,7 +429,6 @@ class MfCameraBackend final : public CameraBackend {
       // 而后端只保留最新一帧。曾经在这里按 1/fps 丢，设备刚好 15fps 时抖动会让
       // `now - last < 66.6ms` 每隔一帧成立，实测把 15fps 压成 ~7.5fps。
       const std::uint64_t now_us = SteadyUs();
-      last_emit_us = now_us;
       ComPtr<IMFMediaBuffer> buffer;
       if (FAILED(sample->ConvertToContiguousBuffer(buffer.GetAddressOf())) ||
           buffer == nullptr) {
@@ -472,7 +469,6 @@ class MfCameraBackend final : public CameraBackend {
   std::thread thread_;
   std::atomic<bool> stop_{false};
   std::atomic<bool> running_{false};
-  std::uint64_t frame_interval_us_{0};
 
   std::mutex frame_mutex_;
   std::vector<std::uint8_t> latest_;

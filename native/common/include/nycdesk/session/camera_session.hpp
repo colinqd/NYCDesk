@@ -97,11 +97,6 @@ class CameraSession {
   Status Acquire(media::FrameBuffer* frame);
   void Release(media::FrameBuffer* frame);
 
-  // 桌面这一拍有没有帧要发；true 时调用方**不得**取摄像头帧（优先级规则的落点）。
-  bool DesktopHasPriorityThisTick(bool desktop_frame_pending) const noexcept {
-    return desktop_frame_pending;
-  }
-
   // 发送侧报告背压：按「帧率 → 分辨率」顺序降一档。返回这一档动了什么。
   // 分辨率降档会先停掉旧设备再按新高度重开（同一台设备），并返回 ResolutionChanged，
   // 调用方必须据此重建摄像头编码器：旧的参考链尺寸已经不存在了。

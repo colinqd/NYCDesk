@@ -23,24 +23,10 @@ namespace lock_helper_detail {
 // 一直把返回值丢掉了（`(void)::SendInput`），所以「用户手动打字能落地」这条成功路径
 // 从来没有留下过 ret —— 与解锁助手那条路（helper_win.cpp 的 `注入对照 path=unlock`）
 // 并排打出来，差异才看得见。
-struct SendTally {
-  UINT sent{0};
-  UINT count{0};
-  DWORD error{0};
-};
+using detail::SendResult;
+using detail::TallySend;
 
-void TallySend(UINT count, UINT sent, SendTally* tally) {
-  if (tally == nullptr) {
-    return;
-  }
-  tally->sent += sent;
-  tally->count += count;
-  if (sent != count) {
-    tally->error = ::GetLastError();
-  }
-}
-
-void SendKey(std::uint16_t scan_code, bool down, bool extended, SendTally* tally) {
+void SendKey(std::uint16_t scan_code, bool down, bool extended, SendResult* tally) {
   INPUT input{};
   input.type = INPUT_KEYBOARD;
   input.ki.wVk = 0;
@@ -56,7 +42,7 @@ void SendKey(std::uint16_t scan_code, bool down, bool extended, SendTally* tally
   TallySend(1, sent, tally);
 }
 
-void SendText(const std::uint16_t* text, std::size_t units, SendTally* tally) {
+void SendText(const std::uint16_t* text, std::size_t units, SendResult* tally) {
   INPUT batch[32]{};
   UINT count = 0;
   for (std::size_t index = 0; index < units; ++index) {
@@ -78,7 +64,7 @@ void SendText(const std::uint16_t* text, std::size_t units, SendTally* tally) {
 }
 
 void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_norm,
-                       SendTally* tally) {
+                       SendResult* tally) {
   std::int32_t source_x = 0;
   std::int32_t source_y = 0;
   if (!IsOk(MapLockScreenPoint(x_norm, y_norm, share->header->width, share->header->height,
@@ -99,7 +85,7 @@ void SendMouseAbsolute(const Share* share, std::int32_t x_norm, std::int32_t y_n
   TallySend(1, ::SendInput(1, &input, sizeof(INPUT)), tally);
 }
 
-void SendMouseButton(std::uint8_t button, bool down, SendTally* tally) {
+void SendMouseButton(std::uint8_t button, bool down, SendResult* tally) {
   INPUT input{};
   input.type = INPUT_MOUSE;
   switch (button) {
@@ -237,14 +223,7 @@ bool AdvanceToPasswordScreen(std::string* detail) {
   }
   // 点屏幕中央：锁屏界面上点空白处等于「唤醒」，不会误触任何按钮（按钮在下方偏左）。
   INPUT inputs[3]{};
-  for (INPUT& input : inputs) {
-    input.type = INPUT_MOUSE;
-    input.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
-    input.mi.dx = 32767;
-    input.mi.dy = 32767;
-  }
-  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
-  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+  detail::FillCenterClickInputs(inputs);
   const UINT sent = ::SendInput(3, inputs, sizeof(INPUT));
   if (sent != 3 && detail != nullptr) {
     // `ret=0 err=5` 的典型含义：本线程还绑在旧桌面上，而输入桌面已经切走了 ——
@@ -282,7 +261,7 @@ void DrainInput(Share* share, bool inject, std::uint32_t* skipped, int session_i
     // 积压超过容量（伪造/损坏的头）：丢弃并重同步，不重放可能被篡改的旧记录。
     share->header->input_tail = batch.tail;
   }
-  SendTally tally;
+  SendResult tally;
   for (std::uint32_t index = 0; index < batch.count; ++index) {
     const std::uint32_t position = batch.tail + index;
     const LockInputRecord& record = share->ring[position % capacity];

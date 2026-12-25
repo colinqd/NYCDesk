@@ -30,7 +30,7 @@ SCALAR_TYPES = frozenset({"u8", "u16", "u32", "u64", "i16", "i32", "f32", "bool"
 FIXED_WIDTH_TYPES = frozenset({"u8", "u16", "u32", "u64", "i16", "i32", "f32"})
 BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 4}
 
-# 会话消息 id 1..13：原 11 条 + session.text(12) 文本注入通道 + session.input_stats(13) 注入统计。
+# 会话消息 id 1..67：原 11 条 + session.text(12) 文本注入通道 + session.input_stats(13) 注入统计。
 # 增量的理由：
 #   * text：扫描码只能表达物理键，无法产生中文等非 ASCII 字符；输入法必须走
 #     KEYEVENTF_UNICODE，故需要一个承载「已上屏文本」的独立消息；
@@ -79,6 +79,13 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #   * 锁屏画面共享的状态（schema_rev 32）：lock_share_state(58)。只有一条、没有请求：
 #     起共享是**被控端的锁屏事件**触发的，主控端从没发过请求，也就不存在配对的 ack。
 #     它补的是「共享起不来时主控端只能看见黑屏」：四种原因对应四种完全不同的下一步。
+#   * 独立文件通道（schema_rev 33，NYCD-328）：file_channel(59) / file_channel_hello(60) /
+#     file_channel_ready(61) / file_resume(62) / file_task_status(63) / file_task_control(64)。
+#     文件字节离开会话通道走独立连接；令牌一次性、续传按任务 ID。
+#   * 剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）：clipboard(65) / clipboard_get(66) /
+#     clipboard_data(67)。只推格式，内容在真正粘贴时才拉。
+#   * schema_rev 35（NYCD-355 S-01/S-08）：required / allow_empty 分层 + file_move.mode 收口，
+#     不新增消息。
 # 合并顺序（2026-12-01）：摄像头先合入占 32..35，本族的 32/33 随之平移到 36/37 ——
 # 会话 id 必须从 1 连续（validate 硬约束），所以"谁先合谁占号"是唯一可行的规则。
 SESSION_COUNT = 67
@@ -106,6 +113,10 @@ MESSAGE_COUNT = SESSION_COUNT + SIGNALING_COUNT
 # 可重试 —— 把"越界/无权限"混进可重试分支，就会让一次越界尝试被退避重连洗成"请重试"）。
 # schema_rev 31 起 46 条：FILE_EXISTS / FILE_RECURSIVE_REQUIRED / FILE_DISK_FULL /
 # FILE_IO_ERROR（写操作的四种失败；递归确认与磁盘满都不是链路故障，重试无用）。
+# schema_rev 33 起 50 条：FILE_CHANNEL_TOKEN_INVALID / FILE_CHANNEL_TOKEN_EXPIRED /
+# FILE_CHANNEL_BUSY / FILE_CHANNEL_VERSION_UNSUPPORTED（独立文件通道的四种失败）。
+# schema_rev 34 起 53 条：CLIPBOARD_UNAVAILABLE / CLIPBOARD_STALE / CLIPBOARD_TOO_LARGE
+# （剪贴板延迟渲染的三种失败）。
 ERROR_COUNT = 53
 NEW_ERROR_NAMES = (
     "VERSION_UNSUPPORTED",
@@ -328,24 +339,6 @@ def camel(text: str) -> str:
         else:
             out.append(part[:1].upper() + part[1:])
     return "".join(out)
-
-
-def lower_camel(text: str) -> str:
-    """PascalCase / snake_case -> lowerCamelCase（Dart 枚举值、局部变量）。"""
-    upper = camel(text)
-    if not upper:
-        return ""
-    # 连续大写缩写（ID/URL）整体降为小写，避免 dART 风格 aPI。
-    match = re.match(r"^([A-Z]+)(?=[A-Z][a-z0-9]|$)", upper)
-    if match and len(match.group(1)) > 1:
-        head = match.group(1).lower()
-        return head + upper[len(match.group(1)) :]
-    return upper[:1].lower() + upper[1:]
-
-
-def upper_snake(text: str) -> str:
-    """snake_case -> UPPER_SNAKE（C++ 常量 / 错误码名）。"""
-    return re.sub(r"[^0-9A-Za-z]+", "_", text).upper()
 
 
 # ---------------------------------------------------------------------------
@@ -801,9 +794,6 @@ def _check_type(text: str, schema: Schema, where: str, problems: list[str], *, d
         if arg in SCALAR_TYPES:
             return
         _check_type(arg, schema, f"{where}（list 元素）", problems, depth=depth + 1)
-    elif kind == "scalar":
-        if arg not in SCALAR_TYPES:  # pragma: no cover - parse_type 已保证
-            problems.append(f"{where}: 未知标量类型 {arg}")
 
 
 def _check_allow_empty(field: Field, where: str, problems: list[str]) -> None:
@@ -1070,11 +1060,9 @@ __all__ = [
     "dart_type",
     "go_type",
     "load",
-    "lower_camel",
     "message_count_text",
     "message_span",
     "parse_type",
     "required_fields",
-    "upper_snake",
     "validate",
 ]

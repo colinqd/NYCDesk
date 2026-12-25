@@ -110,10 +110,8 @@ class FileSender(
     var chunkCount: Long = 0
         private set
 
-    /** 窗口耗尽的次数：与 [creditRounds] 对照读，回答「是 RTT 受限还是带宽受限」。 */
+    /** 窗口耗尽的次数：回答「是 RTT 受限还是带宽受限」。 */
     var windowWaits: Long = 0
-        private set
-    var creditRounds: Long = 0
         private set
 
     /** file_done 已发、等对端校验确认。 */
@@ -177,7 +175,6 @@ class FileSender(
      */
     fun onAccept(accept: FileInbound.Accept) {
         if (accept.transferId != transferId || transferId.isEmpty()) return
-        creditRounds++
         if (awaitingVerify) {
             if (accept.windowBytes == 0L && accept.resumeFrom >= totalBytes) finish(true)
             return

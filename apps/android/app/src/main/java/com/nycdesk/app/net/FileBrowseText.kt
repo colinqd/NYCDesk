@@ -31,21 +31,4 @@ object FileBrowseText {
             if (errorCode.isEmpty()) head else "$head（$errorCode）"
         }
     }
-
-    /** 列表里的一条：目录只说"目录"（目录大小没有跨平台语义，报数字只会让人误会）。 */
-    fun entrySubtitle(entry: RemoteEntry): String =
-        if (entry.isDir) "目录" else FileTransferText.bytes(entry.size)
-
-    /**
-     * 面板顶部的"当前在哪"。根目录只显示根的绝对路径（用户要知道这是那台电脑上的哪儿）；
-     * 子目录再拼上相对路径。
-     */
-    fun location(root: String, path: String): String {
-        val base = root.trimEnd('/', '\\')
-        if (path.isEmpty() || path == FileBrowseMsg.ROOT_PATH) {
-            return base.ifBlank { FileBrowseMsg.ROOT_PATH }
-        }
-        if (base.isBlank()) return path
-        return "$base/$path"
-    }
 }

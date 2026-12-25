@@ -91,9 +91,6 @@ object ConnectProgress {
      */
     fun relayAfterPunch(relay: String): String = "打洞没成 → 正在通过中继连接 $relay…"
 
-    fun punchAfterRelayFailed(relay: String, e: Throwable): String =
-        "中继 $relay 不通（${oneLine(e.javaClass.simpleName + ": " + (e.message ?: ""))}）→ 改试打洞…"
-
     /** 两条腿都不通：把每条腿的原因都摆出来（只写"连接失败"等于把排查工作丢回给用户）。 */
     fun allLegsFailed(direct: String, relay: String, steps: List<String>): String =
         "直连 $direct 与中继 $relay 都不通（${steps.joinToString("；") { oneLine(it) }}）"

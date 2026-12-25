@@ -1130,9 +1130,6 @@ int main(int argc, char** argv) {
   // known 与空表是两件事：known=false 表示「没问过」，空表表示「问了，对端没报（旧 host）」。
   std::vector<nycdesk::protocol::Display> remote_displays;
   bool remote_displays_known = false;
-  // 这次会话想不想走中继：`--via-relay` 是**强制**（永不尝试直连），lookup 之后的
-  // 可达性判定也可以把它置真（候选是私网地址、本机不在那个网络里）。
-  bool relay_wanted = via_relay;
   // 服务端到底给没给出票：`RELAY_REQUIRED`（服务器没配中继）时必须能回落到直连，
   // 否则"没有中继的部署"会因为这条自动判定而变得连不上。
   bool relay_offered = false;
@@ -1225,7 +1222,6 @@ int main(int argc, char** argv) {
       if (resolved.relay) {
         config.relay = resolved.relay_endpoint;
         relay_offered = true;
-        relay_wanted = true;
       }
       return Status::Ok;
     }
@@ -1311,7 +1307,6 @@ int main(int argc, char** argv) {
       std::fflush(stdout);
     }
 
-    relay_wanted = resolved.relay;
     relay_offered = resolved.relay;
     relay_refused = resolved.relay_refused;
     if (resolved.relay) {
@@ -1556,7 +1551,6 @@ int main(int argc, char** argv) {
       signaling_host[0] != '\0' && nycdesk::transport::IsRelayRetryable(status)) {
     std::printf("transport_fallback=relay reason=%s\n", nycdesk::StatusName(status));
     std::fflush(stdout);
-    relay_wanted = true;
     const Status regranted = obtain_relay_grant();
     if (IsOk(regranted) && config.relay.configured()) {
       relay_offered = true;

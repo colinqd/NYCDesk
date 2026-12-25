@@ -1,0 +1,33 @@
+name: 安装固定版本 Flutter 3.29.3
+description: 缓存 + 固定版本下载（fetch_pinned.sh 校验 sha256）+ 把 flutter/bin 写进 GITHUB_PATH
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: build/ci/tools/flutter
+        key: flutter-3.29.3-${{ runner.os }}
+    - name: Flutter 3.29.3（固定版本直接下载，不走第三方 action）
+      shell: bash
+      run: |
+        url="https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.29.3-stable.zip"
+        sha="5d5d6e78e234d9dc9fb8da7fb54b85b1a6b6be4174bd3d8873bf9b05a67c7894"
+        root="$PWD/build/ci/tools"
+        if [ ! -f "$root/flutter/bin/flutter.bat" ]; then
+          mkdir -p "$root"
+          # 下载走统一入口：429/5xx 退避重试，取不到时按基础设施故障报（TOOLCHAIN-INFRA），
+          # 不让人去猜是不是 Flutter 代码红了。
+          if ! bash tools/ci/fetch_pinned.sh --url "$url" --sha256 "$sha" --out "$root/flutter.zip" --name "flutter-3.29.3-stable.zip"; then
+            echo "::error::TOOLCHAIN-INFRA flutter 3.29.3 取不到或校验不过（$url）"
+            echo "工具链没准备好：基础设施故障，不是代码问题，重跑本 job 即可。排查见 docs/ci.md §10。" >&2
+            exit 2
+          fi
+          if [ -x /c/Windows/System32/tar.exe ]; then
+            /c/Windows/System32/tar.exe -xf "$root/flutter.zip" -C "$root"
+          else
+            python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$root/flutter.zip" "$root"
+          fi
+          rm -f "$root/flutter.zip"
+        fi
+        echo "$(cygpath -w "$root/flutter/bin")" >> "$GITHUB_PATH"
+        echo "flutter-bin=$root/flutter/bin"

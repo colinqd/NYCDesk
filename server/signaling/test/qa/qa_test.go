@@ -201,7 +201,8 @@ func TestPairCodeFormatAndReuse(t *testing.T) {
 	// 码是请求方自己设的（rev 19），服务端不再生成，所以这里能验的只有「服务端认的码
 	// 是规范形式」——长度与字符集由 tests/fixtures/paircode_vectors.json 定义，
 	// 本用例自己派生的是 6 位旧码，不拿它当格式判据（否则换个 qaPairCode 就得改断言）。
-	if !registry.ValidPairCode(reply.PairCode) {
+	normalized, ok := registry.NormalizePairCode(string(reply.PairCode))
+	if !ok || normalized != reply.PairCode {
 		t.Fatalf("服务端认下的码不是规范形式：%q", reply.PairCode)
 	}
 

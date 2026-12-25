@@ -129,22 +129,3 @@ func (p PinSet) Verify(ca *x509.Certificate) (Fingerprint, error) {
 	}
 	return hit, nil
 }
-
-// VerifyCertificateDER 便捷入口：直接喂证书 DER（测试与脚本用）。
-func (p PinSet) VerifyCertificateDER(certDER []byte) error {
-	cert, err := x509.ParseCertificate(certDER)
-	if err != nil {
-		return fmt.Errorf("%w: 解析对端证书失败：%v", ErrPinMismatch, err)
-	}
-	_, err = p.Verify(cert)
-	return err
-}
-
-// ShortList 返回每条 pin 的前 8 个 hex（日志用）。
-func (p PinSet) ShortList() []string {
-	out := make([]string, 0, p.n)
-	for index := 0; index < p.n; index++ {
-		out = append(out, ShortFingerprint(p.pins[index]))
-	}
-	return out
-}

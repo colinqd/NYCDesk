@@ -38,9 +38,6 @@ namespace nycdesk {
 namespace platform {
 namespace {
 
-// RFC 5480 / SEC 2 的标准 OID（与 device_identity.cpp 同一对常量，理由见那里的注释）。
-constexpr const char* kIdEcPublicKeyOid = "1.2.840.10045.2.1";
-constexpr const char* kPrime256v1Oid = "1.2.840.10045.3.1.7";
 constexpr std::size_t kP256CoordinateBytes = 32;
 constexpr std::size_t kP256DigestBytes = 32;
 

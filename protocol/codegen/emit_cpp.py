@@ -728,7 +728,7 @@ def _emit_struct_codec(schema: model.Schema) -> list[str]:
 
 def _emit_message_codec(schema: model.Schema) -> list[str]:
     out: list[str] = []
-    out.append("// ---- 消息编解码（22 条，全部由 protocol.toml 生成）----")
+    out.append(f"// ---- 消息编解码（{len(schema.messages)} 条，全部由 protocol.toml 生成）----")
     out.append("")
     for message in schema.messages:
         name = message.type_name

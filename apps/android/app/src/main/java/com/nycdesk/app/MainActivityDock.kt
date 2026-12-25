@@ -412,7 +412,8 @@ internal fun MainActivity.applyOverlay(next: SessionOverlay, reason: String) {
 
 /**
  * 让某一块面板「该可见就淡入、该收起就淡出」。进出都 [UiPalette.ANIM_MS]，
- * 缓动是 ease-out（[UiPalette.easeOutCubic] 的口径），**不过冲** —— 用户明说不要弹跳。
+ * 缓动是 ease-out（`DecelerateInterpolator` / `AccelerateInterpolator`），**不过冲** ——
+ * 用户明说不要弹跳。
  */
 internal fun MainActivity.showSheet(sheet: View?, id: String) {
     if (sheet == null) return
@@ -1183,13 +1184,6 @@ internal fun MainActivity.iconRes(icon: SessionDock.Icon): Int = when (icon) {
     SessionDock.Icon.POWER -> R.drawable.ic_dock_power
 }
 
-/**
- * 被控端：本端暂不支持（Android 没有被控端实现）。
- *
- * 改前这里只有一个灰图标 +「暂未开发」，用户既不知道是「没做」还是「坏了」，也不知道该去哪。
- * 现在把它说成产品事实：缺什么、这一端能做什么、要用被控端该去哪，并给一条能点的回路。
- * 文案与主控页的能力说明同源（[ConnectScreen]），不另写一套。
- */
 /** 带标签的输入框（服务器表单、详情里的框）：与 `ui.field` 同一套令牌，对话框里也是浅色。 */
 internal fun MainActivity.labeledInput(parent: LinearLayout, label: String, hint: String): EditText {
     parent.addView(TextView(this).apply {

@@ -243,6 +243,10 @@ struct Decoded {
 Decoded DecodeRequest(const HmacKey& key, ByteSpan frame, Request* out);
 Decoded DecodeResponse(const HmacKey& key, ByteSpan frame, Response* out);
 
+// 从帧头读出整帧长度（头 + 载荷 + MAC），不验 MAC。管道读循环用它决定还要读多少字节；
+// 与 OpenFrame 共用同一份头布局（偏移 16 的 body_len 与 kMaxBodyBytes 上限）。
+bool PeekFrameLength(ByteSpan frame, std::size_t* total) noexcept;
+
 // 单调序号守卫。`seq == 0` 与「不大于上一条」都拒。
 class ReplayGuard {
  public:

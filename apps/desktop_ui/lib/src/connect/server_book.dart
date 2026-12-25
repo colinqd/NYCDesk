@@ -29,7 +29,7 @@ class ServerEntry {
   /// 首次连上时对端叶子证书的 SPKI SHA-256（64 位小写 hex）；null = 还没连过。
   final String? identitySpki;
 
-  /// 这条身份是何时记下的（RFC3339），给人看。
+  /// 这条身份是何时记下的（RFC3339）；当前仅落盘保留，界面未展示。
   final String? identitySeenAt;
 
   String get address => '$host:$port';

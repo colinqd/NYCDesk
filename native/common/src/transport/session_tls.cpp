@@ -8,27 +8,13 @@
 #include <cstdio>
 #include <utility>
 
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/transport/tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
 namespace nycdesk {
 namespace transport {
 namespace {
-
-bool IsHexPin(std::string_view text) {
-  if (text.size() != 64) {
-    return false;
-  }
-  for (const char c : text) {
-    const bool digit = c >= '0' && c <= '9';
-    const bool lower = c >= 'a' && c <= 'f';
-    const bool upper = c >= 'A' && c <= 'F';
-    if (!digit && !lower && !upper) {
-      return false;
-    }
-  }
-  return true;
-}
 
 // 明文通道的告警只有一处：两端都用这句，日志里 grep `session_tls=off` 就知道是明文会话。
 void WarnPlaintext(const char* role) {
@@ -54,7 +40,7 @@ std::string_view SessionTlsConfigError(const SessionTlsConfig& config) {
     }
     return {};
   }
-  if (!IsHexPin(config.peer_spki_pin_sha256_hex)) {
+  if (!IsSha256PinHex(config.peer_spki_pin_sha256_hex)) {
     return "对端 SPKI pin 必须是 64 位十六进制（SPKI DER 的 SHA-256）；留空表示交给配对码认证";
   }
   return {};

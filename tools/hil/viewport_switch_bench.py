@@ -7,8 +7,7 @@
   （尺寸与切换前不同）的时刻。两端都是同一台机器上的单调时钟，只是跨进程量，所以
   两条 stdout 都由本脚本在**收行时**打时间戳，再用客户端自己报告的 `sent_us`/`latency_ms`
   对账（客户端在自己的时钟域里算，避免脚本侧的管道延迟算进数字）。
-  同尺寸换裁剪区（两半屏都是 960x540）不产生"新分辨率"，这类切换的延迟记 `n/a`，
-  另外报 `first_after_ms`（新计划生效后第一条帧）作为参考。
+  同尺寸换裁剪区（两半屏都是 960x540）不产生"新分辨率"，这类切换的延迟记 `n/a`。
 
 * **单次切换的 IDR 颗数**：以宿主为准 —— `keyframe_force reason=Viewport` 是"这次切换
   要求了编码器出关键帧"的唯一产出点。客户端的 `keyframes` 计数会被周期 GOP（2 秒）
@@ -96,17 +95,9 @@ def spawn(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> Strea
     return stream
 
 
-def nz(value: str | None, default: int = 0) -> int:
-    try:
-        return int(value) if value is not None else default
-    except ValueError:
-        return default
-
-
 @dataclass
 class Switch:
     seq: int
-    rect: int
     ack: bool
     out_w: int
     out_h: int
@@ -116,8 +107,6 @@ class Switch:
     latency_ms: int
     first_w: int
     first_h: int
-    first_after_ms: int
-    frames: int
     out_frames: int
     keyframes: int
 
@@ -127,8 +116,6 @@ SWITCH_RE = re.compile(
     r"out=(\d+)x(\d+) crop=(\d+)x(\d+) src=(\d+)x(\d+) reason=(\S+) latency_ms=(\d+) "
     r"first=(\d+)x(\d+) first_after_ms=(\d+) frames=(\d+) out_frames=(\d+) keyframes=(\d+)"
 )
-SENT_RE = re.compile(r"^viewport_sent seq=(\d+)")
-HOST_VIEWPORT_RE = re.compile(r"^viewport crop=(\d+),(\d+),(\d+)x(\d+) out=(\d+)x(\d+) .*reason=(\S+)")
 HOST_SCALE_RE = re.compile(r"^video_scale src=(\d+)x(\d+) crop=(\d+)x(\d+) dst=(\d+)x(\d+)")
 HOST_FORCE_RE = re.compile(r"^keyframe_force reason=Viewport")
 
@@ -143,7 +130,6 @@ def parse_switches(stream: Stream) -> list[Switch]:
         out.append(
             Switch(
                 seq=int(g[0]),
-                rect=int(g[1]),
                 ack=int(g[4]) == 1,
                 out_w=int(g[5]),
                 out_h=int(g[6]),
@@ -153,8 +139,6 @@ def parse_switches(stream: Stream) -> list[Switch]:
                 latency_ms=int(g[12]),
                 first_w=int(g[13]),
                 first_h=int(g[14]),
-                first_after_ms=int(g[15]),
-                frames=int(g[16]),
                 out_frames=int(g[17]),
                 keyframes=int(g[18]),
             )

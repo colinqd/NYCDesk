@@ -93,8 +93,6 @@ data class FmSelection(val names: Set<String> = emptySet(), val anchor: String? 
 
 enum class FmSide { LOCAL, REMOTE }
 
-fun fmSideLabel(side: FmSide): String = if (side == FmSide.LOCAL) "本机" else "被控端"
-
 /** 同名冲突的处置。界面默认「跳过」：覆盖是不可逆的，不能是回车就中的默认值。 */
 enum class FmConflict { SKIP, OVERWRITE, RENAME }
 
@@ -234,11 +232,3 @@ sealed class FmRemoteMutation {
     data class Rename(val path: String, val name: String) : FmRemoteMutation()
     data class Move(val from: String, val to: String) : FmRemoteMutation()
 }
-
-/** 列表表头单元格的纯布局参数；宽度为 0 时使用权重布局。 */
-data class FmSortCellSpec(
-    val label: String,
-    val key: FmSortKey,
-    val weight: Float,
-    val width: Int = 0,
-)

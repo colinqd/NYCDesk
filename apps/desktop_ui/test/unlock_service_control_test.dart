@@ -181,8 +181,9 @@ void main() {
         commands: queuedRunner(<CtlResponse>[]),
       );
       expect(control.installScriptPath, isNull);
-      final String? error = await control.elevateAndGrant();
-      expect(error, contains('install-service.cmd'));
+      final UnlockInstallResult result = await control.install();
+      expect(result.outcome, UnlockInstallOutcome.scriptMissing);
+      expect(result.message, contains('install-service.cmd'));
     });
   });
 

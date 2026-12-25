@@ -23,10 +23,10 @@ FAIL=0
 ok() { PASS=$((PASS + 1)); printf 'PASS  %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL  %s%s\n' "$1" "${2:+  ($2)}"; }
 
-# Windows 上的 openssl / python 是原生程序，不认 /c/... 这种 POSIX 路径；转换成原生形式。
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
+# Windows 上的 openssl / python 是原生程序，不认 /c/... 这种 POSIX 路径；转换成原生形式
+# （tools/lib/native_path.sh）。
+# shellcheck source=../../../lib/native_path.sh
+. "$HERE/../../../tools/lib/native_path.sh"
 
 # 去掉首尾的空白行（静默区）：安装脚本打印的块被后续文字截断，直接编码的输出带着尾部空行，
 # 两边只有在「去掉静默区」后才可比 —— 比的是码的内容，不是排版留白。

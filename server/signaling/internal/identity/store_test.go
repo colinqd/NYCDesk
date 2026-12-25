@@ -69,6 +69,17 @@ func TestFirstBindPersistsAcrossOpen(t *testing.T) {
 	mustBind(t, reopened, "dev-b", keyB, OutcomeBound)   // 另一台设备是新记录
 }
 
+// lookup 返回记录副本（仅测试用；不暴露内部 map）。
+func (s *Store) lookup(deviceID string) (Entry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[deviceID]
+	if !ok {
+		return Entry{}, false
+	}
+	return Entry{PubKey: append([]byte(nil), entry.PubKey...), BoundAt: entry.BoundAt}, true
+}
+
 // 2) 判定为「不一致」时**绝不覆盖**：磁盘上的旧公钥必须原样还在。
 func TestChangedOutcomeNeverOverwrites(t *testing.T) {
 	store, path := openTemp(t, 0)

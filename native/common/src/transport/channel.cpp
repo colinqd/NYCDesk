@@ -37,8 +37,7 @@ class MessageChannel final : public Channel {
       : socket_(std::move(socket)),
         dial_(std::move(dial)),
         config_(std::move(config)),
-        backoff_(BuildBackoff(config_)),
-        clock_(clock) {
+        backoff_(BuildBackoff(config_)) {
     if (config_.max_message_bytes == 0) {
       config_.max_message_bytes = kMaxMessageBytes;
     }
@@ -46,7 +45,7 @@ class MessageChannel final : public Channel {
       config_.heartbeat_miss = 1;  // 0 次容错 = 每 Tick 判死，不是"永不超时"
     }
     reader_ = FrameReader(config_.max_message_bytes);
-    now_ms_ = clock_.NowUs() / 1000u;
+    now_ms_ = clock.NowUs() / 1000u;
     if (socket_) {
       // recv 超时 0 = 非阻塞轮询（PollMessage 的语义要求；阻塞读会把调用方的 30fps 循环卡住）。
       (void)socket_->SetTimeout(0, config_.io_timeout_ms);
@@ -418,7 +417,6 @@ class MessageChannel final : public Channel {
   DialFn dial_;
   ChannelConfig config_;
   std::vector<std::uint32_t> backoff_;
-  Clock& clock_;
 
   FrameReader reader_{kMaxMessageBytes};
   std::vector<std::uint8_t> tx_buf_;

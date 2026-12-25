@@ -148,12 +148,8 @@ func parse(data []byte, requirePins bool) (*Config, error) {
 	return cfg, nil
 }
 
-// ParseEndpointJSON 解析单个 endpoint 对象（用户层在磁盘上就是这个形态）。
-// 用户层允许省略 pins（继承配置层），因此这里不要求 pins 非空。
-func ParseEndpointJSON(data []byte) (Endpoint, error) {
-	return parseEndpointObject(data, false)
-}
-
+// parseEndpointObject 解析单个 endpoint 对象（用户层在磁盘上就是这个形态）。
+// 用户层允许省略 pins（继承配置层），因此 requirePins=false 时不要求 pins 非空。
 func parseEndpointObject(data []byte, requirePins bool) (Endpoint, error) {
 	var raw rawEndpoint
 	if err := json.Unmarshal(data, &raw); err != nil {

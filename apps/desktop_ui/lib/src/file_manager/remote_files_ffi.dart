@@ -13,8 +13,6 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
-
 import '../transfer/file_manager_ffi.dart' as ffi;
 import '../transfer/file_manager_ffi.dart' show FfiFileOpEvent, FileOpsChannel;
 import '../../protocol/gen/messages_gen.dart' hide FileOpFailure;
@@ -416,8 +414,3 @@ class _Pending {
     }
   }
 }
-
-/// 只在调试里用：把事件铺成一行（排查「为什么没匹配上」时看它）。
-@visibleForTesting
-String debugFileOpEvent(FfiFileOpEvent event) =>
-    'kind=${event.kind.name} message=${event.message.runtimeType}';

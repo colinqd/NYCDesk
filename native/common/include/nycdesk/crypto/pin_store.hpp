@@ -31,6 +31,7 @@ Status LoadOrCreate(const std::string& path, std::string_view observed_hex, bool
                     bool* created = nullptr);
 
 // 只校验不创建：文件不存在返回 NotFound；内容损坏返回 InvalidArgument；读写失败返回 IoError。
+// 测试辅助：仅 tests/native/pin_store_test.cpp 使用；生产路径只走 LoadOrCreate / Read。
 Status Verify(const std::string& path, std::string_view observed_hex, bool* matched);
 
 // 只读出记录（不比对、不创建）：文件不存在返回 NotFound；内容损坏返回 InvalidArgument。

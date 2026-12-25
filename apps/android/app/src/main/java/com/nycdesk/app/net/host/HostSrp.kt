@@ -133,7 +133,6 @@ class HostSrp(
         const val METHOD: String = "srp6a"
         const val GROUP: String = "rfc5054-2048"
         const val SRP_HASH_BYTES: Int = 32
-        val SALT_BYTES: Int = 16
 
         /**
          * 与 native `NormalizePairCode` 逐字符一致：去空格与连字符、小写转大写。

@@ -21,6 +21,8 @@ DETEKT_SHA256=3afe89a11120303c73c9bdda3d8fe558dd9070a6937d27819ddc04b275381245
 KTLINT_SHA256=abff61ead7dabdf1264ae7dce61cb5325e602896f33f3ee2fbc359238adeac70
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=../lib/native_path.sh
+. "$REPO_ROOT/tools/lib/native_path.sh"
 CACHE_DIR="${NYCDESK_LINT_CACHE:-$HOME/.cache/nycdesk-lint}"
 DETEKT_JAR="$CACHE_DIR/detekt-cli-$DETEKT_VERSION-all.jar"
 KTLINT_JAR="$CACHE_DIR/ktlint-cli-$KTLINT_VERSION-all.jar"
@@ -33,14 +35,7 @@ if [ "${1:-}" = "--print-cache-key" ]; then
     exit 0
 fi
 
-# java 在 Windows 上不认 MSYS 的 /c/... 路径。
-to_native_path() {
-    if command -v cygpath >/dev/null 2>&1; then
-        cygpath -w "$1"
-    else
-        printf '%s' "$1"
-    fi
-}
+# java 在 Windows 上不认 MSYS 的 /c/... 路径（native_path_w，见 tools/lib/native_path.sh）。
 
 # 缓存命中（CI 的 actions/cache 或本机上次的下载）走同一个入口：fetch_pinned.sh 命中时只做 sha256 校验，
 # 不联网，所以「命中」和「新下载」在日志里是两句不同的行，能直接看出行走的是哪条。
@@ -166,8 +161,8 @@ fetch_jar \
     "https://repo.maven.apache.org/maven2/com/pinterest/ktlint/ktlint-cli/$KTLINT_VERSION/ktlint-cli-$KTLINT_VERSION-all.jar" \
     "$KTLINT_JAR" "$KTLINT_SHA256" "ktlint-cli-$KTLINT_VERSION-all.jar"
 
-DETEKT_JAR_NATIVE="$(to_native_path "$DETEKT_JAR")"
-KTLINT_JAR_NATIVE="$(to_native_path "$KTLINT_JAR")"
+DETEKT_JAR_NATIVE="$(native_path_w "$DETEKT_JAR")"
+KTLINT_JAR_NATIVE="$(native_path_w "$KTLINT_JAR")"
 
 cd "$REPO_ROOT"
 status=0

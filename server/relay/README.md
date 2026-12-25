@@ -140,7 +140,7 @@ NYCDESK_RELAY_SECRET=... signaling-windows \
 `-hook-addr` 打开两个端点：
 
 - `GET /healthz` → JSON：`active_sessions` / `pending_waiters` / `accepted` / `rejected` /
-  `sessions` / `bytes_h2v` / `bytes_v2h` / `tokens_used` / `superseded`
+  `sessions` / `bytes_h2v` / `bytes_v2h` / `tokens_used` / `superseded` / `now_ms`
 - `GET /metrics` → 文本（Prometheus 文本协议兼容）：
   `relay_conns_accepted_total`、`relay_conns_rejected_total`、
   `relay_rejected_by_reason_total{reason}`、`relay_closed_by_reason_total{reason}`、
@@ -150,7 +150,9 @@ NYCDESK_RELAY_SECRET=... signaling-windows \
 ## 部署
 
 `nycdesk-relay.service` 是 systemd 模板（`User=nycdesk`、`LoadCredential` 注入密钥、
-`ProtectSystem=strict` + `NoNewPrivileges`）。把它放在 `/etc/systemd/system/`，密钥放
+`ProtectSystem=strict` + `NoNewPrivileges`）。它监听 `127.0.0.1:9444` 的**入口分流**形态
+（8443 的 muxd 把首字节 != 0x16 的连接转到这里，见 `docs/ingress.md`）；无 muxd 的独立端口
+调试部署再把 `-listen` 换成 `0.0.0.0:3002`。把它放在 `/etc/systemd/system/`，密钥放
 `/etc/nycdesk/relay.secret`（`0600`、属主 `nycdesk`），然后：
 
 ```bash

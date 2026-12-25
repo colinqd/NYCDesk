@@ -63,8 +63,6 @@ class RecorderHost(private val host: RecorderUiHost) {
     @Volatile
     private var cameraToken: Any? = null
 
-    val isCameraRecording: Boolean get() = camera != null
-
     /** 桌面录屏：开始 / 停止。 */
     @Suppress("TooGenericExceptionCaught") // 起录制时的平台异常（MediaCodec/MediaMuxer/IO）统一转成可见错误。
     fun toggleScreen() {

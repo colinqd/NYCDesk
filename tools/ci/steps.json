@@ -1,10 +1,6 @@
 {
   "schema": 1,
   "description": "CI 步骤清单：远端 .github/workflows/ci.yml 与本地 tools/ci/ci_local.sh 的共同真源。ci.yml 的每个 job 只调用 tools/ci/ci_step.py --step <id>，命令只写在这里；改命令改这一处。",
-  "runners": {
-    "ubuntu": "ubuntu-24.04",
-    "windows": "windows-2022"
-  },
   "toolchains": {
     "python": {
       "argv": [

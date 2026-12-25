@@ -17,7 +17,7 @@ protocol/
 
 | 文件 | 内容 | 生成物 |
 |---|---|---|
-| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–37）、`[signaling.*]`（id 101–112）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
+| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–67）、`[signaling.*]`（id 101–115）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
 | `schema/errors.toml` | `[error.<NAME>]`：id / retryable / added / doc | Go `errors_gen.go`、C++ `errors_gen.hpp`、Dart `errors_gen.dart` |
 | `profiles.toml` | `[profile.office]`、`[profile.cad]` 各 11 字段 | C++ `profiles_gen.hpp`、Dart `profiles_gen.dart`、Go `consts_gen.go` 内的 `ProfileParams` 表 |
 
@@ -37,11 +37,17 @@ protocol/
 | 远程解锁 | 20–24 | `unlock` / `unlock_ack` / `unlock_service_get` / `unlock_service_set` / `unlock_service_state` |
 | 拥塞自适应 | 25 | `video_feedback`（主控端测到的收帧情况；与 `stats` 的方向和语义都不同） |
 | 文件互传 | 26–31 | `file_offer` / `file_accept` / `file_reject` / `file_chunk` / `file_done` / `file_cancel` |
-| 文件管理器 | 48–49 | `file_list`（列远端目录，请求/应答共用，`reply` 判别）/ `file_get`（请求下载一份；字节仍走 26–31） |
 | 摄像头 | 32–35 | `camera_list` / `camera_start` / `camera_stop` / `camera_state`（第二路流走 `stream_id=1`） |
-| 麦克风 | 38–41 | `audio_list` / `audio_start` / `audio_stop` / `audio_state`（第三路流走 `stream_id=3`、`kind=1`，schema_rev 24） |
 | 可视区 | 36–37 | `viewport` / `viewport_ack`（主控端报可视区，被控端回**实际采用的**矩形） |
-| 信令 | 101–112 | `register` / `lookup` / `connect` / `candidate` / `relay` / `ping` / `error` + 5 条 reply |
+| 麦克风 | 38–41 | `audio_list` / `audio_start` / `audio_stop` / `audio_state`（第三路流走 `stream_id=3`、`kind=1`，schema_rev 24） |
+| 光标通道 | 42–45 | `cursor` / `cursor_shape` / `cursor_shape_request` / `cursor_fallback`（schema_rev 26/27） |
+| 被控端外放静音 | 46–47 | `host_audio` / `host_audio_state`（schema_rev 29） |
+| 文件管理器 | 48–49 | `file_list`（列远端目录，请求/应答共用，`reply` 判别）/ `file_get`（请求下载一份；字节仍走 26–31） |
+| 文件管理器写操作 | 50–57 | `file_mkdir` / `file_delete` / `file_move` / `file_rename` / `file_stat` / `file_copy_start` / `file_copy_progress` / `file_copy_done`（schema_rev 31） |
+| 锁屏画面共享 | 58 | `lock_share_state`（schema_rev 32） |
+| 独立文件通道 | 59–64 | `file_channel` / `file_channel_hello` / `file_channel_ready` / `file_resume` / `file_task_status` / `file_task_control`（schema_rev 33） |
+| 剪贴板 | 65–67 | `clipboard` / `clipboard_get` / `clipboard_data`（schema_rev 34） |
+| 信令 | 101–115 | `register` / `lookup` / `connect` / `candidate` / `relay` / `ping` / `error` + 5 条 reply + `punch_offer` / `punch_reply` / `peer_state` |
 
 **命名规则**：`session.error` → `Error`（Dart 为避开 `dart:core.Error` 用 `ProtocolError`），
 `signaling.error` → `SignalingError`；常量名 `MsgHello` / `MsgSignalingError`。两个命名空间共享同一 `MsgID` 空间，
@@ -70,9 +76,9 @@ protocol/
 - **服务端不解释公钥内容**，只做逐字节比对，且**只约束请求方**：`connect` 携带的公钥必须等于
   *这条连接上* register 过的公钥。被控端公钥只是随 `lookup_reply.device.pub_key` 送到主控端，
   当前没有任何一端校验它（`pin_store` 是 TLS 层 SPKI pin，不是设备身份）。
-- **绑定窗口 = 设备注册记录的生命周期**（心跳 3s × 缺 3 次 ≈ 9s 无心跳即被 `sweepLocked` 删除）。
-  也就是说"TOFU"目前是**连接内**自洽，不是**跨会话**记忆：换一把密钥、隔天再来，服务端没有旧记录可比。
-  这是本版已知的最大缺口，见 §7。
+- **TOFU 信任记录跨会话持久**（schema_rev 9 起，`server/signaling/internal/identity`）：首次注册即绑定
+  `device_id → 公钥`（`identity_bound`），之后换钥一律 `IDENTITY_CHANGED`，跨会话/跨进程重启成立；
+  重置只能人工 `signtool identity reset`。仍存的缺口（只校验请求方、记录本机可写、上限 4096 不淘汰）见 §7。
 
 ## 3. 媒体包头（20 字节，小端序，offset 连续无洞）
 
@@ -107,6 +113,12 @@ C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderS
 | 24–26 | 中继：票据过期 / 不可用 / 被拒 |
 | 27–28 | 配对码：被占（`PAIR_CODE_TAKEN`）、必需（`PAIR_CODE_REQUIRED`） |
 | 29–31 | 摄像头：无设备 / 忙 / 被拒 |
+| 32–34 | 音频：无设备 / 忙 / 被拒 |
+| 35–36 | 被控端外放静音：不支持 / 失败 |
+| 37–42 | 文件管理器（浏览/下载）：拒绝 / 不存在 / 无权限 / 是目录 / 忙 / 不是目录 |
+| 43–46 | 文件管理器（写操作）：已存在 / 需要递归 / 磁盘满 / IO 错误 |
+| 47–50 | 独立文件通道：令牌无效 / 令牌过期 / 忙 / 版本不支持 |
+| 51–53 | 剪贴板：不可用 / 过期 / 过大 |
 
 `IDENTITY_CHANGED` 为什么必须是一等错误码而不是 `AUTH_FAILED` 文案里的标记：两种失败的正确处置
 正好相反 —— 凭据错可以重试，身份变了只能由运维显式重置身份记录后重新配对。机器分支不能靠字符串匹配。

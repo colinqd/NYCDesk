@@ -665,15 +665,6 @@ inline bool IsStatsJson(const json::Value& root) noexcept {
   return root.Find("fps") != nullptr && root.Find("bitrate_kbps") != nullptr;
 }
 
-// 同上的文本入口（与 LooksLikeInputStats 同形，便于还没解析 JSON 的调用方）。
-inline bool LooksLikeKeyframeRequest(std::string_view text) {
-  json::Value root;
-  if (!IsOk(json::Parse(text, &root))) {
-    return false;
-  }
-  return IsKeyframeRequestJson(root);
-}
-
 // 会话控制族（schema_rev 12）：lock_screen / privacy_screen 及其两条 ack。
 //
 // 判别靠 action（[enums].ControlAction 的 wire 名）+ ok 是否出现：

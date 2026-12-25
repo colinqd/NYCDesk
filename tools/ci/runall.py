@@ -31,6 +31,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+# 被别的脚本按路径加载时（tools/test/ci_encoding_test.py），CI 目录不在 sys.path 上。
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import gatelib  # noqa: E402
+
 
 def _decode_output(value: bytes | str | None) -> str:
     """Decode child-process output independently of the Windows console code page."""
@@ -40,7 +46,6 @@ def _decode_output(value: bytes | str | None) -> str:
         return value.decode("utf-8", errors="replace")
     return value
 
-_HERE = Path(__file__).resolve().parent
 REPO_ROOT_DEFAULT = _HERE.parents[1]
 
 # 门禁顺序固定：先卡「有没有抄」，再卡「放错层」，再卡「协议漂移」，再卡「三端表一致」/「日志泄漏」/
@@ -441,11 +446,14 @@ def run_all(root: Path, only: list[str] | None, as_json: bool, gate_lines: bool 
 
     results: list[dict] = []
     payloads: dict[str, dict | None] = {}
+    leak_count = None
     failed = False
     passed = 0
     for name, script in selected:
         code, payload, stdout, stderr = _run_gate(name, script, root, ["--json"])
         payloads[name] = payload
+        if name == "secret" and payload is not None:
+            leak_count = payload.get("leaks")
         ok = code == 0 and payload is not None and payload.get("status") == "pass"
         failed = failed or not ok
         passed += 1 if ok else 0
@@ -472,7 +480,6 @@ def run_all(root: Path, only: list[str] | None, as_json: bool, gate_lines: bool 
 
     if as_json:
         dup_payload = payloads.get("dup") or {}
-        secret_payload = payloads.get("secret") or {}
         print(
             json.dumps(
                 {
@@ -485,20 +492,12 @@ def run_all(root: Path, only: list[str] | None, as_json: bool, gate_lines: bool 
                     # P1-11 汇总：绝对重复 token 与日志泄漏数（供流水线做趋势图/阈值看板）
                     "abs_dup_tokens": dup_payload.get("dup_tokens"),
                     "abs_dup_max_tokens": dup_payload.get("abs_max_tokens"),
-                    "secret_leaks": secret_payload.get("leaks"),
+                    "secret_leaks": leak_count,
                 },
                 ensure_ascii=False,
             )
         )
     return 0 if not failed else 1
-
-
-def _configure_utf8_output() -> None:
-    """让 runall 自己的中文输出在 GBK 控制台也能打全（门禁脚本由 gatelib 做同样的事）。"""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8", errors="replace")
 
 
 def run_selftest(root: Path, as_json: bool) -> int:
@@ -572,7 +571,7 @@ def run_selftest(root: Path, as_json: bool) -> int:
 
 
 def main(argv: list[str]) -> int:
-    _configure_utf8_output()
+    gatelib.configure_utf8_output()
     parser = argparse.ArgumentParser(
         prog="runall.py",
         # 道数从 GATES 现算：写死会在下次加门禁时变成假话（2026-12-02 这里还写着「七道」）。

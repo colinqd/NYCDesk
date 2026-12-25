@@ -17,12 +17,7 @@ using nycdesk::unlock::EvaluateUnlockPreconditions;
 using nycdesk::unlock::InjectPreconditions;
 using nycdesk::unlock::InjectRefusal;
 using nycdesk::unlock::InjectRefusalMessage;
-using nycdesk::unlock::ChooseCredentialEdit;
-using nycdesk::unlock::CredentialEditCandidate;
 using nycdesk::unlock::InjectRefusalReason;
-using nycdesk::unlock::CredentialTextVerdict;
-using nycdesk::unlock::CredentialTextVerdictName;
-using nycdesk::unlock::InterpretCredentialTextLength;
 using nycdesk::unlock::IsCredentialWindow;
 using nycdesk::unlock::IsSecureDesktopName;
 using nycdesk::unlock::PlanUnlockSteps;
@@ -183,66 +178,6 @@ TEST(unlock_plan_types_without_uia_locate) {
   CHECK(steps[2] == UnlockStep::Type);
   // Type 之后直接 Submit：调试截图已删（2026-12-23），中间不再有取证步骤。
   CHECK(steps[3] == UnlockStep::Submit);
-}
-
-// 口令框定位：`IsPassword` 不命中时退到「可编辑 + 可聚焦」的候选。
-// 2026-12-21 窗口 4 的 `len=0 verdict=unknown UIA 在凭据面里找不到口令框（IsPassword）`
-// 就是这条：凭据面窗口找到了，但 UIA 树里没有带 IsPassword 的元素 —— 定位器只认一个属性，
-// 属性一变功能就整条不可用，而「能不能接键盘焦点」才是打字真正需要的那条性质。
-TEST(unlock_credential_edit_locator_falls_back_to_focusable) {
-  // 没有候选：返回 -1（调用方据此报 unknown，不猜）。
-  CHECK_EQ(ChooseCredentialEdit(nullptr, 0), -1);
-
-  // 全部不可用（禁用 / 不可见 / 没有 ValuePattern）：一个都不选。
-  const CredentialEditCandidate unusable[3] = {
-      {false, false, true, true, true, false},   // 禁用
-      {true, true, true, true, true, false},     // offscreen
-      {true, false, false, true, true, false},   // 没有 ValuePattern（读不到也写不进）
-  };
-  CHECK_EQ(ChooseCredentialEdit(unusable, 3), -1);
-
-  // 有焦点的那一个优先：焦点就是「键盘输入会落到这里」的直接证据。
-  const CredentialEditCandidate focused_wins[2] = {
-      {true, false, true, true, true, false},   // 是口令框但没焦点
-      {true, false, true, false, true, true},   // 不是口令框但有焦点
-  };
-  CHECK_EQ(ChooseCredentialEdit(focused_wins, 2), 1);
-
-  // 都没焦点时，IsPassword 优先（口令框比普通编辑框更可能是目标）。
-  const CredentialEditCandidate password_wins[2] = {
-      {true, false, true, false, true, false},
-      {true, false, true, true, false, false},
-  };
-  CHECK_EQ(ChooseCredentialEdit(password_wins, 2), 1);
-
-  // 既没焦点也不是口令框：可聚焦的优先（不可聚焦的框打字也进不去）。
-  const CredentialEditCandidate focusable_wins[2] = {
-      {true, false, true, false, false, false},
-      {true, false, true, false, true, false},
-  };
-  CHECK_EQ(ChooseCredentialEdit(focusable_wins, 2), 1);
-
-  // 完全同分：取下标最小的那个（顺序稳定，日志可复现）。
-  const CredentialEditCandidate tie[2] = {
-      {true, false, true, false, true, false},
-      {true, false, true, false, true, false},
-  };
-  CHECK_EQ(ChooseCredentialEdit(tie, 2), 0);
-}
-
-// 口令框字符数的解读：0 与 >0 是两种完全不同的现场（没进框 vs 进了框被拒）。
-TEST(unlock_inject_guard_credential_text_verdict) {
-  CHECK(InterpretCredentialTextLength(false, 0) == CredentialTextVerdict::Unknown);
-  CHECK(InterpretCredentialTextLength(false, 12) == CredentialTextVerdict::Unknown);
-  CHECK(InterpretCredentialTextLength(true, 0) == CredentialTextVerdict::NotReached);
-  CHECK(InterpretCredentialTextLength(true, 1) == CredentialTextVerdict::Reached);
-  CHECK(InterpretCredentialTextLength(true, 12) == CredentialTextVerdict::Reached);
-  CHECK_EQ(std::string(CredentialTextVerdictName(CredentialTextVerdict::Unknown)),
-           std::string("unknown"));
-  CHECK_EQ(std::string(CredentialTextVerdictName(CredentialTextVerdict::NotReached)),
-           std::string("not_reached"));
-  CHECK_EQ(std::string(CredentialTextVerdictName(CredentialTextVerdict::Reached)),
-           std::string("reached"));
 }
 
 // 凭据面的识别口径：**属于 LogonUI 进程**，或类名含 "credential"。

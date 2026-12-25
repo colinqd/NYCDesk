@@ -14,7 +14,6 @@ import 'file_job.dart';
 import 'file_manager_binding.dart';
 import 'file_ops.dart';
 import 'file_pane.dart';
-import 'file_selection.dart';
 import 'file_sort.dart';
 import 'file_source.dart';
 import 'local_file_ops.dart';
@@ -253,19 +252,6 @@ class FileManagerController extends ChangeNotifier {
     pane.selection = pane.allSelected
         ? pane.selection.cleared()
         : pane.selection.selectAll(pane.viewNames);
-    _notify();
-  }
-
-  void clearSelection(FileSide side) {
-    paneOf(side).selection = const FileSelection();
-    _notify();
-  }
-
-  void setActiveSide(FileSide side) {
-    if (_activeSide == side) {
-      return;
-    }
-    _activeSide = side;
     _notify();
   }
 

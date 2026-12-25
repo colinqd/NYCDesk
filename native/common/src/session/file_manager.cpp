@@ -68,6 +68,20 @@ void SetFailure(protocol::ErrorCode code, const std::string& detail, std::string
   }
 }
 
+template <typename Response>
+bool DenyIfDisabled(const std::string& root, bool enabled, Response* response) {
+  response->reply = true;
+  response->ok = false;
+  response->root = root;
+  if (enabled) {
+    return false;
+  }
+  SetFailure(protocol::ErrorCode::FileDenied,
+             "file channel disabled on this host (--allow-file-transfer)",
+             &response->error_code, &response->message);
+  return true;
+}
+
 std::string SuffixName(const fs::path& path) {
   const std::string name = path.filename().u8string();
   return name;
@@ -442,13 +456,7 @@ void FileManager::OnMkdir(const protocol::FileMkdir& request,
   }
   response->path = request.path;
   response->parents = request.parents;
-  response->reply = true;
-  response->ok = false;
-  response->root = root_;
-  if (!enabled_) {
-    SetFailure(protocol::ErrorCode::FileDenied,
-               "file channel disabled on this host (--allow-file-transfer)",
-               &response->error_code, &response->message);
+  if (DenyIfDisabled(root_, enabled_, response)) {
     return;
   }
   const BrowseNewTarget target =
@@ -512,13 +520,7 @@ void FileManager::OnDelete(const protocol::FileDelete& request,
   response->path = request.path;
   response->recursive = request.recursive;
   response->permanent = true;
-  response->reply = true;
-  response->ok = false;
-  response->root = root_;
-  if (!enabled_) {
-    SetFailure(protocol::ErrorCode::FileDenied,
-               "file channel disabled on this host (--allow-file-transfer)",
-               &response->error_code, &response->message);
+  if (DenyIfDisabled(root_, enabled_, response)) {
     return;
   }
   const BrowseEntryTarget target = ResolveBrowseEntry(root_, request.path);
@@ -686,14 +688,8 @@ void FileManager::OnMove(const protocol::FileMove& request,
   }
   response->from = request.from;
   response->to = request.to;
-  response->reply = true;
-  response->ok = false;
   response->mode = protocol::FileMoveMode::Rename;
-  response->root = root_;
-  if (!enabled_) {
-    SetFailure(protocol::ErrorCode::FileDenied,
-               "file channel disabled on this host (--allow-file-transfer)",
-               &response->error_code, &response->message);
+  if (DenyIfDisabled(root_, enabled_, response)) {
     return;
   }
   protocol::FileMoveMode mode = protocol::FileMoveMode::Rename;
@@ -715,13 +711,7 @@ void FileManager::OnRename(const protocol::FileRename& request,
   }
   response->path = request.path;
   response->name = request.name;
-  response->reply = true;
-  response->ok = false;
-  response->root = root_;
-  if (!enabled_) {
-    SetFailure(protocol::ErrorCode::FileDenied,
-               "file channel disabled on this host (--allow-file-transfer)",
-               &response->error_code, &response->message);
+  if (DenyIfDisabled(root_, enabled_, response)) {
     return;
   }
   // 新名字必须是**纯基名**：与 rev 21 落盘的 IsSafeFileName 同一把尺子，避免"改名"
@@ -761,13 +751,7 @@ void FileManager::OnStat(const protocol::FileStat& request,
   if (response == nullptr) {
     return;
   }
-  response->reply = true;
-  response->ok = false;
-  response->root = root_;
-  if (!enabled_) {
-    SetFailure(protocol::ErrorCode::FileDenied,
-               "file channel disabled on this host (--allow-file-transfer)",
-               &response->error_code, &response->message);
+  if (DenyIfDisabled(root_, enabled_, response)) {
     return;
   }
   if (request.paths.size() > kStatBatchMax) {
@@ -987,13 +971,7 @@ bool FileManager::OnCopyStart(const protocol::FileCopyStart& request,
   response->dest_dir = request.dest_dir;
   response->recursive = request.recursive;
   response->conflict = request.conflict;
-  response->reply = true;
-  response->ok = false;
-  response->root = root_;
-  if (!enabled_) {
-    SetFailure(protocol::ErrorCode::FileDenied,
-               "file channel disabled on this host (--allow-file-transfer)",
-               &response->error_code, &response->message);
+  if (DenyIfDisabled(root_, enabled_, response)) {
     return false;
   }
   if (request.copy_id.empty() || request.sources.empty()) {
@@ -1094,8 +1072,7 @@ std::string FileManager::UniqueDest(const std::string& absolute, bool is_dir) co
   return absolute;
 }
 
-void FileManager::StartItem(std::uint64_t now_ms) {
-  (void)now_ms;
+void FileManager::StartItem() {
   if (job_ == nullptr || job_->index >= job_->items.size()) {
     return;
   }
@@ -1495,7 +1472,7 @@ void FileManager::PumpCopy(std::uint64_t now_ms, std::uint64_t budget_us,
       return;
     }
     if (job_->input == nullptr) {
-      StartItem(now_ms);
+      StartItem();
       // 刚处理掉的可能是目录/跳过/失败；逐条目完成必须让客户端看见（合同 §2.6）。
       if (job_ != nullptr && job_->input == nullptr) {
         EmitProgress(now_ms, true, on_progress);

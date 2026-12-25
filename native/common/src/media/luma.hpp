@@ -14,9 +14,13 @@ namespace nycdesk {
 namespace media {
 namespace detail {
 
-// 整数权重（与 black_frame.cpp 同口径）：只用于比较，不引入浮点。
+// 整数权重：只用于比较，不引入浮点。black_frame.cpp 也复用这一份，避免两处口径漂移。
+inline std::uint32_t LumaFromRgb(std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept {
+  return (77u * r + 150u * g + 29u * b) >> 8;
+}
+
 inline std::uint32_t LumaOf(const std::uint8_t* bgra) noexcept {
-  return (77u * bgra[2] + 150u * bgra[1] + 29u * bgra[0]) >> 8;
+  return LumaFromRgb(bgra[2], bgra[1], bgra[0]);
 }
 
 inline std::uint32_t AbsDiff(std::uint32_t a, std::uint32_t b) noexcept {

@@ -18,10 +18,6 @@ import '../src/session/remote_cursor.dart';
 
 /// ABI 主版本；Dart 侧只比较 major。
 const int kNycdeskFfiVersionMajor = 1;
-// v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
-// 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
-// 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
-const int kNycdeskFfiAbi = 0x00010019;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -41,6 +37,7 @@ const int nycdeskErrTlsPinMismatch = -11;
 // v1.18：落盘/文件路径的两种「名字在，但不能这么用」。与 nycdeskErrNotFound 分开是刻意的：
 // 把没权限报成「不存在」会让上层重来一遍或换名字覆盖用户文件（NYCD-86 的根因）；
 // 与 nycdeskErrIo 也分开：IO 该重连，这两条重连不会变对。
+// 仅镜像 header，Dart 侧当前未用（docs/desktop-ffi-v1.md 仍引用这两个常量）。
 const int nycdeskErrAccessDenied = -12;
 // 目标名字已被占用（只在「不能覆盖」的语义里出现）。处置是换下一个候选名或如实报重名。
 const int nycdeskErrAlreadyExists = -13;
@@ -50,12 +47,9 @@ const int nycdeskErrAlreadyExists = -13;
 const int nycdeskErrRelayRejected = -14;
 
 // 事件 kind（与 nycdesk_ffi.h §2.1 一致）。
-const int nycdeskEventNone = 0;
-const int nycdeskEventConnecting = 1;
 const int nycdeskEventConnected = 2;
 const int nycdeskEventDisconnected = 3;
 const int nycdeskEventFailed = 4;
-const int nycdeskEventTextureReady = 5;
 
 // v1.16 文件互传（schema_rev 21）：payload 只有 4 字节 id，数量与名字在快照里取。
 const int nycdeskEventFileIncoming = 8;
@@ -75,12 +69,6 @@ const int nycdeskEventHostAudioState = 14;
 /// payload = 4 字节小端 remote_seq；真实值一律取快照。
 const int nycdeskEventClipboardState = 16;
 
-/// `NycdeskClipboardStatus.remoteFormats` 的位（与协议枚举 ClipboardFormat 取值一致）。
-const int nycdeskClipboardFormatText = 0x1;
-const int nycdeskClipboardFormatPng = 0x2;
-const int nycdeskClipboardFormatDib = 0x4;
-const int nycdeskClipboardFormatFiles = 0x8;
-
 const int nycdeskAudioStateOff = 0;
 const int nycdeskAudioStateStarting = 1;
 const int nycdeskAudioStateStreaming = 2;
@@ -96,7 +84,6 @@ const int nycdeskAudioErrUnsupported = 5;
 
 const int nycdeskHostAudioErrNone = 0;
 const int nycdeskHostAudioErrUnsupported = 1;
-const int nycdeskHostAudioErrFailed = 2;
 const int nycdeskEventCameraFrameReady = 12;
 
 // 摄像头状态（与 nycdesk_ffi.h 的 NYCDESK_CAMERA_STATE_* 同值）。
@@ -115,7 +102,6 @@ const int nycdeskFrameReasonInvalid = 1;
 const int nycdeskFrameReasonSizeUnsupported = 2;
 const int nycdeskFrameReasonFormatUnsupported = 3;
 const int nycdeskFrameReasonDeviceLost = 4;
-const int nycdeskFrameReasonOther = 5;
 
 /// 本地输入事件（C 结构布局一致；只由 DLL 填、Dart 只读）。
 final class NycdeskInputEvent extends Struct {
@@ -512,11 +498,6 @@ typedef _SetEventCallbackNative = Int32 Function(
 typedef _SetEventCallbackDart = int Function(
     Pointer<Void>, Pointer<NativeFunction<EventCallbackNative>>, Pointer<Void>);
 
-typedef _SetInputCallbackNative = Int32 Function(
-    Pointer<Void>, Pointer<NativeFunction<InputCallbackNative>>, Pointer<Void>);
-typedef _SetInputCallbackDart = int Function(
-    Pointer<Void>, Pointer<NativeFunction<InputCallbackNative>>, Pointer<Void>);
-
 typedef _CharPtrInstanceNative = Pointer<Utf8> Function(Pointer<Void>);
 typedef _CharPtrInstanceDart = Pointer<Utf8> Function(Pointer<Void>);
 
@@ -582,16 +563,6 @@ typedef _ConnectPersistentTlsNative = Int32 Function(
 typedef _ConnectPersistentTlsDart = int Function(
     Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int);
 
-// 被控端 TLS 监听：额外带 PKCS#12 身份、可选双向认证 pin，并回填本端 pin。
-//
-// v1.17（NYCD-83）起末尾多了 require_code + allow_unauthenticated 两个参数：认证方式必须
-// 由调用方表态，"不给码"不再等于"跳过认证"。绑的是 nycdesk_listen_tls_auth；老的
-// nycdesk_listen_tls 符号还在但恒拒绝。
-typedef _ListenTlsNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16, Int32, Pointer<Utf8>,
-    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Uint32, Pointer<Utf8>, Int32);
-typedef _ListenTlsDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>,
-    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, int);
-
 // v1.19 对端指纹：写 64 位 hex + NUL 到调用方给的缓冲（容量至少 65）。
 typedef _PeerPinNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32);
 typedef _PeerPinDart = int Function(Pointer<Void>, Pointer<Utf8>, int);
@@ -613,11 +584,6 @@ typedef _SendInputDart = int Function(
 typedef _SendTextNative = Int32 Function(
     Pointer<Void>, Pointer<Utf8>, Uint32, Uint32, Uint32);
 typedef _SendTextDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, int);
-
-// v1.17：同样多了认证表态那一对参数（绑 nycdesk_listen_auth）。
-typedef _ListenNative = Int32 Function(
-    Pointer<Void>, Pointer<Utf8>, Uint16, Int32, Pointer<Utf8>, Int32);
-typedef _ListenDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>, int);
 
 // v1.20 摄像头：起流带一组规格（空 camera_id = 让被控端选第一台）。
 typedef _CameraStartNative = Int32 Function(
@@ -660,17 +626,8 @@ typedef _Int32InstanceUint32Dart = int Function(Pointer<Void>, int);
 typedef _Int32InstanceInt64Native = Int32 Function(Pointer<Void>, Int64);
 typedef _Int32InstanceInt64Dart = int Function(Pointer<Void>, int);
 
-typedef _RendererCreateNative = Pointer<Void> Function();
-typedef _RendererCreateDart = Pointer<Void> Function();
-typedef _RendererCreateForTextureNative = Pointer<Void> Function(Int64);
-typedef _RendererCreateForTextureDart = Pointer<Void> Function(int);
 typedef _SimulateFrameNative = Int32 Function(Pointer<Void>, Int32, Int32);
 typedef _SimulateFrameDart = int Function(Pointer<Void>, int, int);
-
-typedef _RendererUint64Native = Uint64 Function(Pointer<Void>);
-typedef _RendererUint64Dart = int Function(Pointer<Void>);
-typedef _RendererInt32Native = Int32 Function(Pointer<Void>, Int32, Int32);
-typedef _RendererInt32Dart = int Function(Pointer<Void>, int, int);
 
 /// 一台显示器的 Dart 视图（纯值，不持指针）。
 ///
@@ -813,18 +770,10 @@ class HostAudioStatusSnapshot {
 /// 事件回调那条路只能带一个指针（异步派发后已失效），把数字搬出来反而更绕。
 class InputStatsSnapshot {
   const InputStatsSnapshot({
-    this.applied = 0,
-    this.droppedStale = 0,
     this.rejected = 0,
     this.deliveryErrors = 0,
-    this.textApplied = 0,
-    this.textRejected = 0,
-    this.releaseAllCount = 0,
     this.rttMs = 0,
   });
-
-  final int applied;
-  final int droppedStale;
 
   /// 被策略层/平台**拒收**的条数（非法扫描码等）。
   final int rejected;
@@ -835,18 +784,11 @@ class InputStatsSnapshot {
   /// 用户看到的都是「点了没反应」，只有这两个数能告诉他到底卡在哪一段。
   final int deliveryErrors;
 
-  final int textApplied;
-  final int textRejected;
-  final int releaseAllCount;
-
   /// 输入往返延迟（毫秒），0 = 还没测到样本。
   ///
   /// 这是**一次真实往返**：主控端记下每条输入的发送时刻，被控端每 16 条回一条
   /// `input_ack{seq}`，回来时用本端时钟做差。不是「帧间隔」也不是「心跳」。
   final int rttMs;
-
-  /// 需要提示用户关注的条数（UIPI 那类「被系统拦住」）。
-  int get blocked => rejected + deliveryErrors;
 }
 
 /// 原生回写的输出长度按「本次分配容量」夹紧。
@@ -886,7 +828,6 @@ class NycdeskFfi {
   late final _CreateDart _create;
   late final _DestroyDart _destroy;
   late final _SetEventCallbackDart _setEventCallback;
-  late final _SetInputCallbackDart _setInputCallback;
   late final _CharPtrInstanceDart _lastError;
   late final _Int32InstanceDart _lastErrorCode;
   late final _ConnectDart _connect;
@@ -902,10 +843,6 @@ class NycdeskFfi {
   _SignalingInfoDart? _signalingInfo;
   _CharPtrInstanceDart? _signalingServer;
   _CharPtrInstanceDart? _signalingEndpoint;
-  _ListenTlsDart? _listenTls;
-
-  /// 老 DLL 没有带认证参数的监听导出时为 null（调用方拿到 nycdeskErrUnsupported）。
-  _ListenDart? _listen;
   late final _VoidInstanceDart _disconnect;
   late final _Int32InstanceDart _sessionRunning;
   // v1.13（COL-77）：会话是否真的建立（通道 Open + 配对通过）。老 DLL 缺失 →
@@ -973,15 +910,8 @@ class NycdeskFfi {
   _HostAudioSetMuteDart? _hostAudioSetMute;
   _HostAudioStatusDart? _hostAudioStatus;
   _CharPtrInstanceDart? _hostAudioMessage;
-  late final _RendererCreateDart _rendererCreate;
-  late final _VoidInstanceDart _rendererDestroy;
-  late final _RendererCreateForTextureDart _rendererCreateForTexture;
-  late final _VoidInstanceDart _rendererDestroyForTexture;
-  late final _RendererInt32Dart _rendererInit;
-  late final _RendererUint64Dart _rendererSharedHandle;
   late final _Int32InstanceInt32Dart _inputEnable;
   late final _VoidInstanceDart _inputReleaseAll;
-  late final _Int32InstanceDart _inputCapturing;
   // v1.7 新增；缺失时降级为 unsupported（老 DLL 没有注入统计快照）。
   _InputStatsDart? _inputStats;
   // v1.5 新增；缺失时降级为 unsupported（老 DLL 没有锁定态的位移直送）。
@@ -1006,9 +936,6 @@ class NycdeskFfi {
     _setEventCallback = _library
         .lookupFunction<_SetEventCallbackNative, _SetEventCallbackDart>(
             'nycdesk_set_event_callback');
-    _setInputCallback = _library
-        .lookupFunction<_SetInputCallbackNative, _SetInputCallbackDart>(
-            'nycdesk_set_input_callback');
     _lastError = _library
         .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>(
             'nycdesk_last_error');
@@ -1027,7 +954,6 @@ class NycdeskFfi {
     }
     _connectTls = null;
     _connectPersistentTls = null;
-    _listenTls = null;
     try {
       _connectTls = _library.lookupFunction<_ConnectTlsNative, _ConnectTlsDart>(
           'nycdesk_connect_tls');
@@ -1062,21 +988,6 @@ class NycdeskFfi {
       _signalingInfo = null;
       _signalingServer = null;
       _signalingEndpoint = null;
-    }
-    // 被控端监听是**另一半能力**，不能和上面那组捆在一起：v1.16 的 DLL 有 connect_tls、
-    // 没有 listen_tls_auth，捆在一起会让"能连别人"被误判成"连 TLS 都不支持"（SESSION_TLS_UNSUPPORTED 的文案还会说错版本）。
-    try {
-      _listenTls = _library.lookupFunction<_ListenTlsNative, _ListenTlsDart>(
-          'nycdesk_listen_tls_auth');
-    } on Object {
-      _listenTls = null;
-    }
-    try {
-      _listen = _library.lookupFunction<_ListenNative, _ListenDart>(
-          'nycdesk_listen_auth');
-    } on Object {
-      // 老 DLL（v1.16 及以前）没有这条导出：留着 null，listen() 回 Unsupported。
-      _listen = null;
     }
     _disconnect = _library
         .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
@@ -1322,34 +1233,12 @@ class NycdeskFfi {
       _clipboardHint = null;
       _clipboardDetail = null;
     }
-    _rendererCreate = _library
-        .lookupFunction<_RendererCreateNative, _RendererCreateDart>(
-            'nycdesk_renderer_create');
-    _rendererDestroy = _library
-        .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
-            'nycdesk_renderer_destroy');
-    _rendererCreateForTexture = _library.lookupFunction<
-        _RendererCreateForTextureNative,
-        _RendererCreateForTextureDart>(
-        'nycdesk_renderer_create_for_texture');
-    _rendererDestroyForTexture = _library
-        .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
-            'nycdesk_renderer_destroy_for_texture');
-    _rendererInit = _library
-        .lookupFunction<_RendererInt32Native, _RendererInt32Dart>(
-            'nycdesk_renderer_init');
-    _rendererSharedHandle = _library
-        .lookupFunction<_RendererUint64Native, _RendererUint64Dart>(
-            'nycdesk_renderer_shared_handle');
     _inputEnable = _library
         .lookupFunction<_Int32InstanceInt32Native, _Int32InstanceInt32Dart>(
             'nycdesk_input_enable');
     _inputReleaseAll = _library
         .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
             'nycdesk_input_release_all');
-    _inputCapturing = _library
-        .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
-            'nycdesk_input_capturing');
     try {
       _inputForwardRelative = _library
           .lookupFunction<_Int32InstanceInt32Native, _Int32InstanceInt32Dart>(
@@ -1407,11 +1296,6 @@ class NycdeskFfi {
     return _setEventCallback(instance, callback, ctx);
   }
 
-  int setInputCallback(Pointer<Void> instance,
-      Pointer<NativeFunction<InputCallbackNative>> callback, Pointer<Void> ctx) {
-    return _setInputCallback(instance, callback, ctx);
-  }
-
   String lastError(Pointer<Void> instance) => _lastError(instance).toDartString();
   int lastErrorCode(Pointer<Void> instance) => _lastErrorCode(instance);
 
@@ -1457,29 +1341,6 @@ class NycdeskFfi {
       return bind(instance, hostText, port, codeText, timeoutMs);
     } finally {
       malloc.free(hostText);
-      malloc.free(codeText);
-    }
-  }
-
-  /// 被控端明文监听。**认证方式必须表态**（v1.17）：给 [requireCode]，或者把
-  /// [allowUnauthenticated] 置 true；两者都不给时 native 侧返回
-  /// `NYCDESK_ERR_INVALID_ARGUMENT`，既不监听也不建线程。
-  int listen(Pointer<Void> instance,
-      {required String bindAddr,
-      required int port,
-      int allowControl = 0,
-      String? requireCode,
-      bool allowUnauthenticated = false}) {
-    final _ListenDart? bind = _listen;
-    if (bind == null) {
-      return nycdeskErrUnsupported; // 老 DLL 没有带认证参数的导出
-    }
-    final Pointer<Utf8> text = bindAddr.toNativeUtf8();
-    final Pointer<Utf8> codeText = (requireCode ?? '').toNativeUtf8();
-    try {
-      return bind(instance, text, port, allowControl, codeText, allowUnauthenticated ? 1 : 0);
-    } finally {
-      malloc.free(text);
       malloc.free(codeText);
     }
   }
@@ -1625,46 +1486,6 @@ class NycdeskFfi {
     return text.toDartString();
   }
 
-  /// 被控端 TLS 监听，并把本端叶子证书 pin 回填到 [outSpkiPin]（返回 null = 老 DLL 缺这条导出）。
-  ///
-  /// pin 是公开量（客户端必须拿到它才能校验本端），不是口令。
-  /// 认证语义与 [listen] 完全相同（v1.17）：给 [requireCode]，或把 [allowUnauthenticated] 置 true。
-  String? listenTls(Pointer<Void> instance,
-      {required String bindAddr,
-      required int port,
-      int allowControl = 0,
-      String? pfxPath,
-      String? pfxPassword,
-      String? requiredClientPin,
-      String? requireCode,
-      bool allowUnauthenticated = false}) {
-    final _ListenTlsDart? bind = _listenTls;
-    if (bind == null) {
-      return null;
-    }
-    final Pointer<Utf8> addrText = bindAddr.toNativeUtf8();
-    final Pointer<Utf8> pfxText = (pfxPath ?? '').toNativeUtf8();
-    final Pointer<Utf8> pfxPasswordText = (pfxPassword ?? '').toNativeUtf8();
-    final Pointer<Utf8> clientPinText = (requiredClientPin ?? '').toNativeUtf8();
-    final Pointer<Utf8> codeText = (requireCode ?? '').toNativeUtf8();
-    final Pointer<Utf8> pinOut = malloc<Uint8>(65).cast<Utf8>();
-    try {
-      final int rc = bind(instance, addrText, port, allowControl, pfxText, pfxPasswordText,
-          clientPinText, pinOut, 65, codeText, allowUnauthenticated ? 1 : 0);
-      if (rc != nycdeskOk) {
-        return null;
-      }
-      return pinOut.toDartString();
-    } finally {
-      malloc.free(addrText);
-      malloc.free(pfxText);
-      malloc.free(pfxPasswordText);
-      malloc.free(clientPinText);
-      malloc.free(codeText);
-      malloc.free(pinOut);
-    }
-  }
-
   void disconnect(Pointer<Void> instance) => _disconnect(instance);
   int sessionRunning(Pointer<Void> instance) => _sessionRunning(instance);
 
@@ -1676,9 +1497,8 @@ class NycdeskFfi {
 
   /// 本次连接观察到的对端证书 SPKI（v1.19+；64 位 hex）。
   ///
-  /// null 有两种成因，调用方要分开：老 DLL 没有这条导出（用 [supportsPeerPin] 判定，
-  /// 应退回"先握一次手取指纹"的旧办法）、或本次会话还没观察到对端证书（NOT_FOUND，
-  /// 通常意味着 TCP 都没通）。两者都**不许**凭空显示一个指纹。
+  /// null 有两种成因，调用方要分开：老 DLL 没有这条导出（应退回"先握一次手取指纹"的旧办法）、
+  /// 或本次会话还没观察到对端证书（NOT_FOUND，通常意味着 TCP 都没通）。两者都**不许**凭空显示一个指纹。
   String? peerPin(Pointer<Void> instance) {
     final _PeerPinDart? bind = _peerPin;
     if (bind == null) {
@@ -1695,9 +1515,6 @@ class NycdeskFfi {
       malloc.free(buffer);
     }
   }
-
-  /// 本机 DLL 是否有 `nycdesk_peer_pin`（v1.19+）。
-  bool get supportsPeerPin => _peerPin != null;
 
   /// 成功返回正 token；失败返回负错误码。
   int textureCreate(Pointer<Void> instance, int width, int height) =>
@@ -2093,8 +1910,6 @@ class NycdeskFfi {
         xNorm: out.ref.xNorm,
         yNorm: out.ref.yNorm,
         shapeId: out.ref.shapeId,
-        transformVersion: out.ref.transformVersion,
-        displayId: out.ref.displayId,
         width: out.ref.width,
         height: out.ref.height,
         hotspotX: out.ref.hotspotX,
@@ -2178,7 +1993,6 @@ class NycdeskFfi {
     return bind(instance, displayId);
   }
 
-  Pointer<Void> rendererCreate() => _rendererCreate();
   /// 主控端文本注入：把一段 UTF-8 文本投入常驻会话发送队列。
   ///
   /// 返回 0 表示已入队；负数见 [ffi_error_map]。
@@ -2207,20 +2021,11 @@ class NycdeskFfi {
   }
 
   /// 字符串 → UTF-8 字节。抽出来是为了可单测（这是「中文会不会被截断」的唯一判据）。
-  static List<int> utf8Bytes(String text) => utf8.encode(text);  void rendererDestroy(Pointer<Void> renderer) => _rendererDestroy(renderer);
-  Pointer<Void> rendererCreateForTexture(int textureId) =>
-      _rendererCreateForTexture(textureId);
-  void rendererDestroyForTexture(Pointer<Void> renderer) =>
-      _rendererDestroyForTexture(renderer);
-  int rendererInit(Pointer<Void> renderer, int width, int height) =>
-      _rendererInit(renderer, width, height);
-  int rendererSharedHandle(Pointer<Void> renderer) =>
-      _rendererSharedHandle(renderer);
+  static List<int> utf8Bytes(String text) => utf8.encode(text);
 
   int inputEnable(Pointer<Void> instance, bool enable) =>
       _inputEnable(instance, enable ? 1 : 0);
   void inputReleaseAll(Pointer<Void> instance) => _inputReleaseAll(instance);
-  int inputCapturing(Pointer<Void> instance) => _inputCapturing(instance);
 
   /// v1.7 注入统计快照；老 DLL 没有这条导出 → null（调用方按「暂无数据」处理）。
   InputStatsSnapshot? inputStats(Pointer<Void> instance) {
@@ -2235,13 +2040,8 @@ class NycdeskFfi {
         return null;
       }
       return InputStatsSnapshot(
-        applied: out.ref.applied,
-        droppedStale: out.ref.droppedStale,
         rejected: out.ref.rejected,
         deliveryErrors: out.ref.deliveryErrors,
-        textApplied: out.ref.textApplied,
-        textRejected: out.ref.textRejected,
-        releaseAllCount: out.ref.releaseAllCount,
         rttMs: out.ref.rttMs,
       );
     });
@@ -2252,14 +2052,6 @@ class NycdeskFfi {
   int inputForwardRelative(Pointer<Void> instance, bool enable) =>
       _inputForwardRelative?.call(instance, enable ? 1 : 0) ??
       nycdeskErrUnsupported;
-
-  /// 把 payload 按 UTF-8 解码（只在同步回调里调用）。
-  static String decodePayload(Pointer<Uint8> payload, int length) {
-    if (payload == nullptr || length <= 0) {
-      return '';
-    }
-    return utf8.decode(payload.asTypedList(length), allowMalformed: true);
-  }
 }
 
 /// 最终走的通道（与 `nycdesk_ffi.h` 的 NYCDESK_CHANNEL_* 同值）。

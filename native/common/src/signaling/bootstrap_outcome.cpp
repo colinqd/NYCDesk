@@ -2,24 +2,11 @@
 
 #include <cstddef>
 
+#include "nycdesk/common/hex.hpp"
+
 namespace nycdesk {
 namespace signaling {
 namespace {
-
-bool IsHex64(std::string_view text) {
-  if (text.size() != 64) {
-    return false;
-  }
-  for (const char ch : text) {
-    const bool digit = ch >= '0' && ch <= '9';
-    const bool lower = ch >= 'a' && ch <= 'f';
-    const bool upper = ch >= 'A' && ch <= 'F';
-    if (!digit && !lower && !upper) {
-      return false;
-    }
-  }
-  return true;
-}
 
 // 服务端错误码 → 分类。只认**这一跳**会出现的码：把别的阶段的码也收进来，
 // 会让"服务器回了什么"与"这次卡在哪"两件事糊在一起。
@@ -169,7 +156,7 @@ bool ValidateSignalingArguments(std::string_view host, std::uint16_t port, std::
   if (pair_code.empty()) {
     return false;
   }
-  if (!IsHex64(server_pin_sha256_hex)) {
+  if (!IsSha256PinHex(server_pin_sha256_hex)) {
     return false;
   }
   if (why != nullptr) {

@@ -21,9 +21,6 @@ package com.nycdesk.app.net
  */
 object P2pWire {
     const val STREAM_HEADER_BYTES = 20
-    const val MTU = 1200
-    /** 一片能装的最大载荷（MTU 减去 20 字节头）。 */
-    const val MAX_PAYLOAD_PER_SEGMENT = MTU - STREAM_HEADER_BYTES
 
     const val PUNCH_DATAGRAM_BYTES = 16
     val PUNCH_MAGIC = byteArrayOf(0x4E, 0x59, 0x43, 0x50) // 'N''Y''C''P'

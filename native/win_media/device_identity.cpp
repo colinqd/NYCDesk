@@ -180,7 +180,6 @@ bool EncodePublicKeySpki(const std::vector<std::uint8_t>& ecc_public_blob,
   spki->assign(spki_length, 0);
   if (::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO, &info, 0, nullptr, spki->data(),
                             &spki_length) == FALSE) {
-    ::LocalFree(nullptr);  // 保持失败路径无副作用（无分配可释放，显式说明意图）
     *error = Win32Text("CryptEncodeObjectEx(SPKI)", ::GetLastError());
     return false;
   }
@@ -325,7 +324,6 @@ std::string ContainerNameForDirectory(const std::string& directory) {
 
 HandshakeIdentity LoadHandshakeIdentity(const std::string& directory) {
   HandshakeIdentity out;
-#if defined(_WIN32)
   const IdentityResult identity = LoadOrCreateDeviceIdentity(directory);
   if (identity.status == IdentityStatus::kNotReady) {
     out.error = identity.error;
@@ -333,10 +331,6 @@ HandshakeIdentity LoadHandshakeIdentity(const std::string& directory) {
     out.public_key_spki = identity.identity.public_key_spki;
     out.fingerprint_hex = identity.identity.fingerprint_sha256_hex;
   }
-#else
-  (void)directory;
-  out.error = "当前平台没有设备身份实现";
-#endif
   return out;
 }
 

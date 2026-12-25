@@ -6,6 +6,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from gatelib import Check as Check
+
 
 @dataclass(frozen=True)
 class FieldSpec:
@@ -76,13 +78,6 @@ class Expected:
     @property
     def field_total(self) -> int:
         return sum(len(message.fields) for message in self.messages)
-@dataclass(frozen=True)
-class Check:
-    """一条契约检查结果。"""
-
-    name: str
-    ok: bool
-    detail: str
 @dataclass(frozen=True)
 class Artifacts:
     """九份生成物的绝对路径（selftest 会把其中一份指向临时副本）。"""

@@ -83,7 +83,7 @@ ssh -i "$KEY" "$SSH_USER@$HOST" \
   'sudo mkdir -p /opt && sudo rm -rf /opt/signaling-deploy && sudo mv /tmp/signaling-deploy /opt/ && ls /opt/signaling-deploy'
 ```
 
-预期：`README.md  SHA256SUMS  VERSION  bin  connect-qr.py  endpoint.json  healthcheck.sh  install-signaling.sh  pki  predeploy-check.sh  smoke-client.ps1  systemd  tls`
+预期：`README.md  SHA256SUMS  VERSION  bin  connect-qr.py  endpoint.json  healthcheck.sh  install-signaling.sh  native_path.sh  pki  predeploy-check.sh  smoke-client.ps1  systemd  tls`
 
 ### ④ 校验包完整性
 

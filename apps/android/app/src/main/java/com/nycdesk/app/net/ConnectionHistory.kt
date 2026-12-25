@@ -114,7 +114,7 @@ object ConnectionHistory {
 /**
  * 历史区块的渲染结论：哪些行、什么顺序、空态写什么、清空按钮在不在。
  *
- * 被控端那一页也用这一份：本端还不支持被控，所以它给的是「空 + 没有清空按钮」——
+ * 被控端那一页也用这一份：入站历史这一版还没有落盘记录，所以它给的是「空 + 没有清空按钮」——
  * 没有数据可清就不该有个假按钮，那会让用户以为清掉了什么。
  */
 object ConnectionHistoryModel {
@@ -160,8 +160,8 @@ object ConnectionHistoryModel {
     /**
      * 被控端页：入站连接历史。
      *
-     * [supported] 是「本端能不能被控」这一层能力（Android 今天为 false）。不支持时给的是
-     * 一句解释 + **没有**清空按钮；等能力落地，同一个入口直接开始显示记录。
+     * [supported] 是「本端能不能被控」这一层能力（调用方传 true；false 分支保留给不支持被控的端）。
+     * 不支持时给的是一句解释 + **没有**清空按钮；等能力落地，同一个入口直接开始显示记录。
      */
     fun inbound(entries: List<ConnectionHistory.Entry>, now: Long, supported: Boolean): Model {
         if (!supported) {

@@ -174,7 +174,6 @@ class HostRegistration(
         val verifiedPin: String?
     }
 
-    private val lock = Any()
     @Volatile private var listener: ((State) -> Unit)? = null
     @Volatile private var thread: Thread? = null
     @Volatile private var core: RegistrationCore? = null

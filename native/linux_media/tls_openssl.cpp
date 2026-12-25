@@ -384,8 +384,6 @@ class OpenSslStream : public TlsStream {
     return Status::PinMismatch;
   }
 
-  void set_peer_pin(std::string pin) { peer_pin_ = std::move(pin); }
-
  private:
   // 推一次出站字节，**不等待**。两个缓冲按 FIFO 接力，顺序由 out_pending_ 保证：
   //   1. 本层 FIFO 里还有没送出去的字节就先推它；

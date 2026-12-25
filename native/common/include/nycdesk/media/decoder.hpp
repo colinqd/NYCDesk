@@ -1,8 +1,9 @@
-// 视频解码器接口（P1 契约 v2-P1）。**本批次只声明，不提供实现**（批次 2 实现 MF/软解）。
+// 视频解码器接口（P1 契约 v2-P1）。实现：Windows 走 native/win_media/decoder_mf.cpp（MF），
+// Linux 走 native/linux_media/decoder_openh264.cpp（OpenH264）。
 //
 // 与 VideoEncoder 对称的分层纪律：接口在 common，实现按平台各一份，本文件无 .cpp。
 //
-// 语义约定（批次 2 实现必须逐条满足）：
+// 语义约定（各平台实现必须逐条满足）：
 //   * 一个实例**不是线程安全的**：Decode / TakeFrame / Configure 必须由同一线程串行调用。
 //   * Decode 是**非阻塞**的：送入一个 Annex-B 包（可能含多 NAL、含 SPS/PPS），
 //     参数非法返回 InvalidArgument，解码器内部队列满返回 Busy。

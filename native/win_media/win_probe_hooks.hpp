@@ -29,11 +29,8 @@ namespace win {
 // ---------------------------------------------------------------------------
 // WGC 窗口捕获目标
 // ---------------------------------------------------------------------------
-// 直接指定窗口句柄。下一次 WgcCapture(window_mode=true)::Init 会用它。
-// 句柄归调用方所有，本层只读不释放；窗口在抓帧过程中被销毁 → Acquire 返回 IoError。
-Status SetWgcWindowTarget(HWND window) noexcept;
-
 // 按标题查窗口（先精确匹配，再忽略大小写的子串匹配；只看可见、无 owner 的顶层窗口）。
+// 下一次 WgcCapture(window_mode=true)::Init 会用它；窗口在抓帧过程中被销毁 → Acquire 返回 IoError。
 Status SetWgcWindowTargetByTitle(const wchar_t* title) noexcept;
 
 void ClearWgcWindowTarget() noexcept;

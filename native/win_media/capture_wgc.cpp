@@ -209,14 +209,6 @@ BOOL CALLBACK FindByTitleProc(HWND window, LPARAM param) {
 // ---------------------------------------------------------------------------
 // 目标窗口注入
 // ---------------------------------------------------------------------------
-Status SetWgcWindowTarget(HWND window) noexcept {
-  if (window == nullptr || ::IsWindow(window) == FALSE) {
-    return Status::InvalidArgument;
-  }
-  g_target_window = window;
-  return Status::Ok;
-}
-
 Status SetWgcWindowTargetByTitle(const wchar_t* title) noexcept {
   if (title == nullptr || title[0] == L'\0') {
     return Status::InvalidArgument;
@@ -711,15 +703,13 @@ Status WgcCapture::ReadWithGeometry(ID3D11Texture2D* texture) {
                  static_cast<LONG>(region.x + region.width), static_cast<LONG>(region.y + region.height)};
 
   if (out_width == region.width && out_height == region.height) {
-    geometry_active_ = !region.IsFull(width, height);
-    if (geometry_active_) {
+    if (!region.IsFull(width, height)) {
       return reader_.ReadRegion(bundle_.device.Get(), bundle_.context.Get(), texture, box, &buffer_, &layout_);
     }
     return reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture, &buffer_, &layout_);
   }
 
   if (gpu_scale_failed_) {
-    geometry_active_ = false;
     return reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture, &buffer_, &layout_);
   }
   if (gpu_ == nullptr) {
@@ -732,7 +722,6 @@ Status WgcCapture::ReadWithGeometry(ID3D11Texture2D* texture) {
     gpu_status = scaled_reader_.Read(bundle_.device.Get(), bundle_.context.Get(), scaled.Get(), &buffer_,
                                      &layout_);
     if (IsOk(gpu_status)) {
-      geometry_active_ = true;
       if (!gpu_scale_reported_) {
         gpu_scale_reported_ = true;
         // 一行「这条快路真的在跑」：只打失败行的话，「GPU 缩放在工作」与「根本没请求」
@@ -751,7 +740,6 @@ Status WgcCapture::ReadWithGeometry(ID3D11Texture2D* texture) {
     ReportCaptureFailureStatus(backend_name(), L"gpu_scale", gpu_status);
     gpu_.reset();
   }
-  geometry_active_ = false;
   return reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture, &buffer_, &layout_);
 }
 
@@ -784,7 +772,6 @@ void WgcCapture::Shutdown() {
   buffer_.shrink_to_fit();
   layout_ = FrameLayout{};
   geometry_ = FrameGeometry{};
-  geometry_active_ = false;
   gpu_scale_failed_ = false;
   gpu_scale_reported_ = false;
   pool_size_ = SIZE{0, 0};

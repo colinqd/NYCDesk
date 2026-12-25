@@ -9,8 +9,10 @@ import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart';
 
 import 'support/controlled_fakes.dart';
+import 'support/log_buffer_fixture.dart';
 
 /// 停进程可挂起的假盘点：用来复现 deny 的 await 期间发生 dispose / 新一轮授权（D-09）。
 class _GatedStopHostInstances extends FakeHostInstanceService {
@@ -474,27 +476,33 @@ void main() {
       controller.dispose();
     });
 
-    test('宿主日志尾部保留最近 200 行，stdout/stderr 都进（带前缀）', () async {
+    test('宿主 stdout/stderr 都 tee 进日志缓冲（带 [host] 前缀）', () async {
       final FakeLauncher launcher = FakeLauncher();
-      final ControlledSessionController controller =
-          ControlledSessionController(hostInstances: FakeHostInstanceService(), launcher: launcher, fixedPairCode: () => '246810');
+      final LogBuffer log = memoryLogBuffer();
+      final ControlledSessionController controller = ControlledSessionController(
+          hostInstances: FakeHostInstanceService(),
+          launcher: launcher,
+          fixedPairCode: () => '246810',
+          uiLog: log);
       await controller.allow();
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
       process.err.add('host: 媒体引擎初始化失败');
       await Future<void>.delayed(Duration.zero);
 
-      expect(controller.hostLog, contains('port=52001'));
-      expect(controller.hostLog.any((String line) => line.startsWith('[stderr] ')), isTrue,
+      expect(log.lines, contains('[host] port=52001'));
+      expect(log.lines.any((String line) => line.startsWith('[host] [stderr] ')), isTrue,
           reason: 'stderr 与 stdout 混在一份日志里时，必须能分清哪一行是报错');
       controller.dispose();
     });
 
     test('自愈：宿主异常退出时在同一授权内重启，配对码不变', () async {
       final FakeLauncher launcher = FakeLauncher();
+      final LogBuffer log = memoryLogBuffer();
       final ControlledSessionController controller = ControlledSessionController(hostInstances: FakeHostInstanceService(), 
         launcher: launcher,
         fixedPairCode: () => '135790',
+        uiLog: log,
         restart: const ControlledRestartPolicy(
           maxAttempts: 1,
           delay: Duration.zero,
@@ -514,7 +522,7 @@ void main() {
       expect(launcher.codes, <String>['135790', '135790'],
           reason: '重启不能换配对码：用户可能不在旁边，码变了等于让他口头转的数字作废');
       expect(controller.restartCount, 1);
-      expect(controller.hostLog.any((String line) => line.contains('重启第 1/1 次')), isTrue);
+      expect(log.lines.any((String line) => line.contains('重启第 1/1 次')), isTrue);
 
       final FakeHostProcess second = launcher.started[1];
       await second.emit('port=52002');
@@ -549,9 +557,11 @@ void main() {
     // 一键重启这条路就必须通（`_failAfterCrash` 保 `_pairCode`、`restartHost` 认 failed）。
     test('自愈用尽后「重启被控」还能用，不必让用户重新授权', () async {
       final FakeLauncher launcher = FakeLauncher();
+      final LogBuffer log = memoryLogBuffer();
       final ControlledSessionController controller = ControlledSessionController(hostInstances: FakeHostInstanceService(),
         launcher: launcher,
         fixedPairCode: () => '135790',
+        uiLog: log,
         restart: const ControlledRestartPolicy(maxAttempts: 1, delay: Duration.zero),
       );
       await controller.allow();
@@ -563,7 +573,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(controller.phase, ControlledPhase.failed);
       expect(controller.pairCode, '135790', reason: '失败的只是进程，授权仍然是用户点的那一次');
-      expect(controller.hostLog.any((String line) => line.contains('── 宿主退出 code=2')), isTrue,
+      expect(log.lines.any((String line) => line.contains('── 宿主退出 code=2')), isTrue,
           reason: '退出码与阶段要进日志：现场只有 `meta host exited code=-1` 一行，事后查不动');
 
       await controller.restartHost();
@@ -841,10 +851,10 @@ void main() {
       expect(launcher.started, isEmpty, reason: '接管＝用已在的那个，不是再起一个');
     });
 
-    test('接管之后日志从磁盘追读：有动态、清空有效、新行仍然进来', () async {
+    test('接管之后日志从磁盘追读：有动态、新行仍然进来', () async {
       // 用户 2026-12-11 现场：接管一台已在跑的宿主之后，「宿主日志」空白、清空按钮还是灰的。
       // 根因是接管路径没有进程句柄 → 没有 stdout → 日志缓冲永远空。修法是按 PID 追读磁盘上的
-      // 那一份 host-<ts>.log；这条用例把「有动态 / 清空有效 / 新行还能来」三件事钉在一起。
+      // 那一份 host-<ts>.log；这条用例把「有动态 / 新行还能来」两件事钉在一起。
       final Directory dir = Directory.systemTemp.createTempSync('nycdesk-adopt-log-');
       addTearDown(() {
         if (dir.existsSync()) {
@@ -857,12 +867,14 @@ void main() {
         '2026-12-11T17:00:00.100000 out port=7812\n',
       );
 
+      final LogBuffer log = memoryLogBuffer();
       final ControlledSessionController controller = ControlledSessionController(
         hostInstances: FakeHostInstanceService(
           surveyResult: HostInstanceSurvey(adoptable: runningHostConflict(kind: HostConflictKind.adoptable)),
         ),
         launcher: FakeLauncher(),
         fixedPairCode: () => '246810',
+        uiLog: log,
         adoptedProbeInterval: null,
         // null = 关掉定时器，由用例手动 drain（否则断言在跟 1 秒的节拍赛跑）。
         adoptedLogPollInterval: null,
@@ -874,21 +886,13 @@ void main() {
       await controller.adoptRunningHost();
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      expect(controller.hostLogPath, logFile.path, reason: '接管也要有「打开日志文件」的落点');
-      expect(controller.hostLog.join('\n'), contains('port=7812'),
+      expect(log.lines.join('\n'), contains('[host] port=7812'),
           reason: '接管之后日志必须有动态，否则界面就是「一直空白」');
-
-      controller.clearHostLog();
-      expect(controller.hostLog, isEmpty);
-
-      // 清空之后的一拍不能把旧行读回来（否则用户看到的就是"清空无效"）。
-      await controller.adoptedLogTail?.drainOnce();
-      expect(controller.hostLog, isEmpty, reason: '清空＝把水位推到末尾，不是删文件');
 
       logFile.writeAsStringSync('2026-12-11T17:00:05.000000 out session.start\n', mode: FileMode.append);
       await controller.adoptedLogTail?.drainOnce();
-      expect(controller.hostLog.join('\n'), contains('session.start'),
-          reason: '清空不等于停掉日志：新行仍要追得到');
+      expect(log.lines.join('\n'), contains('[host] session.start'),
+          reason: '新行仍要追得到');
     });
 
     test('「停止它」核对 PID 后停掉，并把界面收回未启动', () async {

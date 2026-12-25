@@ -56,7 +56,7 @@ AdaptiveLimits DefaultLimits() {
  */
 void Warm(nycdesk::media::AdaptiveRateController* controller) {
   for (int index = 0; index < 2; ++index) {
-    (void)controller->OnFeedback(2000000ull, 1000, 30, 0, 0, 0);
+    (void)controller->OnFeedback(2000000ull, 1000, 30, 0, 0);
   }
 }
 
@@ -69,7 +69,7 @@ void Warm(nycdesk::media::AdaptiveRateController* controller) {
 bool Feed(AdaptiveRateController* controller, std::uint32_t kbps, std::uint64_t now_ms,
           std::uint32_t evidence = 0) {
   const std::uint64_t bytes = static_cast<std::uint64_t>(kbps) * 1000ull / 8ull;
-  return controller->OnFeedback(bytes, 1000, 30, evidence, 0, now_ms);
+  return controller->OnFeedback(bytes, 1000, 30, evidence, now_ms);
 }
 
 /**
@@ -133,7 +133,7 @@ TEST(adaptive_rate_bitrate_lands_on_eighty_percent_of_measured) {
   // 实测 4000 kbps + 有积压证据：目标 = 3200（实测的 80%，留 20% 余量给它涨回去）。
   // 为什么把实测改成 4000 而不是原来的 2000：2000 的 80% 是 1600，已经低于 1920 档地板
   // 2300（NYCD-128 实测重算），那一档会被地板夹住，用例就测不到 80% 这条公式了。
-  CHECK(controller.OnFeedback(500000, 1000, 30, 2, 0, 0));
+  CHECK(controller.OnFeedback(500000, 1000, 30, 2, 0));
   CHECK_EQ(controller.target().kbps, 3200u);
 }
 
@@ -180,7 +180,7 @@ TEST(adaptive_rate_degrades_fps_then_resolution) {
 TEST(adaptive_rate_ignores_zero_interval) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  CHECK(!controller.OnFeedback(0, 0, 0, 0, 0, 0));
+  CHECK(!controller.OnFeedback(0, 0, 0, 0, 0));
   // 关键：畸形样本不许污染目标，也不许被记成 0 kbps 的实测。
   CHECK_EQ(controller.target().kbps, 8000u);
   CHECK_EQ(controller.measured_kbps(), 0u);
@@ -189,18 +189,18 @@ TEST(adaptive_rate_ignores_zero_interval) {
 TEST(adaptive_rate_warmup_samples_do_not_change_target) {
   AdaptiveRateController controller(DefaultLimits());
   // 头两个样本即使看起来"链路只有 40 kbps"也不许降：那是启动阶段，不是带宽事实。
-  CHECK(!controller.OnFeedback(5000ull, 1000, 1, 0, 0, 0));
-  CHECK(!controller.OnFeedback(5000ull, 1000, 1, 3, 0, 0));
+  CHECK(!controller.OnFeedback(5000ull, 1000, 1, 0, 0));
+  CHECK(!controller.OnFeedback(5000ull, 1000, 1, 3, 0));
   CHECK_EQ(controller.target().kbps, 8000u);
   // 第三个样本才是真判据（夹到 1920 宽的地板 2300）。
-  CHECK(controller.OnFeedback(5000ull, 1000, 1, 3, 0, 3000));
+  CHECK(controller.OnFeedback(5000ull, 1000, 1, 3, 3000));
   CHECK_EQ(controller.target().kbps, 2300u);
 }
 
 TEST(adaptive_rate_ignores_empty_interval) {
   AdaptiveRateController controller(DefaultLimits());
   // 一整秒零字节零帧：没有信息，不许当成"带宽 0"（否则控制器会把自己按到地板再抖上来）。
-  CHECK(!controller.OnFeedback(0, 1000, 0, 0, 0, 0));
+  CHECK(!controller.OnFeedback(0, 1000, 0, 0, 0));
   CHECK_EQ(controller.target().kbps, 8000u);
   CHECK(controller.last_step() == AdaptiveStepKind::None);
 }
@@ -393,13 +393,13 @@ TEST(adaptive_rate_peak_does_not_follow_the_descent) {
 TEST(adaptive_rate_loss_reason_is_distinguishable) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  CHECK(controller.OnFeedback(1000, 1000, 30, 3, 40, 0));
+  CHECK(controller.OnFeedback(1000, 1000, 30, 3, 0));
   // 有拥塞证据时 reason=loss（事后要能分开"链路挤"与"内容便宜"）。
   CHECK(std::string(controller.last_reason()) == "loss");
   // 对照：同样的实测、没有证据 → 没有任何 step。
   AdaptiveRateController quiet(DefaultLimits());
   Warm(&quiet);
-  CHECK(!quiet.OnFeedback(1000, 1000, 30, 0, 40, 0));
+  CHECK(!quiet.OnFeedback(1000, 1000, 30, 0, 0));
   CHECK(std::string(quiet.last_reason()) == "none");
 }
 
@@ -524,7 +524,7 @@ TEST(adaptive_rate_viewport_cap_does_not_restore_the_level) {
   CHECK_EQ(controller.target().width, 960u);
   const AdaptiveStepKind before = controller.last_step();
   // 用户上报可视区（同值）：**一个数都不许动**，也不许留一条 viewport step。
-  (void)controller.OnFeedback(0, 0, 0, 0, 0, 0);   // 畸形样本，不影响
+  (void)controller.OnFeedback(0, 0, 0, 0, 0);   // 畸形样本，不影响
   CHECK_EQ(controller.target().width, 960u);
   CHECK(controller.last_step() == before);
 }

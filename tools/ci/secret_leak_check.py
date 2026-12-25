@@ -42,7 +42,6 @@ import gatelib  # noqa: E402
 from gatelib import load_rules  # noqa: E402
 
 FIXTURE_DIR = Path("tests/fixtures/violations")
-FIXTURE_NAME = "secret_in_log.cpp"
 
 DEFAULT_SUFFIXES = (".cpp", ".hpp", ".go", ".dart", ".kt", ".java")
 DEFAULT_KEYWORDS = ("pairing", "pair", "proof", "psk", "password", "token", "secret", "pin")
