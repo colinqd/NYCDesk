@@ -79,6 +79,10 @@ foreach ($p in @($HostExe, $ClientExe)) {
 }
 if ([string]::IsNullOrWhiteSpace($WorkDir)) { $WorkDir = Join-Path $RepoRoot "build/e2e/w-w" }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+# 宿主按身份目录持单实例锁：用户机器上生产宿主常驻时，测试宿主必须走 test 档位 +
+# 独立实例/身份目录，否则会被 lock=refused 挡掉（exit 3）。见 e2e_isolation.ps1。
+. (Join-Path $PSScriptRoot "../e2e_isolation.ps1")
+$isoArgs = Get-IsolatedHostArgs -Root $WorkDir
 if (-not (Test-Path $TargetExe)) {
     $targetDir = Split-Path -Parent $TargetExe
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
@@ -175,8 +179,10 @@ function Start-Host([string]$tag) {
     # 控制台窗口并**抢走前台**，于是注入的扫描码落到 host 自己的控制台上，目标窗口一个键都收不到
     # （实测：鼠标用例全过、键盘用例全空，正是这个原因）。鼠标用例不会被这个坑住
     # （SendInput 移动的是物理光标，点谁看坐标不看焦点），所以只测鼠标会得到假绿。
-    $proc = Start-Process -FilePath $HostExe -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList @(
-        "--listen", "127.0.0.1:0", "--print-port", "--echo-input", "--allow-unauthenticated")
+    # --allow-input：宿主注入授权默认拒绝（2026-12-01 起两个平台都只认这一个开关），
+    # 不给的话日志会写 input_authorization=denied reason=no-allow-input，本次会话只传画面。
+    $proc = Start-Process -FilePath $HostExe -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList (@(
+        "--listen", "127.0.0.1:0", "--print-port", "--echo-input", "--allow-input", "--allow-unauthenticated") + $isoArgs)
     Register-Spawned $proc
     $port = $null
     $hostPin = $null
@@ -205,9 +211,17 @@ function Start-Host([string]$tag) {
 function Invoke-Client([int]$port, [string]$pin, [string]$scriptPath, [string]$tag) {
     $out = Join-Path $WorkDir "client-$tag.log"
     Remove-Item $out, "$out.err" -Force -ErrorAction SilentlyContinue
-    $proc = Start-Process -FilePath $ClientExe -PassThru -WindowStyle Hidden -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err" -ArgumentList @(
-        "--host", "127.0.0.1", "--port", "$port", "--peer-tls-pin", $pin,
-        "--input-script", $scriptPath, "--timeout-ms", "5000")
+    # 客户端 --input-script 有环境闸门（NYCDESK_ALLOW_INJECT=1，2026-11-30 事故后加的）；
+    # 只在本脚本起的客户端进程上生效，设完立刻还原，别污染其它子进程。
+    $previousInject = [Environment]::GetEnvironmentVariable("NYCDESK_ALLOW_INJECT", "Process")
+    [Environment]::SetEnvironmentVariable("NYCDESK_ALLOW_INJECT", "1", "Process")
+    try {
+        $proc = Start-Process -FilePath $ClientExe -PassThru -WindowStyle Hidden -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err" -ArgumentList @(
+            "--host", "127.0.0.1", "--port", "$port", "--peer-tls-pin", $pin,
+            "--input-script", $scriptPath, "--timeout-ms", "5000")
+    } finally {
+        [Environment]::SetEnvironmentVariable("NYCDESK_ALLOW_INJECT", $previousInject, "Process")
+    }
     return [pscustomobject]@{ ExitCode = $proc.ExitCode; Out = $out }
 }
 
@@ -310,7 +324,23 @@ function Invoke-Case {
 Write-Output "== 环境 =="
 Write-Output "repo     : $RepoRoot"
 Write-Output "work dir : $WorkDir"
-$stale = @(Get-Process nycdesk_host, nycdesk_client, win32_target -ErrorAction SilentlyContinue)
+# 用户生产安装目录里的宿主/客户端不是测试进程：验收脚本必须能在生产宿主常驻时跑
+# （本机生产宿主 28440 一直在跑），只把非生产安装路径的同名进程当作其它线程的测试进程拒绝。
+$prodRoots = @(
+    (Join-Path $env:LOCALAPPDATA "Programs\NYCDesk"),
+    (Join-Path $env:ProgramFiles "NYCDesk")
+)
+if (${env:ProgramFiles(x86)}) { $prodRoots += (Join-Path ${env:ProgramFiles(x86)} "NYCDesk") }
+$stale = @(Get-Process nycdesk_host, nycdesk_client, win32_target -ErrorAction SilentlyContinue | Where-Object {
+    $path = $null
+    try { $path = $_.Path } catch { }
+    if (-not $path) { return $true }
+    $isProd = $false
+    foreach ($root in $prodRoots) {
+        if ($root -and $path.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) { $isProd = $true; break }
+    }
+    -not $isProd
+})
 if ($stale.Count -gt 0) {
     $names = ($stale | ForEach-Object { "{0}({1})" -f $_.ProcessName, $_.Id }) -join ", "
     Write-Error "发现同名进程在运行：$names。本脚本不按镜像名杀进程（会误伤其它线程）；请确认归属后手动处理。" -ErrorAction Continue
