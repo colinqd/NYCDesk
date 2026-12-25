@@ -564,7 +564,7 @@ func unpackVerifiedWithLimits(archive, dest string, maxMember, maxTotal int64) e
 			return fmt.Errorf("%w: %v", ErrUnpack, err)
 		}
 		clean := path.Clean(strings.TrimPrefix(header.Name, "./"))
-		if strings.HasPrefix(clean, "..") || path.IsAbs(clean) {
+		if !filepath.IsLocal(filepath.FromSlash(clean)) {
 			return fmt.Errorf("%w: 条目 %q 逃出目标目录", ErrUnpack, header.Name)
 		}
 		if header.Typeflag == tar.TypeDir {

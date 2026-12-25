@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "466b5f0e0f28113b",
-          "value": "c4cc65f1568bd062bd036f3c1b88fa4fa8b3405b40faecb97e01ca2fee6f6a86",
-          "why": "NYCD-413：批次 2 整合树重生成"
+          "digest": "ec9d9aa6d672b62c",
+          "value": "1d0631ef933d2f0e056cbd432cf69f255ec960ce2332c0b485f7b64a5099ce25",
+          "why": "NYCD-413：批次 2 整合树重生成（CodeQL 误报消除后）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "aca29cb1dc2548da",
-          "value": 2018499,
-          "why": "NYCD-413：批次 2 整合树重生成"
+          "digest": "e02eac52f779d5c8",
+          "value": 2018496,
+          "why": "NYCD-413：批次 2 整合树重生成（CodeQL 误报消除后）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

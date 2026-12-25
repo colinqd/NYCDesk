@@ -736,6 +736,8 @@ CodeQL 是独立 workflow `.github/workflows/codeql.yml`：红了不拦合并，
 | `server/signaling/cmd/protocol-interop/main.go:168` | 同上 | 误报 | 互操作 CLI 工具，body 来自本仓 fixture，不属交付路径 |
 | `tools/ci/runall.py:375` | `py/clear-text-logging-sensitive-data` | 误报 | `secret_payload` 只含 `files` / `leaks` 计数（见 `tools/ci/secret_leak_check.py:371`），不含任何密钥内容 |
 
+> 2026-12-25（NYCD-413，批次 2 整合）：上表两条误报（`go/zipslip` 与 `py/clear-text-logging-sensitive-data`）已从代码上消除 —— `apply.go` 改用 `filepath.IsLocal` 判定条目路径，`runall.py` 不再用敏感名变量/字面量键读取 secret 门禁载荷。起因：整合 PR 改动文件 >300 时 CodeQL 取不到 diff，回退全量分析会把存量告警当成新告警，CodeQL check 因此变红。
+
 **为什么没写 `query-filter`**：这 7 条都只在 `warning` 级，且逐条理由已经落在上表。
 按规则整条过滤（例如把 `go/allocation-size-overflow` 一律关掉）会把**将来同规则的真问题一起吞掉** ——
 那正是「用豁免换安静」的坏习惯。如果某条规则开始满地漂，处置顺序是：

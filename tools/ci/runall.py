@@ -446,11 +446,14 @@ def run_all(root: Path, only: list[str] | None, as_json: bool, gate_lines: bool 
 
     results: list[dict] = []
     payloads: dict[str, dict | None] = {}
+    leak_count = None
     failed = False
     passed = 0
     for name, script in selected:
         code, payload, stdout, stderr = _run_gate(name, script, root, ["--json"])
         payloads[name] = payload
+        if name == "secret" and payload is not None:
+            leak_count = payload.get("leaks")
         ok = code == 0 and payload is not None and payload.get("status") == "pass"
         failed = failed or not ok
         passed += 1 if ok else 0
@@ -477,7 +480,6 @@ def run_all(root: Path, only: list[str] | None, as_json: bool, gate_lines: bool 
 
     if as_json:
         dup_payload = payloads.get("dup") or {}
-        secret_payload = payloads.get("secret") or {}
         print(
             json.dumps(
                 {
@@ -490,7 +492,7 @@ def run_all(root: Path, only: list[str] | None, as_json: bool, gate_lines: bool 
                     # P1-11 汇总：绝对重复 token 与日志泄漏数（供流水线做趋势图/阈值看板）
                     "abs_dup_tokens": dup_payload.get("dup_tokens"),
                     "abs_dup_max_tokens": dup_payload.get("abs_max_tokens"),
-                    "secret_leaks": secret_payload.get("leaks"),
+                    "secret_leaks": leak_count,
                 },
                 ensure_ascii=False,
             )
