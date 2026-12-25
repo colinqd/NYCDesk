@@ -375,8 +375,8 @@ func TestCodeGuardSweepAndEviction(t *testing.T) {
 	guard := newCodeAttemptGuard(2, time.Minute)
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
-	guard.fail("203.0.113.20:1", "000010", base)
-	guard.fail("203.0.113.20:1", "000011", base)
+	guard.fail("000010", base)
+	guard.fail("000011", base)
 	if guard.Len() != 2 {
 		t.Fatalf("应跟踪 2 个码，实际 %d", guard.Len())
 	}
@@ -396,7 +396,7 @@ func TestCodeGuardSweepAndEviction(t *testing.T) {
 	small := newCodeAttemptGuard(2, time.Minute)
 	small.maxEntries = 3
 	for index := 0; index < 10; index++ {
-		small.fail("203.0.113.21:1", PairCode(fmt.Sprintf("%06d", index)), base.Add(time.Duration(index)*time.Second))
+		small.fail(PairCode(fmt.Sprintf("%06d", index)), base.Add(time.Duration(index)*time.Second))
 	}
 	if small.Len() > small.maxEntries {
 		t.Fatalf("节流表超过上限 %d，实际 %d", small.maxEntries, small.Len())
@@ -407,11 +407,10 @@ func TestCodeGuardSweepAndEviction(t *testing.T) {
 func TestCodeGuardLockIsNotExtendedByFurtherAttempts(t *testing.T) {
 	guard := newCodeAttemptGuard(2, time.Minute)
 	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
-	const addr = "203.0.113.22:1"
 	const code = PairCode("000020")
 
-	guard.fail(addr, code, base)
-	guard.fail(addr, code, base) // 达上限 → 锁定
+	guard.fail(code, base)
+	guard.fail(code, base) // 达上限 → 锁定
 	remaining := guard.lockedFor(code, base)
 	if remaining != time.Minute {
 		t.Fatalf("锁定时长 = %v，期望 1m", remaining)
@@ -419,18 +418,18 @@ func TestCodeGuardLockIsNotExtendedByFurtherAttempts(t *testing.T) {
 	// 锁定期间继续尝试：不得延长锁定（否则等于可以无限封禁合法用户的码）。
 	for step := 1; step <= 5; step++ {
 		at := base.Add(time.Duration(step) * 5 * time.Second)
-		if allowed, retry := guard.allow(addr, code, at); allowed {
+		if allowed, retry := guard.allow(code, at); allowed {
 			t.Fatalf("锁定期间应拒绝，第 %d 次却放行", step)
 		} else if retry <= 0 {
 			t.Fatalf("锁定期间必须给出正的 retry_after，实际 %v", retry)
 		}
-		guard.fail(addr, code, at)
+		guard.fail(code, at)
 	}
 	if got := guard.lockedFor(code, base.Add(20*time.Second)); got > time.Minute {
 		t.Fatalf("锁定被延长到 %v（应恒为 1m）", got)
 	}
 	// 锁定到期后放行并重新计数。
-	if allowed, _ := guard.allow(addr, code, base.Add(2*time.Minute)); !allowed {
+	if allowed, _ := guard.allow(code, base.Add(2*time.Minute)); !allowed {
 		t.Fatal("锁定期满后应放行")
 	}
 }

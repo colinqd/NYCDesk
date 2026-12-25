@@ -154,7 +154,7 @@ func (o Options) journalPath() string { return filepath.Join(o.WorkDir, "journal
 
 // cleanupPreflight 收尾"还没动任何线上文件"的失败路径。
 func cleanupPreflight(opts Options, workDirExisted bool) {
-	cleanupDir(opts, opts.stagingDir())
+	cleanupDir(opts.stagingDir())
 	if !workDirExisted {
 		_ = os.Remove(opts.WorkDir)
 	}
@@ -293,7 +293,7 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 		if err := writeJournal(opts, record); err != nil {
 			return Result{}, err
 		}
-		cleanupDir(opts, staging)
+		cleanupDir(staging)
 		return Result{NoChanges: true}, nil
 	}
 
@@ -317,7 +317,7 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 	if err := writeJournal(opts, record); err != nil {
 		return Result{}, err
 	}
-	cleanupDir(opts, staging)
+	cleanupDir(staging)
 	pruneRollback(opts, record)
 	return result, nil
 }
@@ -392,7 +392,7 @@ func Recover(ctx context.Context, opts Options) error {
 	}
 	switch record.Phase {
 	case phaseHealthy, phaseRolledBack:
-		cleanupDir(opts, opts.stagingDir())
+		cleanupDir(opts.stagingDir())
 		return nil
 	case phaseRollbackFailed:
 		return fmt.Errorf("%w: phase=%s（上一次回滚失败过，先核对文件再手工处理）",
@@ -417,7 +417,7 @@ func Recover(ctx context.Context, opts Options) error {
 			return fmt.Errorf("%w（恢复后健康检查失败）：%v", ErrRollbackFailed, err)
 		}
 	}
-	cleanupDir(opts, opts.stagingDir())
+	cleanupDir(opts.stagingDir())
 	return nil
 }
 
@@ -454,7 +454,7 @@ func restartAll(ctx context.Context, runner Runner, units []string) error {
 	return nil
 }
 
-func cleanupDir(_ Options, dir string) {
+func cleanupDir(dir string) {
 	if dir == "" {
 		return
 	}
@@ -645,13 +645,6 @@ func verifySumsFile(sumsPath string, actual map[string]string) error {
 	return nil
 }
 
-// sumsEntry 解析 `sha256sum` 的一行。
-//
-// sha256sum 有**两种**输出格式，而打包脚本用的是它的默认模式，Linux 上是文本模式
-// （`<hex>  <name>`）、MSYS/Windows 上是二进制模式（`<hex> *<name>`）。第一版按
-// strings.Fields 取第二段，于是二进制模式下的 `*bin/muxd-linux-amd64` 被当成字面文件名，
-// 查不到就报"包里没有它" —— 生产上第一次真 --apply 就是这么失败的。
-// 生产者（脚本里的 sha256sum）与消费者（这里）必须一起测，各测各的会永远绿。
 func sha256Hex(data []byte) string {
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])

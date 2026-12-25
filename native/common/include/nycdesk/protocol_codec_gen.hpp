@@ -696,7 +696,7 @@ inline json::Value EncodePunchEndpoint(const PunchEndpoint& value) {
   return root;
 }
 
-// ---- 消息编解码（22 条，全部由 protocol.toml 生成）----
+// ---- 消息编解码（82 条，全部由 protocol.toml 生成）----
 
 // Hello：session.hello（id=1，both）。
 inline Status DecodeHelloEx(std::string_view text, Hello* out) {

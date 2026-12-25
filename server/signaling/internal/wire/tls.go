@@ -20,7 +20,7 @@ import (
 //
 // 分层理由：TLS 只包裹**字节流**，NDJSON / WebSocket 两种承载继续跑在其上，
 // 因此 `--transport` 与 `--tls-*` 正交（4 种组合都成立，冒烟脚本按需组合）。
-// 业务层（app.Serve / registry）完全不知道有没有 TLS——这是能把安全层
+// 业务层（app / registry）完全不知道有没有 TLS——这是能把安全层
 // 当"装饰器"来验收的前提（v1.1 D2）。
 //
 // 三条硬约束：
@@ -33,7 +33,7 @@ import (
 //     的失败会表现为握手阶段的一堆 SSL 错误，运维看到的日志是
 //     「tls: first record does not look like a TLS handshake」——没人能一眼看出
 //     「有客户端还在跑明文版本」。
-//  3. **服务端不校验客户端证书**（RequireClientCert 默认 false，见 P1-1 要点 2）：
+//  3. **服务端不校验客户端证书**（P1-1 要点 2）：
 //     P1 的客户端身份由配对码 + SRP（P1-4）在应用层建立，信令服务器不是 CA。
 
 // DefaultHandshakeTimeout 握手超时默认值。
@@ -52,7 +52,7 @@ const tlsRecordHandshake byte = 0x16
 // 「握手失败」——前者要人去看是不是有个旧客户端没升级，后者才是证书/套件问题。
 var ErrPlaintext = errors.New("wire: 明文连接被拒绝（该端口要求 TLS）")
 
-// TLSConfig 服务端 TLS 参数（CertFile/KeyFile/MinVersion/RequireClientCert）。
+// TLSConfig 服务端 TLS 参数（CertFile/KeyFile/MinVersion）。
 type TLSConfig struct {
 	// CertFile / KeyFile 服务端证书与私钥（PEM）。两者必须同时提供。
 	CertFile string
@@ -60,14 +60,8 @@ type TLSConfig struct {
 	// MinVersion 最低 TLS 版本，0 = tls.VersionTLS13；低于 1.2 一律拒绝
 	// （1.2 仅在 1809 回退部署里显式设置）。
 	MinVersion uint16
-	// RequireClientCert 要求客户端出示证书（**只要求出示，不做链校验**）。
-	// P1 恒为 false，除非未来引入设备证书才有意义。
-	RequireClientCert bool
 	// HandshakeTimeout 首字节探测 + 握手的超时，0 = DefaultHandshakeTimeout。
 	HandshakeTimeout time.Duration
-	// OnReject 连接在握手前被拒（明文/超时）时的回调，用于落日志。
-	// 由 app 注入，wire 自己不依赖 log 包（保持可离线单测）。
-	OnReject func(remote net.Addr, reason error)
 }
 
 // HandshakeTimeoutOrDefault 返回生效的握手超时。
@@ -103,12 +97,6 @@ func BuildServerTLSConfig(cfg TLSConfig) (*tls.Config, error) {
 		// （E7 --via-signaling）读不到 register/lookup 的回复。信令是一条长连接的
 		// 一次建立，会话恢复没有收益；关闭 ticket 不降低任何安全性。
 		SessionTicketsDisabled: true,
-	}
-	if cfg.RequireClientCert {
-		// RequireAnyClientCert：只校验「出示了证书」，不校验签发者。
-		// 若要真正做 mTLS 需配 ClientCAs，那会变成「给每台设备发一个信令账户」，
-		// 与「无账号、配对码直连」的产品形态冲突（v1.1 §2 决策 7）。
-		out.ClientAuth = tls.RequireAnyClientCert
 	}
 	return out, nil
 }
@@ -165,7 +153,7 @@ func parsePEMCertificates(raw []byte) ([]*x509.Certificate, error) {
 //
 // 返回的 Listener 额外做两件事：
 //   - 每条新连接的**首字节**做 TLS record 检查（见 firstByteGuard），明文直接关闭；
-//   - 拒绝不影响 Accept 循环：一个扫描器连上来不会把服务打停（只记 OnReject）。
+//   - 拒绝不影响 Accept 循环：一个扫描器连上来不会把服务打停（拒绝原因由握手错误返回给调用方）。
 //
 // 失败（证书缺失/MinVersion<1.2）在构造期返回错误：让 `--tls-min 1.1` 这类
 // 误配置**在启动时**失败，而不是等到第一个客户端连进来才发现。
@@ -196,7 +184,6 @@ func (l *tlsListener) Accept() (net.Conn, error) {
 		Conn:    raw,
 		reader:  bufio.NewReaderSize(raw, 512),
 		timeout: l.cfg.HandshakeTimeoutOrDefault(),
-		report:  l.cfg.OnReject,
 	}
 	// 注意：这里**不**立刻 handshake。握手是阻塞操作，放在 Accept 里会让
 	// 一条挂起的连接堵住整个 accept 循环（经典 slowloris）。真正的握手由
@@ -215,7 +202,6 @@ type firstByteGuard struct {
 	net.Conn
 	reader  *bufio.Reader
 	timeout time.Duration
-	report  func(remote net.Addr, reason error)
 
 	once    sync.Once
 	failure error
@@ -241,9 +227,6 @@ func (g *firstByteGuard) inspect() {
 		g.failure = fmt.Errorf("wire: 读取首字节失败：%w", err)
 	} else if head[0] != tlsRecordHandshake {
 		g.failure = fmt.Errorf("%w：首字节 0x%02x", ErrPlaintext, head[0])
-	}
-	if g.failure != nil && g.report != nil {
-		g.report(g.Conn.RemoteAddr(), g.failure)
 	}
 }
 
@@ -387,23 +370,4 @@ func looksLikeVersionRejection(err error) bool {
 	return strings.Contains(text, "protocol version not supported") ||
 		strings.Contains(text, "unsupported versions") ||
 		strings.Contains(text, "no supported versions satisfy")
-}
-
-// ClientCertificateFingerprint 取一条已握手连接的**对端**叶子证书指纹（诊断用）。
-//
-// RequireClientCert=false 时返回零值 + false：这不是错误，只是对端没给证书。
-func ClientCertificateFingerprint(conn net.Conn) (secure.Fingerprint, bool) {
-	tlsConn, ok := conn.(*tls.Conn)
-	if !ok {
-		return secure.Fingerprint{}, false
-	}
-	state := tlsConn.ConnectionState()
-	if len(state.PeerCertificates) == 0 {
-		return secure.Fingerprint{}, false
-	}
-	fingerprint, err := secure.FingerprintCertificate(state.PeerCertificates[0])
-	if err != nil {
-		return secure.Fingerprint{}, false
-	}
-	return fingerprint, true
 }

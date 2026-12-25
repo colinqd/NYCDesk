@@ -25,9 +25,6 @@ func TestVerifyAcceptsMatchingCertificate(t *testing.T) {
 	if _, err := set.Verify(leaf); err != nil {
 		t.Fatalf("正确 pin 应通过：%v", err)
 	}
-	if err := set.VerifyCertificateDER(leaf.Raw); err != nil {
-		t.Fatalf("正确 pin 应通过（DER 入口）：%v", err)
-	}
 }
 
 func TestVerifyRejectsWrongPinAndKeepsDiagnosticsShort(t *testing.T) {
@@ -140,9 +137,6 @@ func TestParsePinsHandlesCSVEdgeCases(t *testing.T) {
 	rotating, parseErr := ParsePins(text + ", " + FingerprintHex(secondPin))
 	if parseErr != nil || rotating.Len() != 2 {
 		t.Fatalf("逗号分隔两条 pin 应得到 2 条：len=%d err=%v", rotating.Len(), parseErr)
-	}
-	if len(rotating.ShortList()) != 2 {
-		t.Fatalf("ShortList 长度应为 2，实际 %v", rotating.ShortList())
 	}
 	// 非法项必须整条拒绝，不能"跳过坏的那条继续"。
 	if _, parseErr := ParsePins(text + ",zzzz"); parseErr == nil {

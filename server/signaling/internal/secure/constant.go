@@ -1,5 +1,5 @@
 // Package secure 收拢信令侧的密码学**胶水**与安全原语：常量时间比较、SPKI 指纹、
-// 客户端证书固定（pinning）、重放窗口、开发证书。
+// 客户端证书固定（pinning）、开发证书。
 //
 // 为什么单独成包，而不是塞进 registry / app：
 //   - 这些函数是纯逻辑，能脱离网络单测；一旦放进有监听器/goroutine 的包里，
@@ -15,7 +15,6 @@ package secure
 
 import (
 	"crypto/subtle"
-	"encoding/hex"
 )
 
 // ConstantTimeEqualBytes 常量时间比较两段字节。
@@ -35,17 +34,4 @@ func ConstantTimeEqualBytes(a, b []byte) bool {
 // 配对码是 ASCII 数字、pin 是 ASCII hex，因此按字节比较是正确语义。
 func ConstantTimeEqualString(a, b string) bool {
 	return ConstantTimeEqualBytes([]byte(a), []byte(b))
-}
-
-// ConstantTimeEqualHex 常量时间比较两个十六进制串（大小写不敏感）。
-//
-// 大小写不敏感不能靠先 strings.ToLower：那会在比较前引入一次依赖输入的分配，
-// 而且两段长度不同的 hex 会被 EqualFold 提前短路。这里先两边各自解码成字节再比。
-func ConstantTimeEqualHex(a, b string) bool {
-	left, leftErr := hex.DecodeString(a)
-	right, rightErr := hex.DecodeString(b)
-	if leftErr != nil || rightErr != nil {
-		return false
-	}
-	return ConstantTimeEqualBytes(left, right)
 }
