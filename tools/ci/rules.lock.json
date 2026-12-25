@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "11f0ba943b0256e2",
-          "value": 30447,
-          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
+          "digest": "83dcbdc1512ebcc9",
+          "value": 30476,
+          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "02837c1944876b4f",
-          "value": 719,
-          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
+          "digest": "0c658eb5d61e88c8",
+          "value": 748,
+          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "files": {
-          "digest": "74bbcf773c82f8b9",
-          "value": 1430,
-          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
+          "digest": "38c02f46b5785559",
+          "value": 1433,
+          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "fcef68c4da5d6348",
-          "value": "2a7a50b736de6782ee31b46f4ed8556c3efc330d11b475fd345429779dc519c6",
-          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
+          "digest": "bbb07cb011aa08c8",
+          "value": "4b545735523f6a633087391a3f2c8bc31e158b351b870142e730d084f67b7a99",
+          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "a0688c21369e630e",
-          "value": 2029767,
-          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
+          "digest": "884f76f46a49ad9c",
+          "value": 2031725,
+          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
