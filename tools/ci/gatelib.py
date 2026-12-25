@@ -21,10 +21,28 @@ import json
 import sys
 import tomllib
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 
-def _configure_utf8_output() -> None:
+@dataclass(frozen=True)
+class Check:
+    """一条门禁检查结果。"""
+
+    name: str
+    ok: bool
+    detail: str
+
+
+def verdict(name: str, problems: list[str], ok_detail: str) -> Check:
+    if not problems:
+        return Check(name, True, ok_detail)
+    shown = "；".join(problems[:6])
+    suffix = f"（共 {len(problems)} 处）" if len(problems) > 6 else ""
+    return Check(name, False, shown + suffix)
+
+
+def configure_utf8_output() -> None:
     """让门禁在 Windows 非 UTF-8 控制台下也能稳定输出诊断信息。"""
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -32,7 +50,7 @@ def _configure_utf8_output() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
-_configure_utf8_output()
+configure_utf8_output()
 
 REPO_ROOT_DEFAULT = Path(__file__).resolve().parents[2]
 RULES_REL = Path("tools/ci/rules.toml")

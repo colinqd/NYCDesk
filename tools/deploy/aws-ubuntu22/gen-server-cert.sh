@@ -116,9 +116,8 @@ if [ -s "$OUT_DIR/tls/server.pem" ]; then
   echo "WARN: --force：重新签发会换 pin（旧 pin ${CA_PIN_EXISTING:0:16}… 作废）" >&2
 fi
 
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
+# shellcheck source=../../../lib/native_path.sh
+. "$HERE/../../../tools/lib/native_path.sh"
 pin_of() {
   openssl x509 -in "$(native_path "$1")" -noout -pubkey 2>/dev/null \
     | openssl pkey -pubin -outform DER 2>/dev/null \

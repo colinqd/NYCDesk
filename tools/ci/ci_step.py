@@ -42,6 +42,12 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# 被别的脚本按路径加载时，CI 目录不在 sys.path 上。
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import gatelib  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = Path(__file__).resolve().parent / "steps.json"
 LOG_DIR = ROOT / "build" / "ci" / "logs"
@@ -67,13 +73,6 @@ _NOT_JOBS = {
     "working-directory",
     "continue-on-error",
 }
-
-
-def _configure_utf8_output() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8", errors="replace")
 
 
 def load_registry() -> dict:
@@ -717,7 +716,6 @@ def _version_matches(actual: str, expected: str, match: str) -> bool:
 
 
 def cmd_list(registry: dict) -> int:
-    print(f"runners: ubuntu={registry['runners']['ubuntu']} windows={registry['runners']['windows']}")
     for job in registry["jobs"]:
         print(f"\njob {job['id']}  runner={job['runner']}  timeout={job['timeout_min']}min")
         for step in _steps_of_job(registry, job["id"]):
@@ -757,11 +755,6 @@ def _annotation_section(text: str, limit: int = 15) -> list[str]:
 # 看不出是断言还是崩溃 —— 只能本地重跑 60 遍去猜，那是一次纯浪费的验证。
 _CTEST_FAILED_HEADER = "The following tests FAILED:"
 _CTEST_FAILED_LINE = re.compile(r"^\s*(?P<num>\d+)\s*-\s*(?P<name>\S+)\s*\((?P<verdict>[^)]*)\)\s*$")
-_CTEST_VERDICT_LINE = re.compile(
-    r"^\s*(?P<num>\d+)/(?P<total>\d+)\s+Test\s+#(?P<idx>\d+):\s+"
-    r"(?P<name>\S+).*?(?P<verdict>Passed|Failed|\*\*\*.*)"
-)
-_CTEST_START = re.compile(r"^\s*(?:Start\s+(?P<num>\d+):|(?P<vnum>\d+):\s)")
 # 失败现场里真正说明原因的形态（断言、异常、崩溃、超时）。命中就优先贴这些行。
 _CTEST_REASON = re.compile(
     r"FAIL|assert|Assert|expect|Expect|Exception|SegFault|terminate|abort|Abort|signal|SIGSEGV|SIGABRT"
@@ -1008,7 +1001,7 @@ def cmd_annotate(registry: dict, job_id: str, job_status: str = "") -> int:
 
 
 def main(argv: list[str]) -> int:
-    _configure_utf8_output()
+    gatelib.configure_utf8_output()
     parser = argparse.ArgumentParser(
         prog="ci_step.py", description="按 steps.json 执行 CI 步骤（远端与本地同一份清单）"
     )

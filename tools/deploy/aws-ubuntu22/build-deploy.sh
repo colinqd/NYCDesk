@@ -108,10 +108,10 @@ if [ -d "$STAGE/bin" ]; then cp -a "$STAGE/bin/." "$OUT_DIR/bin/"; fi
 
 # Windows 上的 go 是原生程序：`-o /c/Users/...` 会被它当成「当前盘符下的 c:\Users\...」，
 # 命令**退出码 0** 却什么都没写（实测：C:\c\Users\... 被建出来，目标路径是空的）。
-# 这类"成功了但没产物"的假绿必须在这一层挡住：先转原生路径，再断言产物真的存在且是 ELF。
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
+# 这类"成功了但没产物"的假绿必须在这一层挡住：先转原生路径（tools/lib/native_path.sh），
+# 再断言产物真的存在且是 ELF。
+# shellcheck source=../../../lib/native_path.sh
+. "$HERE/../../../tools/lib/native_path.sh"
 
 build_one() {  # <arch> <模块目录> <cmd包名> <输出路径> [额外 ldflags]
   local arch="$1" mod="$2" pkg="$3" out="$4" extra="${5:-}"
@@ -164,6 +164,7 @@ install -m 0644 "$REPO/server/relay/nycdesk-relay.service" "$OUT_DIR/systemd/"
 for f in install-signaling.sh healthcheck.sh predeploy-check.sh unit-effective.sh connect-qr.py; do
   install -m 0755 "$HERE/$f" "$OUT_DIR/$f"
 done
+install -m 0644 "$REPO/tools/lib/native_path.sh" "$OUT_DIR/native_path.sh"
 for f in smoke-client.ps1 README.md; do
   if [ -f "$HERE/$f" ]; then install -m 0644 "$HERE/$f" "$OUT_DIR/$f"; fi
 done

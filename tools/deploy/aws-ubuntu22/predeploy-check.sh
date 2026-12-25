@@ -64,15 +64,20 @@ echo "  port=$PORT${HOST:+ host=$HOST}${REPO:+ repo=$REPO}"
 command -v openssl >/dev/null 2>&1 || { echo "FAIL: 需要 openssl（证书/pin 核对全部依赖它）" >&2; exit 1; }
 
 # Windows 上的 openssl 是原生 PE 程序，不认 /c/... 这种 POSIX 路径：读不到文件却仍然
-# 输出一个 SHA-256(空输入)，让「pin 一致」变成假绿。所有交给它的路径都先转成原生路径。
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
+# 输出一个 SHA-256(空输入)，让「pin 一致」变成假绿。所有交给它的路径都先转成原生路径
+# （tools/lib/native_path.sh；部署包里随包带一份）。
+if [ -f "$PKG/native_path.sh" ]; then
+  # shellcheck source=native_path.sh
+  . "$PKG/native_path.sh"
+else
+  # shellcheck source=../../../lib/native_path.sh
+  . "$PKG/../../../tools/lib/native_path.sh"
+fi
 
 # ---------------------------------------------------------------- 1. 包完整性
 echo
 echo "-- 1. 包完整性"
-for rel in install-signaling.sh healthcheck.sh connect-qr.py unit-effective.sh \
+for rel in install-signaling.sh healthcheck.sh connect-qr.py unit-effective.sh native_path.sh \
            tls/server.pem tls/server.key tls/server.pin tls/ca.pem endpoint.json; do
   if [ -s "$PKG/$rel" ]; then
     ok "存在 $rel"

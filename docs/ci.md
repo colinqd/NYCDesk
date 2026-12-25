@@ -535,7 +535,7 @@ ruff 红」对本地完全不可见（PR colinqd/NYCDesk#1 的实际经历）。
   `MSYS2_ARG_CONV_EXCL=*`，脚本 `curl -o "$jar"` 拿到的是 `/c/Users/...`，原生 curl 会写到
   `C:/c/Users/...` 而失败。用原生路径即可绕过（2026-12-11 实测）：
   `NYCDESK_LINT_CACHE="C:/Users/<name>/.cache/nycdesk-lint" bash tools/lint/run_kotlin_lint.sh`。
-  根治是在脚本那行 `-o` 上加一层 `to_native_path`（脚本归 COL-237，本轮未改 pin）。
+  根治是在脚本那行 `-o` 上加一层 `native_path_w`（脚本归 COL-237，本轮未改 pin）。
 - `verify.py --status` 末尾有一张 **CI-JOB 覆盖表**：每个远端 job 对应哪条本地车道，没有车道的会写
   「无本地车道 —— 这类红本地看不见」。当前 10/10（`ci.yml` 8 + `lint.yml` 2）。
 - `verify.py --plan` 只打印会跑哪些车道/步骤，不执行。

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from .model import Check
+from gatelib import verdict as verdict
 
 GEN_DIRS = (
     Path("server/signaling/internal/protocol"),
@@ -35,23 +35,6 @@ def seq_problems(label: str, actual: list, expected: list) -> list[str]:
         if left != right:
             return [f"{label} 第 {index + 1} 项 {left!r} != schema {right!r}"]
     return [f"{label} 与 schema 不一致"]
-def set_problems(label: str, actual: set, expected: set) -> list[str]:
-    missing = sorted(str(item) for item in expected - actual)
-    extra = sorted(str(item) for item in actual - expected)
-    if not missing and not extra:
-        return []
-    parts = []
-    if missing:
-        parts.append(f"{label} 缺少 {missing}")
-    if extra:
-        parts.append(f"{label} 多出 {extra}")
-    return parts
-def verdict(name: str, problems: list[str], ok_detail: str) -> Check:
-    if not problems:
-        return Check(name, True, ok_detail)
-    shown = "；".join(problems[:6])
-    suffix = f"（共 {len(problems)} 处）" if len(problems) > 6 else ""
-    return Check(name, False, shown + suffix)
 def generated_files(root: Path) -> list[Path]:
     """磁盘上全部生成物（按 *_gen.* 命名约定 + 固定目录）。"""
     files: list[Path] = []
