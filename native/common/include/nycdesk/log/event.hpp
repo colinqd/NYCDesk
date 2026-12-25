@@ -50,6 +50,7 @@ class Event {
  public:
   explicit Event(std::string_view event);
 
+  // 测试辅助：仅 tests/native/log_event_test.cpp 使用（固定时间戳断言）；生产路径用构造时的当前时间。
   Event& At(std::string_view iso8601);
   Event& Role(std::string_view role);
   Event& Transport(std::string_view transport);
@@ -58,6 +59,7 @@ class Event {
   Event& SessionId(std::string_view raw_session_id);
   Event& ErrorCode(std::string_view error_code);
   Event& CaptureLevel(std::string_view capture_level);
+  // 测试辅助：仅 tests/native/log_event_test.cpp 使用；生产路径不写 profile 字段。
   Event& Profile(std::string_view profile);
 
   // 附加字段：数值进 JSON number，文本进 JSON string。
@@ -66,7 +68,7 @@ class Event {
   Event& Number(std::string_view key, double value);
   Event& Text(std::string_view key, std::string_view value);
 
-  const std::string& name() const noexcept { return event_; }
+  // 测试辅助：仅 tests/native/log_event_test.cpp 使用；生产路径只通过 ToJson/ToSummary 输出。
   bool redacted() const noexcept { return redacted_; }
 
   // 单行 JSON：固定字段（空值省略）→ 附加字段（插入顺序）。

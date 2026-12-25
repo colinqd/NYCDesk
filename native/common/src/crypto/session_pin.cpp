@@ -9,39 +9,13 @@
 #include <string_view>
 #include <vector>
 
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/pin_store.hpp"
 
 namespace nycdesk {
 namespace crypto {
 namespace {
-
-constexpr std::size_t kPinHexLength = 64;
-
-bool IsHexPin(std::string_view text) {
-  if (text.size() != kPinHexLength) {
-    return false;
-  }
-  for (const char character : text) {
-    const bool digit = character >= '0' && character <= '9';
-    const bool lower = character >= 'a' && character <= 'f';
-    const bool upper = character >= 'A' && character <= 'F';
-    if (!digit && !lower && !upper) {
-      return false;
-    }
-  }
-  return true;
-}
-
-std::string ToLower(std::string_view text) {
-  std::string out(text);
-  for (char& character : out) {
-    if (character >= 'A' && character <= 'Z') {
-      character = static_cast<char>(character - 'A' + 'a');
-    }
-  }
-  return out;
-}
 
 }  // namespace
 
@@ -58,10 +32,10 @@ Status ChooseSessionPin(const std::vector<std::string>& manifest_pins, const std
     std::vector<std::string> normalized;
     normalized.reserve(manifest_pins.size());
     for (const std::string& pin : manifest_pins) {
-      if (!IsHexPin(pin)) {
+      if (!IsSha256PinHex(pin)) {
         return Status::InvalidArgument;
       }
-      normalized.push_back(ToLower(pin));
+      normalized.push_back(LowercaseAscii(pin));
     }
     if (!store_path.empty()) {
       std::string stored;
@@ -107,10 +81,10 @@ Status RecordSessionPin(const std::string& store_path, std::string_view observed
   const Status read_status = Read(store_path, &existing);
   if (IsOk(read_status)) {
     // 已有记录：只比对，绝不覆盖（"后来者改写了先前的身份"正是 TOFU 最怕的事）。
-    if (!IsHexPin(observed_hex)) {
+    if (!IsSha256PinHex(observed_hex)) {
       return Status::InvalidArgument;
     }
-    *matched = existing == ToLower(observed_hex);
+    *matched = existing == LowercaseAscii(observed_hex);
     return Status::Ok;
   }
   if (read_status != Status::NotFound) {

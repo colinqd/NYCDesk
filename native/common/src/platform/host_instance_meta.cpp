@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/common/path_util.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/sha2.hpp"
@@ -28,19 +29,8 @@ constexpr const char kSchemaVersion[] = "1";
 // argv 元素之间的分隔符：命令行里不可能出现 0x1F，用它连接后 hex 编码不会互相吞。
 constexpr char kArgumentSeparator = '\x1f';
 
-std::string HexEncode(const crypto::Sha256Digest& digest) {
-  static const char kHex[] = "0123456789abcdef";
-  std::string out;
-  out.reserve(digest.size() * 2);
-  for (unsigned char byte : digest) {
-    out.push_back(kHex[byte >> 4]);
-    out.push_back(kHex[byte & 0x0F]);
-  }
-  return out;
-}
-
 // 8 字节 FNV-1a。选它而不是 SHA-256：作用域摘要只用于"同不动同、异不撞"，不做安全边界，
-// 而平台层没有共同的密码学实现可供 common 调用。
+// 不需要抗碰撞；参数摘要（HostInstanceArgumentsDigest）才用 SHA-256。
 std::uint64_t Fnv1a64(const std::string& text) {
   std::uint64_t hash = 1469598103934665603ULL;
   for (unsigned char byte : text) {
@@ -88,7 +78,7 @@ std::string HostInstanceArgumentsDigest(const std::vector<std::string>& argument
     joined += arguments[index];
   }
   const crypto::Sha256Digest digest = crypto::Sha256(crypto::AsByteSpan(joined));
-  return HexEncode(digest);
+  return HexLower(MakeSpan(digest.data(), digest.size()));
 }
 
 std::string FormatHostInstanceOwner(const HostInstanceOwner& owner) {

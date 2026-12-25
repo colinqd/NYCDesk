@@ -36,7 +36,6 @@ static_assert(AssemblerConfig{}.max_known_stream_id + 1u == VideoReceiver::kStre
 
 bool LooksLikeMediaPacket(ByteSpan bytes) noexcept {
   return bytes.data != nullptr && bytes.size >= protocol::kMediaHeaderSize &&
-         bytes.data[0] != static_cast<std::uint8_t>('{') &&
          bytes.data[0] == static_cast<std::uint8_t>(protocol::kProtocolVersion);
 }
 
@@ -155,7 +154,6 @@ Status VideoReceiver::Push(ByteSpan packet) {
       MakeSpan(packet.data + protocol::kMediaHeaderSize, packet.size - protocol::kMediaHeaderSize);
   const AssemblyResult result = assembler_.OnPacket(header, payload);
   if (result.status == AssemblyStatus::Complete) {
-    completed_header_ = header;
     // 真丢只由**序号跳空**判定（2026-12-01 P0）：收到 12 号而上一帧是 9 号，中间两个
     // 才叫丢。空闲时没有后继帧，序号不跳 —— 于是静止桌面不产生任何 loss 事件，
     // 这正是"期望值从哪来"那个错误的根：期望值不能由本端时钟推，只有发送端的序号算数。

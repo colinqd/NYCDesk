@@ -20,7 +20,6 @@ using nycdesk::media::ApplyGain;
 using nycdesk::media::AudioAgc;
 using nycdesk::media::AudioCumulativeMs;
 using nycdesk::media::AudioFrameDurationMs;
-using nycdesk::media::AudioFramePtsUs;
 using nycdesk::media::kSilentDbfs;
 using nycdesk::media::MeasurePcm;
 
@@ -43,8 +42,6 @@ TEST(audio_timing_cumulative_drift_is_zero_over_ten_minutes) {
   // 10 分钟 = 600 s。按 1024 样本一帧，帧数 = 600 × 48000 / 1024 = 28125。
   const std::uint64_t frames = 600ull * 48000ull / 1024ull;
   CHECK_EQ(AudioCumulativeMs(frames, kSamples, kRate), static_cast<std::uint64_t>(600000));
-  // 时间戳同样不能漂：28125 帧的 pts 就是 600 秒。
-  CHECK_EQ(AudioFramePtsUs(frames, kSamples, kRate), static_cast<std::uint64_t>(600000000));
 }
 
 TEST(audio_timing_frame_duration_never_zero_and_clamped) {

@@ -27,7 +27,7 @@ UdpPathResult OpenUdpPath(UdpPathRequest request, Clock& clock,
   }
 
   const transport::PunchState state =
-      transport::RunPunch(puncher.get(), clock, 4096, request.cancel);
+      transport::RunPunch(puncher.get(), 4096, request.cancel);
   result.stats = puncher->stats();
   // 取消优先于"打洞成功"：这一刻中继那条腿已经把会话接走了，一条晚到的 UDP 流
   // 只会让已出画面的会话抖一次（默认不切换，见 host_runner.cpp 的仲裁注释）。

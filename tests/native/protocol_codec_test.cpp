@@ -1198,31 +1198,38 @@ TEST(protocol_codec_keyframe_request_roundtrip) {
 
 TEST(protocol_codec_keyframe_request_dispatch_not_confused_with_bye) {
   using namespace nycdesk::protocol;
+  const auto looks_like_keyframe_request = [](const std::string& text) {
+    nycdesk::json::Value root;
+    if (!nycdesk::IsOk(nycdesk::json::Parse(text, &root))) {
+      return false;
+    }
+    return IsKeyframeRequestJson(root);
+  };
 
   KeyframeRequest request;
   request.reason = KeyframeReason::Recovery;
   request.frame_id = 7;
   const std::string request_json = EncodeKeyframeRequest(request);
-  CHECK(nycdesk::protocol::LooksLikeKeyframeRequest(request_json));
+  CHECK(looks_like_keyframe_request(request_json));
 
   Bye coded;
   coded.code = "done";
   coded.reason = "peer finished";
-  CHECK(!nycdesk::protocol::LooksLikeKeyframeRequest(EncodeBye(coded)));
+  CHECK(!looks_like_keyframe_request(EncodeBye(coded)));
   // 只有 reason、没有 code 的自由文本 Bye 也必须留在 Bye 分支里。
   Bye reason_only;
   reason_only.reason = "peer finished";
-  CHECK(!nycdesk::protocol::LooksLikeKeyframeRequest(EncodeBye(reason_only)));
+  CHECK(!looks_like_keyframe_request(EncodeBye(reason_only)));
   // 反过来：有 code 的 bye 即使 reason 恰好等于枚举名，也不能被抢走。
   Bye tricky;
   tricky.code = "done";
   tricky.reason = "Gap";
-  CHECK(!nycdesk::protocol::LooksLikeKeyframeRequest(EncodeBye(tricky)));
+  CHECK(!looks_like_keyframe_request(EncodeBye(tricky)));
   // Input 的判据最宽（带 kind），不能被 keyframe_request 抢走。
   Input input;
   input.kind = InputKind::Key;
   input.seq = 1;
-  CHECK(!nycdesk::protocol::LooksLikeKeyframeRequest(EncodeInput(input)));
+  CHECK(!looks_like_keyframe_request(EncodeInput(input)));
 }
 
 TEST(protocol_codec_error_code_role_conflict_capability_roundtrip) {

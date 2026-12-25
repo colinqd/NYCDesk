@@ -376,13 +376,12 @@ std::unique_ptr<UdpPuncher> MakeUdpPuncher(std::unique_ptr<UdpSocket> socket, Pu
       new PuncherImpl(std::move(socket), peer, ticket, config, clock));
 }
 
-PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps,
+PunchState RunPunch(UdpPuncher* puncher, std::uint32_t max_steps,
                     const std::atomic<bool>* cancel) {
   if (puncher == nullptr) {
     return PunchState::kFailed;
   }
-  // 步数上限是防守：状态机自己按 clock 判超时（生产时钟一定在走）。唯一的例外是
-  // 忘了推进的 FakeClock —— 那时候宁可停下来返回"仍在探测"，也不要在这个循环里空转。
+  // 步数上限是防守：状态机自己按 clock 判超时（生产时钟一定在走）。
   for (std::uint32_t step = 0; step < max_steps; ++step) {
     // 取消**不算失败**：返回当前的真实状态（通常是 kProbing），调用方据此知道
     // "这一局没打完"，而不是把一次主动放手记成一次网络故障。
@@ -392,9 +391,6 @@ PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps,
     const PunchState state = puncher->Step(20);
     if (state != PunchState::kProbing) {
       return state;
-    }
-    if (clock.NowUs() > 0 && puncher->stats().probes_sent == 0) {
-      continue;
     }
   }
   return puncher->Step(0);

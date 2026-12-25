@@ -37,24 +37,6 @@ enum class AudioPlaybackOutcome : std::uint8_t {
   Unsupported = 4,
 };
 
-// 名字只用于日志（平台后端与用例都读它）。内联：它没有状态，单独一个 .cpp 只会让
-// 两个平台工程各自多一条链接边。
-inline const char* AudioPlaybackOutcomeName(AudioPlaybackOutcome outcome) noexcept {
-  switch (outcome) {
-    case AudioPlaybackOutcome::Started:
-      return "Started";
-    case AudioPlaybackOutcome::NoDevice:
-      return "NoDevice";
-    case AudioPlaybackOutcome::Busy:
-      return "Busy";
-    case AudioPlaybackOutcome::Failed:
-      return "Failed";
-    case AudioPlaybackOutcome::Unsupported:
-      return "Unsupported";
-  }
-  return "Unknown";
-}
-
 // 起播需要的参数：来自被控端的 audio_state（48 kHz AAC-LC，单声道或立体声 + ASC）。
 struct AudioPlaybackConfig {
   std::uint32_t sample_rate{48000};

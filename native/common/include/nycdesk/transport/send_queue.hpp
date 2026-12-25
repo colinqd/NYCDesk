@@ -157,7 +157,7 @@ class SendQueue final : public MessageSink {
   Lane& LaneFor(SendClass cls) noexcept;
   const Lane& LaneFor(SendClass cls) const noexcept;
   bool ChannelBackedUp() const;
-  Status SendFront(Lane& lane, SendClass cls);
+  Status SendFront(Lane& lane);
   void RecordDelay(Lane& lane, std::uint64_t delay_us);
   void RecomputeDelayStats(Lane& lane) const;
 
