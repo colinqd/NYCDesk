@@ -236,6 +236,18 @@ bool DecodePasswordBody(ByteSpan body, std::string* password) {
 
 }  // namespace
 
+bool PeekFrameLength(ByteSpan frame, std::size_t* total) noexcept {
+  if (total == nullptr || frame.size < kHeaderBytes) {
+    return false;
+  }
+  const std::uint32_t body_len = detail::ReadU32(frame.data + 16);
+  if (body_len > kMaxBodyBytes) {
+    return false;
+  }
+  *total = kHeaderBytes + body_len + kMacBytes;
+  return true;
+}
+
 void Zeroize(void* data, std::size_t size) noexcept {
   if (data == nullptr || size == 0) {
     return;

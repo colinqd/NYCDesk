@@ -110,7 +110,6 @@ Status ResolveViaSignaling(const BootstrapRequest& request, BootstrapResult* res
       result->session_pin_from_lookup = true;
     }
     result->displays = reply.device.displays;
-    result->displays_known = true;
     result->candidates_total = reply.candidates.size();
 
     const protocol::Candidate* best = BestCandidate(reply.candidates);

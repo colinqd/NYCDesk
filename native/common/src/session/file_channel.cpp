@@ -323,6 +323,16 @@ bool FileChannelSession::Cancel(std::string_view transfer_id, std::string_view r
   return found;
 }
 
+void FileChannelSession::SendTaskControl(std::string_view transfer_id,
+                                         protocol::FileTaskAction action) {
+  protocol::FileTaskControl control{};
+  control.transfer_id = std::string(transfer_id);
+  control.action = action;
+  const std::string body = protocol::EncodeFileTaskControl(control);
+  (void)channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 bool FileChannelSession::Pause(std::string_view transfer_id) {
   for (auto& slot : senders_) {
     if (slot->sender->transfer_id() == transfer_id) {
@@ -332,12 +342,7 @@ bool FileChannelSession::Pause(std::string_view transfer_id) {
       task.rate_bps = 0;
       Publish(task, true);
       // 对端也要知道：它的界面同样在显示这条任务。
-      protocol::FileTaskControl control{};
-      control.transfer_id = std::string(transfer_id);
-      control.action = protocol::FileTaskAction::Pause;
-      const std::string body = protocol::EncodeFileTaskControl(control);
-      (void)channel_.SendMessage(
-          MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+      SendTaskControl(transfer_id, protocol::FileTaskAction::Pause);
       return true;
     }
   }
@@ -349,12 +354,7 @@ bool FileChannelSession::Pause(std::string_view transfer_id) {
       task.state = protocol::FileTaskState::Paused;
       task.rate_bps = 0;
       Publish(task, true);
-      protocol::FileTaskControl control{};
-      control.transfer_id = std::string(transfer_id);
-      control.action = protocol::FileTaskAction::Pause;
-      const std::string body = protocol::EncodeFileTaskControl(control);
-      (void)channel_.SendMessage(
-          MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+      SendTaskControl(transfer_id, protocol::FileTaskAction::Pause);
       return true;
     }
   }
@@ -370,12 +370,7 @@ bool FileChannelSession::Resume(std::string_view transfer_id) {
       FileTask& task = UpsertTask(transfer_id);
       task.state = protocol::FileTaskState::Active;
       Publish(task, true);
-      protocol::FileTaskControl control{};
-      control.transfer_id = std::string(transfer_id);
-      control.action = protocol::FileTaskAction::Resume;
-      const std::string body = protocol::EncodeFileTaskControl(control);
-      (void)channel_.SendMessage(
-          MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+      SendTaskControl(transfer_id, protocol::FileTaskAction::Resume);
       return true;
     }
   }
@@ -386,12 +381,7 @@ bool FileChannelSession::Resume(std::string_view transfer_id) {
       FileTask& task = UpsertTask(transfer_id);
       task.state = protocol::FileTaskState::Active;
       Publish(task, true);
-      protocol::FileTaskControl control{};
-      control.transfer_id = std::string(transfer_id);
-      control.action = protocol::FileTaskAction::Resume;
-      const std::string body = protocol::EncodeFileTaskControl(control);
-      (void)channel_.SendMessage(
-          MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+      SendTaskControl(transfer_id, protocol::FileTaskAction::Resume);
       return true;
     }
   }
@@ -521,15 +511,7 @@ void FileChannelSession::HandleOffer(const protocol::FileOffer& offer) {
       return;
     }
     pending_offers_[offer.transfer_id] = offer;
-    FileTask& task = UpsertTask(offer.transfer_id);
-    task.name = offer.name;
-    task.total = offer.size;
-    task.transferred = offer.resume_from;
-    task.state = protocol::FileTaskState::Pending;
-    task.sending = false;
-    FileDirection direction = FileDirection::ClientToHost;
-    (void)ParseFileDirection(offer.direction, &direction);
-    task.direction = direction;
+    FileTask& task = InitOfferTask(offer);
     Publish(task, true);
     try {
       offer_sink_(offer);
@@ -574,18 +556,23 @@ void FileChannelSession::HandleOffer(const protocol::FileOffer& offer) {
         MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
     return;
   }
+  FileTask& task = InitOfferTask(offer);
+  task.error_code.clear();
+  Publish(task, true);
+  receiver->OnOffer(offer);
+}
+
+FileTask& FileChannelSession::InitOfferTask(const protocol::FileOffer& offer) {
   FileTask& task = UpsertTask(offer.transfer_id);
   task.name = offer.name;
   task.total = offer.size;
   task.transferred = offer.resume_from;
   task.state = protocol::FileTaskState::Pending;
   task.sending = false;
-  task.error_code.clear();
   FileDirection direction = FileDirection::ClientToHost;
   (void)ParseFileDirection(offer.direction, &direction);
   task.direction = direction;
-  Publish(task, true);
-  receiver->OnOffer(offer);
+  return task;
 }
 
 bool FileChannelSession::AcceptOffer(std::string_view transfer_id, const std::string& directory) {
@@ -961,12 +948,6 @@ void FileChannelSession::Publish(const FileTask& task, bool force) {
   }
 }
 
-void FileChannelSession::PublishAll(bool force) {
-  for (const auto& entry : tasks_) {
-    Publish(entry.second, force);
-  }
-}
-
 void FileChannelSession::ReapFinished() {
   senders_.erase(std::remove_if(senders_.begin(), senders_.end(),
                                 [](const std::unique_ptr<SenderSlot>& slot) {
@@ -1044,15 +1025,19 @@ void FileChannelServer::Close() {
   connected_.store(false);
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    session_armed_.store(false);
-    ++session_generation_;
-    tokens_.RevokeAll();
-    requests_.clear();
-    policy_ = FileReceivePolicy{};
-    resolver_ = nullptr;
+    ResetSessionLocked();
     active_connection_ = false;
   }
   state_cv_.notify_all();
+}
+
+void FileChannelServer::ResetSessionLocked() {
+  session_armed_.store(false);
+  ++session_generation_;
+  tokens_.RevokeAll();
+  requests_.clear();
+  policy_ = FileReceivePolicy{};
+  resolver_ = nullptr;
 }
 
 void FileChannelServer::ReleaseActiveConnection() {
@@ -1073,12 +1058,7 @@ std::string FileChannelServer::BeginSession(FileReceivePolicy policy,
   std::unique_lock<std::mutex> lock(mutex_);
   // 上一场会话的令牌、连接、resolver 一律不能带进这一场：旧 resolver 捕获的是上一场
   // RunHost 栈上的对象，旧连接不关还会让新主控端拨号拿到 FILE_CHANNEL_BUSY。
-  session_armed_.store(false);
-  ++session_generation_;
-  tokens_.RevokeAll();
-  requests_.clear();
-  policy_ = FileReceivePolicy{};
-  resolver_ = nullptr;
+  ResetSessionLocked();
   state_cv_.wait(lock, [this]() { return !active_connection_; });
   policy_ = std::move(policy);
   resolver_ = std::move(resolver);
@@ -1089,53 +1069,41 @@ std::string FileChannelServer::BeginSession(FileReceivePolicy policy,
 
 void FileChannelServer::EndSession() {
   std::unique_lock<std::mutex> lock(mutex_);
-  session_armed_.store(false);
-  ++session_generation_;
-  tokens_.RevokeAll();
-  requests_.clear();
-  policy_ = FileReceivePolicy{};
-  resolver_ = nullptr;
+  ResetSessionLocked();
   // 等 worker 真正离开这场会话：它手里还有 resolver 的拷贝（引用会话栈上的对象）。
   state_cv_.wait(lock, [this]() { return !active_connection_; });
+}
+
+void FileChannelServer::EnqueueRequest(Request::Kind kind, std::string text,
+                                       std::uint64_t offset) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Request request;
+  request.kind = kind;
+  request.text = std::move(text);
+  request.offset = offset;
+  requests_.push_back(std::move(request));
 }
 
 bool FileChannelServer::RequestSend(const std::string& path, std::uint64_t resume_from) {
   if (!connected_.load()) {
     return false;
   }
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kSend;
-  request.text = path;
-  request.offset = resume_from;
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kSend, path, resume_from);
   return true;
 }
 
 bool FileChannelServer::Cancel(std::string_view transfer_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kCancel;
-  request.text = std::string(transfer_id);
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kCancel, std::string(transfer_id));
   return true;
 }
 
 bool FileChannelServer::Pause(std::string_view transfer_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kPause;
-  request.text = std::string(transfer_id);
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kPause, std::string(transfer_id));
   return true;
 }
 
 bool FileChannelServer::Resume(std::string_view transfer_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kResume;
-  request.text = std::string(transfer_id);
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kResume, std::string(transfer_id));
   return true;
 }
 
@@ -1185,7 +1153,7 @@ void FileChannelServer::Run() {
       continue;
     }
     if (connected_.load()) {
-      SleepMs(10);  // ServeLoop 在 AcceptConnection 里跑完才回到这里
+      SleepMs(10);  // 连接处理在 AcceptConnection 里跑完才回到这里
       continue;
     }
     if (!AcceptConnection(100)) {
@@ -1483,28 +1451,31 @@ std::string FileChannelClient::error() const {
   return error_;
 }
 
+void FileChannelClient::EnqueueRequest(Request::Kind kind, std::string text,
+                                       std::uint64_t offset, std::string directory,
+                                       std::string target_dir, std::string name) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Request request;
+  request.kind = kind;
+  request.text = std::move(text);
+  request.offset = offset;
+  request.directory = std::move(directory);
+  request.target_dir = std::move(target_dir);
+  request.name = std::move(name);
+  requests_.push_back(std::move(request));
+}
+
 Status FileChannelClient::Offer(const std::string& path, std::uint64_t resume_from,
                                 const std::string& target_dir, const std::string& name_override) {
   if (!connected_.load()) {
     return Status::IoError;
   }
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kSend;
-  request.text = path;
-  request.offset = resume_from;
-  request.target_dir = target_dir;
-  request.name = name_override;
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kSend, path, resume_from, {}, target_dir, name_override);
   return Status::Ok;
 }
 
 bool FileChannelClient::Cancel(std::string_view transfer_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kCancel;
-  request.text = std::string(transfer_id);
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kCancel, std::string(transfer_id));
   return true;
 }
 
@@ -1514,20 +1485,12 @@ void FileChannelClient::set_rate_limit(std::uint64_t bytes_per_second) {
 }
 
 bool FileChannelClient::Pause(std::string_view transfer_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kPause;
-  request.text = std::string(transfer_id);
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kPause, std::string(transfer_id));
   return true;
 }
 
 bool FileChannelClient::Resume(std::string_view transfer_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kResume;
-  request.text = std::string(transfer_id);
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kResume, std::string(transfer_id));
   return true;
 }
 
@@ -1540,21 +1503,12 @@ bool FileChannelClient::AcceptOffer(std::string_view transfer_id, const std::str
   if (!connected_.load()) {
     return false;
   }
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kAccept;
-  request.text = std::string(transfer_id);
-  request.directory = directory;
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kAccept, std::string(transfer_id), 0, directory);
   return true;
 }
 
 bool FileChannelClient::RejectOffer(std::string_view transfer_id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  Request request;
-  request.kind = Request::Kind::kReject;
-  request.text = std::string(transfer_id);
-  requests_.push_back(std::move(request));
+  EnqueueRequest(Request::Kind::kReject, std::string(transfer_id));
   return true;
 }
 

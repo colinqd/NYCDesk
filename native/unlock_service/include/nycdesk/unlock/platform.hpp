@@ -36,8 +36,6 @@ int UnlockTargetSession();
 // 才能打开，同机其它用户不能。
 bool SessionUserSidString(int session_id, std::wstring* sid_out);
 
-// 管道的 UTF-8 形态，只用于日志/诊断（真正的名字是宽字符版本，见 pipe_win.cpp）。
-std::string PipeNameUtf8(int session_id);
 std::wstring PipeNameFor(int session_id);
 
 // 服务端：建一个带 ACL 的管道实例（调用方负责 CloseHandle）。
@@ -99,11 +97,6 @@ bool WaitForCredentialWindow(unsigned long timeout_ms, HWND* window, std::string
 // 返回 true = 激活后前台确实是它（不靠 SetForegroundWindow 的返回值，那个函数经常
 // 「成功但没生效」，必须回读确认）。
 bool ActivateCredentialWindow(HWND window, std::string* detail);
-
-// 回读口令框里的**字符数**（只读长度，不读内容；读到的文本立刻清零）。
-// 走 UIA 的 ValuePattern：现代登录界面是 XAML，口令框不是 HWND 编辑框，
-// WM_GETTEXTLENGTH 拿不到东西。返回 false = 读不到（UIA 不可用/找不到口令框）。
-bool ReadCredentialTextLength(HWND credential, unsigned long* length, std::string* detail);
 
 // 目标会话里 LogonUI.exe 是否存活（口令框/登录界面所在的安全桌面）。
 // *known = 这一次能不能判定它属于**目标会话**：非提权调用方对 SYSTEM 进程

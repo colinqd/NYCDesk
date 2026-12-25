@@ -10,9 +10,7 @@
       那一套不是这一套：它们的底色是「远端画面」，不是页面底。
     -->
     <color name="nyc_primary">#4A6CF7</color>
-    <color name="nyc_primary_dark">#3B5DE7</color>
     <color name="nyc_primary_soft">#EEF1FE</color>
-    <color name="nyc_accent">#6C5CE7</color>
     <color name="nyc_success">#00B894</color>
     <color name="nyc_danger">#E17055</color>
     <color name="nyc_warning">#FDCB6E</color>
@@ -20,8 +18,6 @@
     <color name="nyc_bg">#F0F2F5</color>
     <color name="nyc_surface">#FFFFFF</color>
     <color name="nyc_rail">#1E2746</color>
-    <color name="nyc_rail_hover">#293358</color>
-    <color name="nyc_rail_ink">#9BA4C4</color>
 
     <color name="nyc_border">#E8ECF1</color>
     <color name="nyc_stroke">#E2E8F0</color>

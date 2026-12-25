@@ -201,44 +201,8 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - name: 断言 runner 的 VS 大版本 = 17（Flutter 3.29.3 的生成器映射只认 16/17）
-        run: |
-          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
-          version="$("$vswhere" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion 2>/dev/null | head -1)"
-          echo "vswhere VS version=${version:-<空>}"
-          major="${version%%.*}"
-          if [ "$major" != "17" ]; then
-            echo "::error::runner 的 VS 大版本是 ${version:-<空>}（major=${major:-<空>}）：Flutter 3.29.3 只把 17 映射成 'Visual Studio 17 2022'，其它版本一律映射成 2019 并配置失败（docs/ci.md §4）。换回 windows-2022，或升级 Flutter —— 不要改生成器映射"
-            exit 1
-          fi
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: build/ci/tools/flutter
-          key: flutter-3.29.3-${{ runner.os }}
-      - name: Flutter 3.29.3（固定版本直接下载，不走第三方 action）
-        shell: bash
-        run: |
-          url="https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.29.3-stable.zip"
-          sha="5d5d6e78e234d9dc9fb8da7fb54b85b1a6b6be4174bd3d8873bf9b05a67c7894"
-          root="$PWD/build/ci/tools"
-          if [ ! -f "$root/flutter/bin/flutter.bat" ]; then
-            mkdir -p "$root"
-            # 下载走统一入口：429/5xx 退避重试，取不到时按基础设施故障报（TOOLCHAIN-INFRA），
-            # 不让人去猜是不是 Flutter 代码红了。
-            if ! bash tools/ci/fetch_pinned.sh --url "$url" --sha256 "$sha"                 --out "$root/flutter.zip" --name "flutter-3.29.3-stable.zip"; then
-              echo "::error::TOOLCHAIN-INFRA flutter 3.29.3 取不到或校验不过（$url）"
-              echo "工具链没准备好：基础设施故障，不是代码问题，重跑本 job 即可。排查见 docs/ci.md §10。" >&2
-              exit 2
-            fi
-            if [ -x /c/Windows/System32/tar.exe ]; then
-              /c/Windows/System32/tar.exe -xf "$root/flutter.zip" -C "$root"
-            else
-              python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$root/flutter.zip" "$root"
-            fi
-            rm -f "$root/flutter.zip"
-          fi
-          echo "$(cygpath -w "$root/flutter/bin")" >> "$GITHUB_PATH"
-          echo "flutter-bin=$root/flutter/bin"
+      - uses: ./.github/actions/assert-vs17
+      - uses: ./.github/actions/setup-flutter
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/AppData/Local/Pub/Cache
@@ -290,44 +254,8 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - name: 断言 runner 的 VS 大版本 = 17（Flutter 3.29.3 的生成器映射只认 16/17）
-        run: |
-          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
-          version="$("$vswhere" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion 2>/dev/null | head -1)"
-          echo "vswhere VS version=${version:-<空>}"
-          major="${version%%.*}"
-          if [ "$major" != "17" ]; then
-            echo "::error::runner 的 VS 大版本是 ${version:-<空>}（major=${major:-<空>}）：Flutter 3.29.3 只把 17 映射成 'Visual Studio 17 2022'，其它版本一律映射成 2019 并配置失败（docs/ci.md §4）。换回 windows-2022，或升级 Flutter —— 不要改生成器映射"
-            exit 1
-          fi
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: build/ci/tools/flutter
-          key: flutter-3.29.3-${{ runner.os }}
-      - name: Flutter 3.29.3（固定版本直接下载，不走第三方 action）
-        shell: bash
-        run: |
-          url="https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.29.3-stable.zip"
-          sha="5d5d6e78e234d9dc9fb8da7fb54b85b1a6b6be4174bd3d8873bf9b05a67c7894"
-          root="$PWD/build/ci/tools"
-          if [ ! -f "$root/flutter/bin/flutter.bat" ]; then
-            mkdir -p "$root"
-            # 下载走统一入口：429/5xx 退避重试，取不到时按基础设施故障报（TOOLCHAIN-INFRA），
-            # 不让人去猜是不是 Flutter 代码红了。
-            if ! bash tools/ci/fetch_pinned.sh --url "$url" --sha256 "$sha"                 --out "$root/flutter.zip" --name "flutter-3.29.3-stable.zip"; then
-              echo "::error::TOOLCHAIN-INFRA flutter 3.29.3 取不到或校验不过（$url）"
-              echo "工具链没准备好：基础设施故障，不是代码问题，重跑本 job 即可。排查见 docs/ci.md §10。" >&2
-              exit 2
-            fi
-            if [ -x /c/Windows/System32/tar.exe ]; then
-              /c/Windows/System32/tar.exe -xf "$root/flutter.zip" -C "$root"
-            else
-              python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$root/flutter.zip" "$root"
-            fi
-            rm -f "$root/flutter.zip"
-          fi
-          echo "$(cygpath -w "$root/flutter/bin")" >> "$GITHUB_PATH"
-          echo "flutter-bin=$root/flutter/bin"
+      - uses: ./.github/actions/assert-vs17
+      - uses: ./.github/actions/setup-flutter
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/AppData/Local/Pub/Cache
@@ -458,21 +386,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/AppData/Local/pip/Cache
-          key: pip-cmake-4.3.1-ninja-1.13.2-${{ runner.os }}
-      - name: 固定 cmake / ninja（不依赖镜像自带的版本）
-        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
-      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
-        shell: bash
-        run: |
-          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
-          echo "pip-scripts=$scripts"
-          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
-          echo "$scripts" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-cmake-ninja
       - name: 工具链 pin（MSVC 版本由 runner 镜像决定，构建日志里记录 MSVC/SDK 路径）
         run: python tools/ci/ci_step.py --check-versions python,cmake,ninja
       - name: probe（失败时注解里能看到工具路径）
@@ -522,21 +436,7 @@ jobs:
           python-version: "3.12"
       - name: 构建工具
         run: sudo apt-get update && sudo apt-get install -y build-essential
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/AppData/Local/pip/Cache
-          key: pip-cmake-4.3.1-ninja-1.13.2-${{ runner.os }}
-      - name: 固定 cmake / ninja
-        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
-      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
-        shell: bash
-        run: |
-          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
-          echo "pip-scripts=$scripts"
-          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
-          echo "$scripts" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-cmake-ninja
       - name: 工具链 pin（gcc 版本只记录）
         run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,gcc
       - name: probe（失败时注解里能看到工具路径）
@@ -578,21 +478,7 @@ jobs:
       # 不许用 continue-on-error / 跳过换绿 —— 那等于把「没编」说成「编过了」。
       - name: 构建工具 + OpenSSL 开发包
         run: sudo apt-get update && sudo apt-get install -y build-essential libssl-dev pkg-config
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/AppData/Local/pip/Cache
-          key: pip-cmake-4.3.1-ninja-1.13.2-${{ runner.os }}
-      - name: 固定 cmake / ninja
-        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
-      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
-        shell: bash
-        run: |
-          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
-          echo "pip-scripts=$scripts"
-          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
-          echo "$scripts" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-cmake-ninja
       - name: 工具链 pin（gcc 版本只记录）
         run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,gcc
       - name: TLS 级构建 + 用例（逐条核对必需用例名，含两条坏输入）
@@ -626,21 +512,7 @@ jobs:
           python-version: "3.12"
       - name: 构建工具
         run: sudo apt-get update && sudo apt-get install -y build-essential
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cache/pip
-            ~/AppData/Local/pip/Cache
-          key: pip-cmake-4.3.1-ninja-1.13.2-${{ runner.os }}
-      - name: 固定 cmake / ninja
-        run: python -m pip install --disable-pip-version-check cmake==4.3.1 ninja==1.13.2
-      - name: 让 pip 固定的 cmake/ninja 先于镜像自带版本
-        shell: bash
-        run: |
-          scripts="$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
-          echo "pip-scripts=$scripts"
-          ls "$scripts" | grep -E '^(cmake|ctest|ninja)(\.exe)?$' || true
-          echo "$scripts" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-cmake-ninja
       - name: 工具链 pin（gcc 版本只记录）
         run: python tools/ci/ci_step.py --check-versions python,cmake,ninja,gcc
       - name: probe（失败时注解里能看到工具路径）

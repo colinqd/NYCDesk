@@ -353,7 +353,6 @@ Status RunHost(const HostConfig& config) {
   bool viewport_pending = false;  // 有未处理的请求（要回 ack）
   media::NormRectQ16 viewport_rect{};
   std::uint32_t viewport_device_width = 0;
-  std::uint32_t viewport_device_height = 0;
   double viewport_client_scale = 1.0;
   std::uint32_t viewport_seq = 0;
   std::uint64_t viewport_request_us = 0;  // 请求到达时刻（日志里报 apply_ms）
@@ -459,10 +458,10 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t static_enter_us = 0;
   std::uint64_t static_report_us = 0;
   bool static_active = false;
-  // 画面**实质上静止**（NYCD-321 F2）：静止态本身，或最近一次"离开静止"的脏区小到只可能是
-  // 光标/插入符/托盘小动效。它喂给 feedback_gate 的 content_static —— 静止期间自适应目标
-  // 必须冻结（现场 10 分钟 55 次步进，桌面一动不动；根因是静止期实收速率塌到 1–5 kbps，
-  // 在途积压被折算成几秒，被当成拥塞证据）。
+  // 画面**实质上静止**（NYCD-321 F2 / NYCD-414）：每帧按脏区判定（< 2% 屏 = 光标/插入符/
+  // 托盘小动效），与「跳不跳帧」解耦 —— --no-static-skip 只是不跳帧，内容仍然静止。
+  // 它喂给 feedback_gate 的 content_static：静止期间自适应目标必须冻结（现场 10 分钟 55 次
+  // 步进，桌面一动不动；根因是静止期实收速率塌到 1–5 kbps，在途积压被折算成几秒）。
   bool content_static = false;
   // 全黑帧的账（NYCD-133）。为什么它与静止**分两套**：静止的语义是「这一帧和上一次发出去的
   // 一样」，全黑帧当然也一样 —— 改前两者共用 static_active / video_skipped_frames，于是
@@ -1100,7 +1099,6 @@ Status RunHost(const HostConfig& config) {
       viewport_applied,
       viewport_client_scale,
       viewport_crop_unavailable_reported,
-      viewport_device_height,
       viewport_device_width,
       viewport_idr,
       viewport_pending,
@@ -1156,6 +1154,16 @@ Status RunHost(const HostConfig& config) {
   std::function<void(protocol::LockSharePhase, protocol::LockShareReason, std::string)>
       publish_lock_share_state;
 
+  const auto reset_capture_state = [&]() {
+    capture_geometry_applied = media::FrameGeometry{};
+    capture_source_width = 0;
+    capture_source_height = 0;
+    capture_black_streak = 0;
+    capture_black_active = false;
+    capture_idle = false;
+    capture_failing = false;
+  };
+
   const auto stop_lock_screen_share = [&](const char* why, bool unlocked) {
     if (!lock_capture_active) {
       // 共享没起来也要把路由解除/钉住：锁定态下起共享失败时，路由停在
@@ -1172,13 +1180,7 @@ Status RunHost(const HostConfig& config) {
     capture = base_capture;
     lock_capture_active = false;
     geometry_supported = base_geometry_supported;
-    capture_geometry_applied = media::FrameGeometry{};
-    capture_source_width = 0;
-    capture_source_height = 0;
-    capture_black_streak = 0;
-    capture_black_active = false;
-    capture_idle = false;
-    capture_failing = false;
+    reset_capture_state();
     Status reinit = Status::Ok;
     if (capture != nullptr) {
       media::CaptureRequest request;
@@ -1285,13 +1287,7 @@ Status RunHost(const HostConfig& config) {
     lock_capture_active = true;
     input_router.SetLocked(true, channel->input());
     geometry_supported = false;
-    capture_geometry_applied = media::FrameGeometry{};
-    capture_source_width = 0;
-    capture_source_height = 0;
-    capture_black_streak = 0;
-    capture_black_active = false;
-    capture_idle = false;
-    capture_failing = false;
+    reset_capture_state();
     if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
       forced_keyframe_pending = true;
     }
@@ -1695,7 +1691,6 @@ Status RunHost(const HostConfig& config) {
     viewport_rect.width = viewport.width;
     viewport_rect.height = viewport.height;
     viewport_device_width = viewport.device_px_width;
-    viewport_device_height = viewport.device_px_height;
     viewport_client_scale = static_cast<double>(viewport.scale);
     viewport_seq = viewport.seq;
     viewport_request_us = clock.NowUs();
@@ -1760,7 +1755,13 @@ Status RunHost(const HostConfig& config) {
     // 发送侧的证据：本拍**在途视频**折成链路时间是多少毫秒（视频道积压字节 / 实测速率）。
     // 用状态量而不是"这一秒丢了几帧"：丢帧速率会被链路拖住的抓帧能力压下去（见
     // feedback_gate.hpp 头注释 2026-12-04 那段）。
-    gate_input.video_backlog_ms = VideoBacklogMs(send_queue.stats().video.queued_bytes, feedback_link_kbps);
+    // 在途关键帧先扣掉（NYCD-414）：一颗 IDR 是必须整颗送达的突发，按内容码率折算会变成
+    // 800+ ms 的假积压；扣掉之后剩下的 P 帧积压才是「我们产出的比链路送得出去的多」。
+    const std::size_t video_queued_bytes = send_queue.stats().video.queued_bytes;
+    const std::size_t inflight_keyframe_bytes = video.InflightKeyframeBytes();
+    gate_input.video_backlog_ms =
+        VideoBacklogMs(VideoBacklogBytes(video_queued_bytes, inflight_keyframe_bytes),
+                       feedback_link_kbps);
     // 本窗口里发送被阻塞的累计毫秒。**不进 feedback_gate**：2026-12-04 实测限速到
     // 400 kbps 时它为 12.7 s/30 s（阻塞是真的，但它是"一帧写多久"，不是"我们有没有把
     // 东西丢掉"）。它留在这里是诊断：报告里「哪一段被堵」那条结论就是它给的。
@@ -1820,12 +1821,15 @@ Status RunHost(const HostConfig& config) {
     feedback_skipped_mark = video_skipped_frames;
     feedback_tx_mark = video_tx_frames;
     if (feedback.interval_ms > 0 && feedback.recv_bytes > 0) {
-      const std::uint64_t kbps = feedback.recv_bytes * 8000ull / feedback.interval_ms;
+      // 字节 × 8 ÷ 毫秒 = kbps（与 OnFeedback 的 measured_kbps_ 同一口径）。旧写法 ×8000
+      // 存的是 bps，VideoBacklogMs 用 ×8000 抵消了，但 VideoBacklogLimit 没有 —— 限值被
+      // 放大 1000 倍（NYCD-414 实测 limit=66013062，2 Mbps 链路本该是 66 KB）。
+      const std::uint64_t kbps = feedback.recv_bytes * 8ull / feedback.interval_ms;
       feedback_link_kbps = static_cast<std::uint32_t>(kbps > 0xFFFFFFFFull ? 0xFFFFFFFFull : kbps);
     }
     const std::uint32_t lost = gate.evidence;
     if (!adaptive.OnFeedback(feedback.recv_bytes, feedback.interval_ms, feedback.recv_frames,
-                             lost, feedback.rtt_ms, clock.NowUs() / 1000ull)) {
+                             lost, clock.NowUs() / 1000ull)) {
       return;
     }
     video.ApplyAdaptive();
@@ -2361,8 +2365,10 @@ Status RunHost(const HostConfig& config) {
                   static_cast<unsigned long long>(blocked_us),
                   static_cast<unsigned long long>(txbuf_before),
                   static_cast<unsigned long long>(tick_after.send_queue_bytes),
-                  static_cast<unsigned long long>(
-                      VideoBacklogMs(send_queue.stats().video.queued_bytes, feedback_link_kbps)),
+                  static_cast<unsigned long long>(VideoBacklogMs(
+                      VideoBacklogBytes(send_queue.stats().video.queued_bytes,
+                                        video.InflightKeyframeBytes()),
+                      feedback_link_kbps)),
                   static_cast<unsigned long long>(
                       VideoBacklogLimit(feedback_link_kbps)));
       std::fflush(stdout);
@@ -2552,6 +2558,7 @@ Status RunHost(const HostConfig& config) {
         // 2026-12-04 的归因（反馈样本迟到是 Tick 的同步写堵住了读）就是从这一行读出来的。
         const transport::ChannelStats tick_channel = channel->stats();
         const std::size_t tick_lane_bytes = send_queue.stats().video.queued_bytes;
+        const std::size_t tick_inflight_keyframe = video.InflightKeyframeBytes();
         // 这一秒里 `session.Pump()` 的分布：验收判据是 p90 ≤ 50 ms、max ≤ 200 ms（NYCD-132）。
         // 改前这里只打 ≥100 ms 的单点（host_slow_tick），答不出"是常态还是意外"。
         const std::uint32_t tick_p50_us = PercentileMs(tick_us_window, 50.0);
@@ -2564,7 +2571,7 @@ Status RunHost(const HostConfig& config) {
         }
         std::printf(
             "host_tick iters=%llu flush_us=%llu rx_msgs=%llu video_calls=%llu capture=%llu "
-            "submit=%llu tx=%llu stale=%llu budget=%llu skip=%llu lane=%llu rate=%llu "
+            "submit=%llu tx=%llu stale=%llu budget=%llu skip=%llu lane=%llu kf=%llu rate=%llu "
             "limit=%llu txbuf=%llu tick_p50_us=%u tick_p90_us=%u tick_max_us=%u stall_ms=%llu"
             " txerr=%llu dropped=%llu wall_us=%llu\n",
             static_cast<unsigned long long>(loop_iters - tick_loop_iters),
@@ -2578,6 +2585,7 @@ Status RunHost(const HostConfig& config) {
             static_cast<unsigned long long>(frames_skipped_budget - tick_budget),
             static_cast<unsigned long long>(video_skipped_frames - tick_skip),
             static_cast<unsigned long long>(tick_lane_bytes),
+            static_cast<unsigned long long>(tick_inflight_keyframe),
             static_cast<unsigned long long>(feedback_link_kbps),
             static_cast<unsigned long long>(VideoBacklogLimit(feedback_link_kbps)),
             static_cast<unsigned long long>(tick_channel.send_queue_bytes),

@@ -1,4 +1,4 @@
-// AAC 编码器接口（schema_rev 24）：把 48 kHz 单声道 PCM 编成 raw AAC-LC 帧 + ASC。
+// AAC 编码器接口（schema_rev 24）：把 48 kHz 立体声 PCM 编成 raw AAC-LC 帧 + ASC。
 //
 // 分层纪律与 VideoEncoder 一致：
 //   * **接口在 common**，平台实现各一份（Windows：native/win_media/audio_encoder_mf.cpp，
@@ -9,7 +9,7 @@
 // 为什么选 AAC-LC 而不是 Opus/PCM：
 //   * 主控端是 Android，MediaCodec 直接吃 `audio/mp4a-latm`；Opus 要另装解码器或走
 //     MediaExtractor 的容器路径，而本轮不许引入第三方库；
-//   * 64 kbps 单声道 AAC-LC 对语音足够，一帧 21.3 ms（1024 样本）正好落在 60–120 ms
+//   * 默认 128 kbps 立体声 AAC-LC 对语音/音乐足够，一帧 21.3 ms（1024 样本）正好落在 60–120 ms
 //     抖动缓冲的 3–6 帧范围里。
 //
 // 为什么交付 **raw 帧 + AudioSpecificConfig** 而不是 ADTS：ASC 是流的属性（随 audio_state
@@ -71,7 +71,7 @@ class AudioEncoder {
   // 重配（幂等）。相同参数重复调用返回 Ok 且不重建 MFT；参数非法返回 InvalidArgument。
   virtual Status Configure(const AudioEncoderConfig& config) = 0;
 
-  // 送入 PCM（int16 LE，单声道）。实现内部攒够 kAacFrameSamples 个样本才送编码器：
+  // 送入 PCM（int16 LE，立体声交错）。实现内部攒够 kAacFrameSamples 个样本才送编码器：
   // 调用方按 10 ms 块喂即可，不必自己拼 1024 样本。
   virtual Status Encode(ByteSpan pcm_s16le, std::uint32_t frames, std::uint64_t pts_us) = 0;
 
@@ -105,7 +105,7 @@ class AacPcmFramer {
  public:
   void Reset();
 
-  // 追加 PCM（int16 单声道），[pts_us] 是这一块第一个样本的时间。
+  // 追加 PCM（int16 立体声交错），[pts_us] 是这一块第一个样本的时间。
   void Push(const std::int16_t* samples, std::uint32_t frames, std::uint64_t pts_us,
             std::uint32_t sample_rate);
 

@@ -19,6 +19,7 @@
 #include "nycdesk/unlock/lock_share_reader_win.hpp"
 #include "nycdesk/unlock/secure_capture.hpp"
 #include "nycdesk/unlock/type_keys_win.hpp"
+#include "win_detail.hpp"
 
 namespace nycdesk {
 namespace unlock {
@@ -81,11 +82,7 @@ void StartStallWatchdog(int session_id, std::uint32_t stall_ms);
 // `SendInput` 的返回值是**唯一**能区分「系统拒收」与「窗口忽略」的证据：
 // 收下了但框里没字 = 目标窗口不认这条通道；一个都没收 = UIPI/桌面/BlockInput 挡在系统层。
 // 所以每次注入都把 ret / GetLastError / 事件数一起带出来，不再只看 bool。
-struct SendResult {
-  UINT sent{0};
-  UINT count{0};
-  DWORD error{0};
-};
+using detail::SendResult;
 
 bool SendInputs(INPUT* inputs, UINT count, SendResult* result = nullptr);
 bool TapEnter(HDESK* desktop, int session_id, std::string* detail);

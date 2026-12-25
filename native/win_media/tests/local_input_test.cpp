@@ -65,11 +65,6 @@ std::vector<LocalInputEvent> Snapshot(Recorder* recorder) {
   return recorder->events;
 }
 
-void Clear(Recorder* recorder) {
-  const std::lock_guard<std::mutex> lock(recorder->mutex);
-  recorder->events.clear();
-}
-
 bool HasMove(const std::vector<LocalInputEvent>& events, std::int32_t dx, std::int32_t dy) {
   for (const LocalInputEvent& event : events) {
     if (event.kind == InputKind::MouseMove && event.dx == dx && event.dy == dy) {

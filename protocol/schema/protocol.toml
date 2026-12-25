@@ -430,7 +430,9 @@ InputKind = ["MouseMove", "MouseButton", "MouseWheel", "Key", "ReleaseAll"]
 # 规则：只有「零值在语义上确实是'无'」的枚举才加哨兵；Codec/Chroma/InputMode 的首个成员
 # 本身就是合理默认值，不加 Auto（见 protocol/README.md「枚举零值」）。
 MouseButton = ["None", "Left", "Right", "Middle", "X1", "X2"]
+# Control 当前无生产者/消费者（保留取值以维持三端枚举编号稳定，勿删）。
 MediaKind = ["Video", "Audio", "Control"]
+# Fec / Encrypted 当前无生产者/消费者（保留取值以维持位定义稳定，勿删）。
 MediaFlags = ["Keyframe", "EndOfFrame", "Fec", "Encrypted"]
 KeyframeReason = ["Start", "Gap", "Nack", "UserRequest", "Recovery"]
 # schema_rev 12：会话控制消息的动作名。它同时是**判别键的值**（见 [session.lock_screen]）。
@@ -1573,7 +1575,7 @@ priority = { type = "u32", doc = "候选优先级" }
 id = 105
 direction = "both"
 encoding = "json"
-doc = "RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）"
+doc = "RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（中继服务已实现并启用：server/signaling/internal/relay）"
 
 [signaling.relay.fields]
 session_id = { type = "string", required = true, doc = "会话标识" }
@@ -1586,7 +1588,7 @@ session_id = { type = "string", required = true, doc = "会话标识" }
 # 跳过生成物的 Validate() 手写校验，方向声明依旧是装饰；放开以后入站请求走与其他消息
 # 同一条 validate 路径，出站授权由 registry.RelayTo 保证填满（e2e 断言 105 必带四个字段）。
 addr = { type = "string", doc = "中继地址（服务器填充）" }
-port = { type = "u16", doc = "中继端口（服务器填充；P2 才接入真实 TURN）" }
+port = { type = "u16", doc = "中继端口（服务器填充）" }
 token = { type = "string", doc = "中继鉴权令牌，短时有效（服务器填充）" }
 expires_at_ms = { type = "u64", doc = "过期时间（Unix 毫秒；服务器填充）" }
 

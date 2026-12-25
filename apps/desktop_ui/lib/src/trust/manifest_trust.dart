@@ -317,17 +317,19 @@ VerifiedManifest verifyManifest(
     throw ManifestTrustException(ManifestFailure.malformed, error.message);
   }
   _rejectFractionalSeconds(raw);
-  final Uint8List scope = canonicalBytes(document, keyIdRaw);
-  final ManifestKey? key = keys.lookup(keyIdRaw);
+  final String keyId = document.signingKeyId!;
+  final String signatureHex = document.signature!;
+  final Uint8List scope = canonicalBytes(document, keyId);
+  final ManifestKey? key = keys.lookup(keyId);
   if (key == null) {
-    throw ManifestTrustException(ManifestFailure.unknownKey, '"$keyIdRaw"');
+    throw ManifestTrustException(ManifestFailure.unknownKey, '"$keyId"');
   }
-  final int? revokedFrom = keys.revokedAt(keyIdRaw);
+  final int? revokedFrom = keys.revokedAt(keyId);
   if (revokedFrom != null && document.version >= revokedFrom) {
     throw ManifestTrustException(ManifestFailure.keyRevoked,
-        '$keyIdRaw 自内容版本 $revokedFrom 起作废，本 manifest version=${document.version}');
+        '$keyId 自内容版本 $revokedFrom 起作废，本 manifest version=${document.version}');
   }
-  final Uint8List signature = hexToBytes(signatureRaw) ??
+  final Uint8List signature = hexToBytes(signatureHex) ??
       (throw ManifestTrustException(ManifestFailure.badSignature, '签名不是 hex'));
   // SHA-256 用 Dart 官方 `crypto` 包（纯 Dart，只有哈希，没有椭圆曲线）：
   // 契约禁止的是「新增第三方加密库来做签名/验签数学」，那条数学在原生 CNG 里。

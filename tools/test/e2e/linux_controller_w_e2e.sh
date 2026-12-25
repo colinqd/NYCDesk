@@ -334,7 +334,7 @@ wait "$HOST_PID" 2>/dev/null
 
 # ---------------------------------------------------------------------------
 echo "== 6) 剪贴板 =="
-skip '协议里没有 session.clipboard（protocol/schema/protocol.toml 只有 capabilities 字符串提到 clipboard），两端都没有实现，双向文本往返无从验起'
+skip 'Linux 宿主 clipboard 后端为 x11_not_implemented 桩（native/linux_media/clipboard_stub_linux.cpp 返回 NotSupported），双向文本往返无从验起'
 
 # ---------------------------------------------------------------------------
 echo "== 7) 信令：lookup + 直连回落 =="

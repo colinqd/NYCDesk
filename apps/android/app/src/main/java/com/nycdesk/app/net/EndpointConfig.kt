@@ -29,7 +29,7 @@ object EndpointConfig {
      * 为什么地址可以是生产值、pin 不行（W1.5）：地址写错只是连不上，改一次要发版是小事；
      * pin 是信任值，内嵌在源码里意味着"换证书=重新发版"，而且它和运维下发的值谁生效只能
      * 靠人记。规则仍然是——地址可以内置，**身份只能来自一份验签通过的 manifest**
-     * （`ManifestTrust`）；没有任何 manifest 时客户端明确报错（[NO_TRUST_MESSAGE]），
+     * （`ManifestTrust`）；没有任何 manifest 时留空 pin 走 TOFU（首次连接确认），
      * 而不是拿一个编译进来的 pin 连上去。
      *
      * **换地址/换证书都要改这里并留痕**：pin 会随证书变（自签→LE/step-ca 都会换），
@@ -53,9 +53,6 @@ object EndpointConfig {
      * 上一版的 `host.ifEmpty { "192.168.110.228" }` 正是这么把「没配置」变成「连不上某台机器」的。
      */
     const val NO_ENDPOINT_MESSAGE = "没有可用的信令端点：请下发 endpoint.json 或在此填写地址与端口"
-
-    /** 有地址但没有可信身份时的提示（信任层没给出 pins）。 */
-    const val NO_TRUST_MESSAGE = "没有可信的服务端身份：请下发签名 manifest（或开发构建下显式开启 devtrust）"
 
     /** 端点取值来源，界面用来显示「当前实际生效的是哪一级」。 */
     enum class Source(val label: String) {
@@ -398,15 +395,5 @@ object EndpointConfig {
                 null
             },
         )
-    }
-
-    /** 用户层的磁盘形态：只存 host/port（身份只在配置层描述的是同一个地址时才继承）。 */
-    fun encodeUserLayer(endpoint: Endpoint): String =
-        Json.stringify(Json.obj("host" to endpoint.host, "port" to endpoint.port))
-
-    /** 读回用户层；空串/null 表示没有用户层。 */
-    fun decodeUserLayer(text: String?): Endpoint? {
-        if (text.isNullOrBlank()) return null
-        return parseEndpoint(text)
     }
 }

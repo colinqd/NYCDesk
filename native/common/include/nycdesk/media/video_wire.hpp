@@ -142,7 +142,6 @@ class VideoReceiver {
 
   SteadyClock clock_;
   FrameAssembler assembler_;
-  protocol::MediaHeader completed_header_{};
   /**
    * 每路**各自**的上一帧序号与基线（跳空判定的基线）。
    *

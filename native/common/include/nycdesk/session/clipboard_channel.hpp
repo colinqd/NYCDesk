@@ -71,7 +71,6 @@ enum class ClipboardKind : std::uint8_t {
   Files = 3,
 };
 
-const char* ClipboardKindName(ClipboardKind kind) noexcept;
 // 平台分类 ⇄ 协议枚举。两份枚举的互译只在这一处，别处不许再写一遍。
 protocol::ClipboardFormat ToProtocolFormat(ClipboardKind kind) noexcept;
 bool FromProtocolFormat(protocol::ClipboardFormat format, ClipboardKind* out) noexcept;
@@ -184,8 +183,6 @@ class ClipboardChannel {
   // 对端最近一次通知（界面据此显示"远端剪贴板：文本 1.2 KB"）。
   const protocol::Clipboard& remote() const { return remote_; }
   bool has_remote() const { return has_remote_; }
-  // 本端最近一次推出去的序号（0 = 还没推过）。
-  std::uint32_t local_seq() const { return local_seq_; }
   // 本端剪贴板后端是否可用（Linux 本版为 false）。
   bool available() const { return backend_ != nullptr; }
   // 正在收的那一份的进度（0/0 = 没有在收）。界面用它显示"接收中 3/8"。

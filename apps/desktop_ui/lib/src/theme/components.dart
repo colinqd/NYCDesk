@@ -207,29 +207,6 @@ class RecordRow extends StatelessWidget {
   }
 }
 
-/// 卡片内的小节标题（12px 次要色），右侧可带一句提示——对应 `card-header`。
-class SectionHeader extends StatelessWidget {
-  const SectionHeader({super.key, required this.label, this.hint});
-
-  final String label;
-  final Widget? hint;
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    return Row(
-      children: <Widget>[
-        Text(
-          label,
-          style: theme.textTheme.labelSmall?.copyWith(letterSpacing: 0.5),
-        ),
-        const Spacer(),
-        if (hint != null) hint!,
-      ],
-    );
-  }
-}
-
 /// 小节标题行（13px/600）+ 可选问号。
 class SectionTitle extends StatelessWidget {
   const SectionTitle({super.key, required this.text, this.tip, this.trailing});
@@ -527,7 +504,7 @@ class _AppSegmentedControlState<T> extends State<AppSegmentedControl<T>> {
             children: <Widget>[
               for (final AppSegment<T> segment in widget.segments)
                 Expanded(
-                  child: _segment(theme, segment, segment.value == widget.value),
+                  child: _segment(segment, segment.value == widget.value),
                 ),
             ],
           ),
@@ -536,7 +513,7 @@ class _AppSegmentedControlState<T> extends State<AppSegmentedControl<T>> {
     );
   }
 
-  Widget _segment(ThemeData theme, AppSegment<T> segment, bool selected) {
+  Widget _segment(AppSegment<T> segment, bool selected) {
     final Color foreground = selected ? kSurface : kTextSecondaryAa;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),

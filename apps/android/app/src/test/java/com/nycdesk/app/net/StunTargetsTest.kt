@@ -29,9 +29,6 @@ class StunTargetsTest {
         val target = StunTargets.resolve(endpoint.stun, endpoint.host)
         assertEquals("100.27.204.28", target.host)
         assertEquals(3478, target.port)
-        // 面板那一段要能看出这一条是配置来的，而不是缺省。
-        val line = StunTargets.describe(target, endpoint.host)
-        assertTrue(line, line.contains("stun=100.27.204.28:3478(config)"))
     }
 
     /**
@@ -46,7 +43,6 @@ class StunTargetsTest {
         val target = StunTargets.resolve(endpoint.stun, endpoint.host)
         assertEquals("119.166.153.113", target.host)
         assertEquals(StunTargets.DEFAULT_PORT, target.port)
-        assertTrue(StunTargets.describe(target, endpoint.host).endsWith("(default)"))
     }
 
     /**

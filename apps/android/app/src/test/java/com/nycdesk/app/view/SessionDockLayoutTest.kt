@@ -63,7 +63,7 @@ class SessionDockLayoutTest {
         assertTrue("$name 抽屉必须有面积：$drawerRect", drawerRect.width > 0 && drawerRect.height > 0)
         assertTrue("$name 底栏必须有面积：$b", b.width > 0 && b.height > 0)
 
-        val rects = SessionDockLayout.slots(b, slots, d)
+        val rects = SessionDockLayout.slots(b, slots)
         assertEquals("每枚槽位一个矩形", slots, rects.size)
         for ((index, rect) in rects.withIndex()) {
             assertTrue("$name 第 $index 枚槽位不在底栏里：$rect vs $b", b.contains(rect))
@@ -176,7 +176,7 @@ class SessionDockLayoutTest {
         )) {
             val b = placed(w, h, ToolbarAnchor(1.0, 1.0), SessionDock.SLOT_MAX, d)
             assertTrue("$name 底栏跑出屏幕：$b（屏 ${w}x$h）", b.inside(w, h))
-            val rects = SessionDockLayout.slots(DockRect(0, 0, b.width, b.height), SessionDock.SLOT_MAX, d)
+            val rects = SessionDockLayout.slots(DockRect(0, 0, b.width, b.height), SessionDock.SLOT_MAX)
             for ((index, rect) in rects.withIndex()) {
                 assertTrue(
                     "$name 第 $index 枚槽位被推出底栏：$rect vs $b",
@@ -191,7 +191,7 @@ class SessionDockLayoutTest {
             Triple(720, 1600, 2.0f),
         )) {
             val b = placed(w, h, ToolbarAnchor(0.5, 0.5), SessionDock.SLOT_MAX, d)
-            val rects = SessionDockLayout.slots(DockRect(0, 0, b.width, b.height), SessionDock.SLOT_MAX, d)
+            val rects = SessionDockLayout.slots(DockRect(0, 0, b.width, b.height), SessionDock.SLOT_MAX)
             for (rect in rects) {
                 assertTrue(
                     "360dp 级的屏上每枚必须 ≥48dp：${rect.width}x${rect.height} @${d}x (${w}x$h)",

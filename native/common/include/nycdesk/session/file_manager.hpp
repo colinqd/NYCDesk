@@ -121,7 +121,6 @@ class FileManager {
     std::uint64_t bytes_total{0};
     std::uint64_t bytes_done{0};
     std::uint64_t last_progress_ms{0};
-    bool progress_forced{false};
 
     std::FILE* input{nullptr};
     std::FILE* output{nullptr};
@@ -130,11 +129,9 @@ class FileManager {
     std::string current_relative;
     std::string current_dest;
     std::uint64_t current_file_bytes{0};
-    bool current_write_failed{false};
     std::vector<protocol::FileOpFailure> failures;
   };
 
-  bool BeginCopyJob(const protocol::FileCopyStart& request, std::string* detail);
   bool EnumerateSources(const protocol::FileCopyStart& request,
                         const std::string& dest_dir_absolute,
                         protocol::ErrorCode* failure_code, std::string* detail);
@@ -146,7 +143,7 @@ class FileManager {
   std::string ResolveDestSuffix(const std::string& suffix) const;
   bool SuffixSkipped(const std::string& suffix) const;
   std::string UniqueDest(const std::string& absolute, bool is_dir) const;
-  void StartItem(std::uint64_t now_ms);
+  void StartItem();
   bool PumpCurrentFile(std::uint64_t max_bytes);
   bool CloseInFlightFile();
   void FinishCurrentItem(bool success, const std::string& error_code, const std::string& detail);

@@ -83,7 +83,7 @@ bool SyntheticCursorSource::ReadCursor(media::CursorSample* out) {
                            (static_cast<std::int64_t>(x_norm_) * width_ + 5000) / 10000);
   out->screen_y = y_ + static_cast<std::int32_t>(
                            (static_cast<std::int64_t>(y_norm_) * height_ + 5000) / 10000);
-  out->visible = visible_;
+  out->visible = true;
   out->shape = shape_;
   return true;
 }

@@ -18,10 +18,6 @@ namespace nycdesk {
 namespace unlock {
 namespace lock_helper_detail {
 
-// 合成路径（DDA / PrintWindow）出来的帧低于这个亮度就当「没拿到」，退回下一条路径。
-// 与宿主侧 capture_black 的阈值同一口径：真机解锁界面的实测亮度是 35.3，纯黑是 0.0。
-constexpr double kMinCompositedLuma = 8.0;
-
 // DDA 初始化失败后的重试间隔：D3D11 设备创建是毫秒级的，每拍重试会把采集循环拖垮。
 constexpr ULONGLONG kDupInitRetryMs = 1000;
 

@@ -22,6 +22,3 @@ Future<PickedFile?> pickFileWithSystemDialog() async {
   final int size = await file.length();
   return PickedFile(path: file.path, name: file.name, sizeBytes: size);
 }
-
-/// 选择器的注入点：widget 测试给一个返回固定文件的假实现，真机上用系统对话框。
-typedef FilePicker = Future<PickedFile?> Function();

@@ -104,7 +104,6 @@ void FrameChangeDetector::ComputeGeometry(std::uint32_t width, std::uint32_t hei
   if (gw == 0 || gh == 0) {
     return;
   }
-  const std::size_t cells = static_cast<std::size_t>(gw) * gh;
 
   std::uint32_t dirty_cells = 0;
   std::uint64_t dirty_area = 0;
@@ -174,7 +173,6 @@ void FrameChangeDetector::ComputeGeometry(std::uint32_t width, std::uint32_t hei
   const double frame_area = static_cast<double>(width) * static_cast<double>(height);
   ChangeResult& out = pending_;
   out.dirty_block_count = dirty_cells;
-  out.total_blocks = static_cast<std::uint32_t>(cells);
   out.dirty_regions_count = regions;
   out.dirty_area_ratio = frame_area <= 0.0 ? 0.0 : static_cast<double>(dirty_area) / frame_area;
   out.dirty_motion_score =

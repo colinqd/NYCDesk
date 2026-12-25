@@ -95,22 +95,6 @@ struct HandleCloser {
   }
 };
 
-// 一帧的期望长度：先读 20 字节头，再按 body_len 补齐。上限与服务端解码层同一个常量。
-bool FrameLengthFromHeader(const std::vector<std::uint8_t>& buffer, std::size_t* total) {
-  if (total == nullptr || buffer.size() < kHeaderBytes) {
-    return false;
-  }
-  const std::uint32_t body_len = static_cast<std::uint32_t>(buffer[16]) |
-                                 (static_cast<std::uint32_t>(buffer[17]) << 8) |
-                                 (static_cast<std::uint32_t>(buffer[18]) << 16) |
-                                 (static_cast<std::uint32_t>(buffer[19]) << 24);
-  if (body_len > kMaxBodyBytes) {
-    return false;
-  }
-  *total = kHeaderBytes + body_len + kMacBytes;
-  return true;
-}
-
 }  // namespace
 
 int CurrentProcessSession() {
@@ -136,10 +120,6 @@ int UnlockTargetSession() {
 
 bool SessionUserSidString(int session_id, std::wstring* sid_out) {
   return QuerySessionUserSid(session_id, sid_out);
-}
-
-std::string PipeNameUtf8(int session_id) {
-  return "\\\\.\\pipe\\nycdesk-input-" + std::to_string(session_id);
 }
 
 std::wstring PipeNameFor(int session_id) {
@@ -294,7 +274,7 @@ Status ReadFrameFromPipe(HANDLE pipe, std::vector<std::uint8_t>* frame, std::uin
       }
       buffer.insert(buffer.end(), chunk, chunk + read);
       if (expected == 0 && buffer.size() >= kHeaderBytes) {
-        if (!FrameLengthFromHeader(buffer, &expected)) {
+        if (!PeekFrameLength(MakeSpan(buffer.data(), buffer.size()), &expected)) {
           return Status::InvalidArgument;
         }
       }

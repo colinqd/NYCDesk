@@ -167,7 +167,6 @@ class FileChannelSession {
   void Shutdown(std::string_view reason);
 
   std::vector<FileTask> Tasks() const;
-  std::uint64_t rate_limit_bps() const noexcept { return rate_limit_bps_; }
   bool Active() const;
   // 解码失败被丢掉的帧数（限速日志只压输出，计数始终如实累加）。
   std::uint64_t dropped_messages() const noexcept { return dropped_messages_; }
@@ -199,8 +198,9 @@ class FileChannelSession {
   FileTask* FindTask(std::string_view transfer_id);
   const FileTask* FindTask(std::string_view transfer_id) const;
   FileTask& UpsertTask(std::string_view transfer_id);
+  FileTask& InitOfferTask(const protocol::FileOffer& offer);
   void Publish(const FileTask& task, bool force);
-  void PublishAll(bool force);
+  void SendTaskControl(std::string_view transfer_id, protocol::FileTaskAction action);
   void PruneTasks();
   void ReapFinished();
   std::size_t ActiveCount() const;
@@ -293,7 +293,8 @@ class FileChannelServer {
 
   void Run();
   bool AcceptConnection(std::uint32_t poll_ms);
-  void ServeLoop();
+  void ResetSessionLocked();
+  void EnqueueRequest(Request::Kind kind, std::string text, std::uint64_t offset = 0);
   void DrainRequests(FileChannelSession& session);
   void PublishStatus(const FileTask& task);
   void ReleaseActiveConnection();
@@ -383,6 +384,9 @@ class FileChannelClient {
   };
 
   void Run();
+  void EnqueueRequest(Request::Kind kind, std::string text, std::uint64_t offset = 0,
+                      std::string directory = {}, std::string target_dir = {},
+                      std::string name = {});
   void DrainRequests(FileChannelSession& session);
   void PublishStatus(const FileTask& task);
 

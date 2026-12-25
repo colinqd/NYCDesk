@@ -14,10 +14,6 @@ package com.nycdesk.app.protocol
  * （处理器一次都没被调用）。`reply` 是 required bool、恒写出、取值唯一，两类帧不可能再撞。
  */
 object FileBrowseMsg {
-    // ---- MsgID（schema [session.file_list] / [session.file_get]；判别不走它们，只用于日志） ----
-    const val LIST: Int = 48
-    const val GET: Int = 49
-
     // ---- 错误码（errors.toml rev 30，五条判据是"用户的下一步动作不同"）----
     const val ERR_DENIED: String = "FILE_DENIED"
     const val ERR_NOT_FOUND: String = "FILE_NOT_FOUND"
@@ -28,9 +24,6 @@ object FileBrowseMsg {
 
     /** 根的规范写法：路径一律相对被控端允许的根，`/` 分隔，单点表示根本身。 */
     const val ROOT_PATH: String = "."
-
-    /** 一页里服务端最多给多少项（协议常量 kBrowsePageItems；客户端不按它截断，只用于日志）。 */
-    const val PAGE_ITEMS: Int = 200
 
     data class Entry(val name: String, val size: Long, val isDir: Boolean)
 

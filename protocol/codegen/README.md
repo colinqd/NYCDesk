@@ -55,7 +55,7 @@ JSON 夹具不能带注释：它们的生成标记由 manifest 的 sha256 与 `g
 - `[meta]`：`protocol_version ≥ 1`；`schema_rev` / `generator_version` 非空，且**三份 TOML 必须一致**（`load()` 时校验）；
 - `[constants]`：8 个必需键齐全；`reconnect_backoff_ms` 必须是 `[初始 ≤ 上限]`；
 - `[enums]`：值必须是合法标识符（三语言可直接引用）、同枚举内不重复；
-- 消息：`id` 全局唯一；session 恰好 10 条且 id 从 1 连续；signaling 恰好 12 条且 id 从 101 连续；总计 22 条；
+- 消息：`id` 全局唯一；session 恰好 67 条且 id 从 1 连续；signaling 恰好 15 条且 id 从 101 连续；总计 82 条；
   `direction ∈ {both, client_to_server, server_to_client}`；非媒体消息不得带 `offset`；字段名唯一、
   类型可解析、`enum:X` / `struct:X` 必须已声明；不支持嵌套 `list<list<...>>`；
   字段属性 `allow_empty = true` 只能用在 `required` 的 `list` 字段上（`required` 只要求键存在，
@@ -63,7 +63,7 @@ JSON 夹具不能带注释：它们的生成标记由 manifest 的 sha256 与 `g
   判据在 `model.required_fields()` 一处实现、三语言生成器共用）；
 - 媒体包头：`[media.header].size == constants.media_header_size`；offset 从 0 **连续无洞无重叠**；
   只允许定长标量（`u8/u16/u32/u64/i16/i32/f32`）；字段累计宽度 == size；
-- 错误码：恰好 13 条、id 从 1 连续、4 个新增码必须在场、每条必须有 doc；
+- 错误码：恰好 53 条、id 从 1 连续、`NEW_ERROR_NAMES` 的 14 个新增码必须在场、每条必须有 doc；
 - profile：恰好 `office`/`cad`，各含且仅含 11 个字段，值类型/枚举取值合法、数值必须为正。
 
 ## 设计取舍（对应评审结论 D1–D3）

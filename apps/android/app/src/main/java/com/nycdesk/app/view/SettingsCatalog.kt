@@ -8,6 +8,11 @@ package com.nycdesk.app.view
  * 设备信息也只有一处（通用组的第一张卡）。删掉的 id 记在 [REMOVED_DUPLICATES]，
  * 由 [SettingsCatalogTest] 钉住，谁想加回来会先撞断言。
  *
+ * 这份清单是**断言用的规格**，不是界面渲染的输入：`MainActivity.buildSettingsPage()` 手工摆
+ * 小节与行，`SettingsCatalogTest` 用 [GROUPS] / [GENERAL_SECTIONS] / [ITEMS] /
+ * [REMOVED_DUPLICATES] 钉住「旧 id 不在清单里」「三张卡不存在」「同一设置只有一处可编辑」。
+ * 新增/删除设置项时两边都要改，否则测试会先红。
+ *
  * 纯 Kotlin，零 `android.*`。
  */
 object SettingsCatalog {

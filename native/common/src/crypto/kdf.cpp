@@ -9,6 +9,7 @@
 #include <array>
 #include <vector>
 
+#include "nycdesk/common/zeroize.hpp"
 #include "nycdesk/crypto/sha2.hpp"
 
 namespace nycdesk {
@@ -17,13 +18,6 @@ namespace {
 
 constexpr std::size_t kSha256Length = 32;
 constexpr std::size_t kMaxOutput = 255 * kSha256Length;
-
-void SecureZero(std::uint8_t* data, std::size_t size) {
-  volatile std::uint8_t* cursor = data;
-  for (std::size_t index = 0; index < size; ++index) {
-    cursor[index] = 0;
-  }
-}
 
 }  // namespace
 

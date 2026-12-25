@@ -53,8 +53,6 @@ import 'server_address_dialog.dart';
 /// 行为与没有这段代码时完全一致——它不是运行期开关。
 const String kInitialModeDefine = String.fromEnvironment('NYCDESK_INITIAL_MODE');
 
-LinkMode initialLinkModeFromDefine(String value) =>
-    value == LinkMode.signaling.name ? LinkMode.signaling : LinkMode.direct;
 /// 被控端地址「编辑」的验收入口，由**编译期** define 决定
 /// （`--dart-define=NYCDESK_SERVER_EDIT=open:192.168.1.20:7812` 或
 ///   `--dart-define=NYCDESK_SERVER_EDIT=apply:192.168.1.20:7812,192.168.1.21:7812`）。
@@ -264,7 +262,7 @@ class _PairingPageState extends State<PairingPage> {
 
   /// 连接方式：默认直连；信令（v1.21 NYCD-178）与直连是两条独立的路。
   /// 角色在本页固定是「主控端」：被控端是壳里的另一个导航项。
-  LinkMode _mode = initialLinkModeFromDefine(kInitialModeDefine);
+  LinkMode _mode = linkModeFromName(kInitialModeDefine);
 
   /// 信令服务器列表默认展开：它决定"能不能找到对面"，是首屏要看到的事实。
 

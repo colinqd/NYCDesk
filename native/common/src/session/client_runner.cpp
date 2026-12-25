@@ -54,6 +54,14 @@ constexpr std::uint32_t kMaxInFlight = 64;
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 
+void LogCameraStartSent(const protocol::CameraStart& request) {
+  std::printf("camera_start_sent camera_id=%s width=%u height=%u fps=%u kbps=%u\n",
+              request.camera_id.c_str(), static_cast<unsigned>(request.width),
+              static_cast<unsigned>(request.height), static_cast<unsigned>(request.fps),
+              static_cast<unsigned>(request.kbps));
+  std::fflush(stdout);
+}
+
 // Q16 归一化（0..65535 表示 0..1）。四舍五入而不是截断：宿主把 Q16 还原成像素时也做
 // 四舍五入（viewport_crop.cpp 的 Q16ToPixels），两端用同一种舍入，1:1 的矩形才不会
 // 因为差半像素被宿主 even-floor 掉一列 —— 那会让"1:1 命中"变成"少一列的裁剪"。
@@ -832,11 +840,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     request.kbps = config.camera_kbps;
     if (IsOk(session.SendCameraStart(request))) {
       camera_start_sent_ms = NowMs(clock);
-      std::printf("camera_start_sent camera_id=%s width=%u height=%u fps=%u kbps=%u\n",
-                  request.camera_id.c_str(), static_cast<unsigned>(request.width),
-                  static_cast<unsigned>(request.height), static_cast<unsigned>(request.fps),
-                  static_cast<unsigned>(request.kbps));
-      std::fflush(stdout);
+      LogCameraStartSent(request);
     } else {
       std::fprintf(stderr, "client: camera_start 发送失败\n");
     }
@@ -1147,7 +1151,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         (void)session.SendCursorShapeRequest(request);
       }
       // 每秒一行读数：验收要证明"视频 3 fps 时光标仍按 60 Hz 量级在动"。
-      if (config.cursor_report && now_ms - cursor_report_ms >= 1000u) {
+      if (now_ms - cursor_report_ms >= 1000u) {
         cursor_report_ms = now_ms;
         const CursorClientStats cursor = config.cursor_client->stats();
         if (cursor.rows_received != cursor_rows_seen) {
@@ -1303,11 +1307,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         camera_sent = session.SendCameraStart(request);
         if (IsOk(camera_sent)) {
           camera_start_sent_ms = NowMs(clock);
-          std::printf("camera_start_sent camera_id=%s width=%u height=%u fps=%u kbps=%u\n",
-                      request.camera_id.c_str(), static_cast<unsigned>(request.width),
-                      static_cast<unsigned>(request.height), static_cast<unsigned>(request.fps),
-                      static_cast<unsigned>(request.kbps));
-          std::fflush(stdout);
+          LogCameraStartSent(request);
         }
       } else {
         const protocol::CameraStop stop = MakeCameraStop(camera_last_state, camera_requested_id);
@@ -1431,25 +1431,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           std::fprintf(stderr, "client: 首次解码失败（%s），frame_id=%u size=%zu\n",
                        StatusName(decoded_status), header.frame_id, annexb.size);
         }
-        if (config.trace_frames) {
-          std::printf("video_frame frame_id=%u ok=0 keyframe=%d status=%s\n",
-                      static_cast<unsigned>(header.frame_id), trace_keyframe,
-                      StatusName(decoded_status));
-          std::fflush(stdout);
-        }
         ++decode_errors;
         continue;
       }
       drain_decoded(trace_keyframe != 0);
-      if (config.trace_frames) {
-        // t_us 是会话内相对时刻（SteadyClock 刻度），只用于与同一条 stdout 上的其它行
-        // 相互对齐；跨进程对齐由采样脚本按收行时刻打的时间戳负责。
-        std::printf("video_frame frame_id=%u ok=1 keyframe=%d bytes=%zu decoded=%llu t_us=%llu\n",
-                    static_cast<unsigned>(header.frame_id), trace_keyframe, annexb.size,
-                    static_cast<unsigned long long>(frames_done),
-                    static_cast<unsigned long long>(clock.NowUs() - start_ms * 1000ull));
-        std::fflush(stdout);
-      }
       if ((has_frame_target && frames_done >= config.frames) || size_mismatch ||
           quality_unsupported) {
         break;
@@ -2471,6 +2456,22 @@ bool FileTransferBridge::busy() const {
          (pending_get_id_ != kNoTransferId && !pending_get_cancelled_);
 }
 
+FileTransferBridge::Event FileTransferBridge::MakeResultEvent(Outcome outcome, std::uint32_t id,
+                                                              bool outgoing, std::string name,
+                                                              std::uint64_t total,
+                                                              std::string detail) const {
+  Event event;
+  event.kind = EventKind::kResult;
+  event.outcome = outcome;
+  event.id = id;
+  event.outgoing = outgoing;
+  event.name = std::move(name);
+  event.total = total;
+  event.detail = std::move(detail);
+  event.peer = peer_label_;
+  return event;
+}
+
 void FileTransferBridge::ApplyRequest(Request request) {
   switch (request.kind) {
     case RequestKind::kSend: {
@@ -2493,15 +2494,8 @@ void FileTransferBridge::ApplyRequest(Request request) {
               pending_send_name_.clear();
             }
           }
-          Event event;
-          event.kind = EventKind::kResult;
-          event.outgoing = true;
-          event.outcome = Outcome::kFailed;
-          event.id = request.id;
-          event.name = request.text;
-          event.detail = std::string("无法发送：") + std::string(StatusName(offered));
-          event.peer = peer_label_;
-          Emit(std::move(event));
+          Emit(MakeResultEvent(Outcome::kFailed, request.id, true, request.text, 0,
+                               std::string("无法发送：") + std::string(StatusName(offered))));
           return;
         }
         Event event;
@@ -2517,15 +2511,9 @@ void FileTransferBridge::ApplyRequest(Request request) {
         return;
       }
       if (sender_->active()) {
-        Event event;
-        event.kind = EventKind::kResult;
-        event.outgoing = true;
-        event.outcome = Outcome::kFailed;
-        event.id = request.id;
-        event.name = request.name.empty() ? BaseNameOf(request.text) : request.name;
-        event.detail = "已有发送在进行";
-        event.peer = peer_label_;
-        Emit(std::move(event));
+        Emit(MakeResultEvent(Outcome::kFailed, request.id, true,
+                             request.name.empty() ? BaseNameOf(request.text) : request.name, 0,
+                             "已有发送在进行"));
         return;
       }
       sender_->Reset();
@@ -2533,15 +2521,8 @@ void FileTransferBridge::ApplyRequest(Request request) {
                                             request.target_dir, request.name);
       if (!IsOk(offered)) {
         // 打不开文件是最常见的一种失败（源文件被移走/权限），必须带着原文回到界面。
-        Event event;
-        event.kind = EventKind::kResult;
-        event.outgoing = true;
-        event.outcome = Outcome::kFailed;
-        event.id = request.id;
-        event.name = request.text;
-        event.detail = std::string("无法发送：") + std::string(StatusName(offered));
-        event.peer = peer_label_;
-        Emit(std::move(event));
+        Emit(MakeResultEvent(Outcome::kFailed, request.id, true, request.text, 0,
+                             std::string("无法发送：") + std::string(StatusName(offered))));
         return;
       }
       // 把状态机托管的 transfer_id 绑到请求时分配的 id 上：后续 accept/chunk/done 都按它找。
@@ -2632,16 +2613,8 @@ void FileTransferBridge::ApplyRequest(Request request) {
               active_recv_id_ = kNoTransferId;
             }
           }
-          Event event;
-          event.kind = EventKind::kResult;
-          event.outgoing = false;
-          event.id = request.id;
-          event.name = offer.name;
-          event.total = offer.size;
-          event.outcome = Outcome::kFailed;
-          event.detail = "无法接收：文件通道拒绝或已达并行上限";
-          event.peer = peer_label_;
-          Emit(std::move(event));
+          Emit(MakeResultEvent(Outcome::kFailed, request.id, false, offer.name, offer.size,
+                               "无法接收：文件通道拒绝或已达并行上限"));
         }
         return;
       }
@@ -2678,15 +2651,7 @@ void FileTransferBridge::ApplyRequest(Request request) {
       } else if (receiver_) {
         receiver_->OnOffer(offer);  // 禁用策略 → 立刻回 file_reject(Denied)
       }
-      Event event;
-      event.kind = EventKind::kResult;
-      event.outgoing = false;
-      event.id = request.id;
-      event.name = offer.name;
-      event.total = offer.size;
-      event.outcome = Outcome::kDeclined;
-      event.peer = peer_label_;
-      Emit(std::move(event));
+      Emit(MakeResultEvent(Outcome::kDeclined, request.id, false, offer.name, offer.size));
       return;
     }
     case RequestKind::kCancel: {
@@ -2748,12 +2713,7 @@ void FileTransferBridge::ApplyRequest(Request request) {
         if (!transfer_id.empty()) {
           (void)file_channel_->Cancel(transfer_id);
         }
-        Event event;
-        event.kind = EventKind::kResult;
-        event.outcome = Outcome::kCancelled;
-        event.id = request.id;
-        event.peer = peer_label_;
-        Emit(std::move(event));
+        Emit(MakeResultEvent(Outcome::kCancelled, request.id, false));
         return;
       }
       if (cancel_sender) {
@@ -2762,12 +2722,7 @@ void FileTransferBridge::ApplyRequest(Request request) {
       if (cancel_receiver) {
         receiver_->CancelLocal("user cancelled");
       }
-      Event event;
-      event.kind = EventKind::kResult;
-      event.outcome = Outcome::kCancelled;
-      event.id = request.id;
-      event.peer = peer_label_;
-      Emit(std::move(event));
+      Emit(MakeResultEvent(Outcome::kCancelled, request.id, false));
       return;
     }
   }

@@ -118,6 +118,8 @@ set(NYCDESK_TEST_SOURCES
   # 反馈样本要不要当真（2026-11-30 P0）：静止态/空闲窗口的样本一律无信息，否则静止桌面
   # 会被自己的心跳反馈一路降档。判据抽成纯函数就是为了能在这里被钉住。
   ${NYCDESK_TEST_DIR}/feedback_gate_test.cpp
+  # 视频积压预算与在途关键帧折算（NYCD-414）：单位错会让 250ms 判据静默失效。
+  ${NYCDESK_TEST_DIR}/backpressure_test.cpp
   # 「对端到底有没有画面」（NYCD-148）：主机侧的指标全在量自己，而对端屏幕是黑的这件事
   # 只有接收侧的自报（video_feedback.recv_frames）说得清。判据是纯状态机，假时钟钉住。
   ${NYCDESK_TEST_DIR}/peer_picture_test.cpp
@@ -150,7 +152,6 @@ set(NYCDESK_TEST_SOURCES
   # 协议状态机（srp6a）由上面那份覆盖，这里只钉通道时序。
   ${NYCDESK_TEST_DIR}/srp_negotiation_test.cpp
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
-  ${NYCDESK_TEST_DIR}/replay_window_test.cpp
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
   # 被控端自设配对码的本地存储：缺失/损坏/格式三种失败必须能被区分（宿主据此决定告警）。
   ${NYCDESK_TEST_DIR}/host_settings_test.cpp
@@ -405,10 +406,11 @@ set(NYCDESK_TEST_SUITES
     viewport_crop
     adaptive_rate
     bitrate_budget
+    # 视频积压预算与在途关键帧折算（NYCD-414）：前缀即过滤词，拼错 = 一条都没跑。
+    backpressure
     srp6a
     srp_handshake
     crypto_kdf
-    replay_window
     pin_store
     host_settings
     # 配对码规范化（P2）：不在这里登记的话用例只存在于二进制里，ctest 一条都不会跑。
@@ -613,6 +615,9 @@ add_test(NAME host_idr_recovery COMMAND viewport_ack_truth_tests --filter=host_i
 add_test(NAME host_idr_gap_backoff COMMAND viewport_ack_truth_tests --filter=host_idr_gap)
 # 摄像头编码器失败必须回 Error/CAPTURE_FAILED（NYCD-349 S-16）：用例名前缀即过滤词。
 add_test(NAME camera_encoder_failure COMMAND viewport_ack_truth_tests --filter=camera_encoder_failure)
+# 静止冻结与「跳不跳帧」解耦（NYCD-414）：--no-static-skip 下静止画面仍须 static_freeze，
+# 画面在动时同样的反馈必须降档（正对照）。用例名前缀即过滤词。
+add_test(NAME host_static_freeze COMMAND viewport_ack_truth_tests --filter=host_static_freeze)
 endif()  # WIN32
 
 # ---------------------------------------------------------------------------

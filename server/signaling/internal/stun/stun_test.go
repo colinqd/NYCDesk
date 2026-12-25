@@ -9,6 +9,46 @@ import (
 	"time"
 )
 
+// DecodeXorMappedAddress 从一条 Binding Success Response 里取出映射地址。
+//
+// 它存在的理由不是"完整性"，而是**测试与被测对象不能同源**：服务端用
+// BindingSuccess 编码，客户端用这个函数解码，两边各自独立实现，写歪一处立刻红。
+func DecodeXorMappedAddress(datagram []byte) (*net.UDPAddr, bool) {
+	if len(datagram) < headerSize {
+		return nil, false
+	}
+	length := int(binary.BigEndian.Uint16(datagram[2:4]))
+	if headerSize+length > len(datagram) {
+		return nil, false
+	}
+	if binary.BigEndian.Uint32(datagram[4:8]) != MagicCookie {
+		return nil, false
+	}
+	offset := headerSize
+	for offset+4 <= headerSize+length {
+		attrType := binary.BigEndian.Uint16(datagram[offset : offset+2])
+		attrLen := int(binary.BigEndian.Uint16(datagram[offset+2 : offset+4]))
+		body := offset + 4
+		if body+attrLen > headerSize+length {
+			return nil, false
+		}
+		if attrType == attrXorMappedAddress && attrLen >= 8 && datagram[body+1] == familyIPv4 {
+			port := binary.BigEndian.Uint16(datagram[body+2:body+4]) ^ uint16(MagicCookie>>16)
+			ip := make(net.IP, 4)
+			for index := 0; index < 4; index++ {
+				ip[index] = datagram[body+4+index] ^ byte(MagicCookie>>uint(24-8*index))
+			}
+			return &net.UDPAddr{IP: ip, Port: int(port)}, true
+		}
+		offset = body + attrLen
+		// 属性长度按 4 字节对齐补齐（RFC 5389 §15）。
+		if remainder := attrLen % 4; remainder != 0 {
+			offset += 4 - remainder
+		}
+	}
+	return nil, false
+}
+
 // stun_test.go：RFC 5389 最小响应器的证据（NYCD-147）。
 //
 // 编码一侧对着 **RFC 5769 的样例向量**断言，而不是"用 DecodeXorMappedAddress 解自己

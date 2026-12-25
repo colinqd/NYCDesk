@@ -102,13 +102,6 @@ object UiPalette {
     /** 抽屉进出时长（ms）。上下限都在单测里钉住：低于 120 看不见，高于 280 显得迟钝。 */
     const val ANIM_MS: Long = 200L
 
-    /** 缓动：ease-out cubic —— 起步快、收尾稳，**不过冲**（用户明说不要弹跳）。 */
-    fun easeOutCubic(t: Float): Float {
-        val clamped = t.coerceIn(0f, 1f)
-        val u = 1f - clamped
-        return 1f - u * u * u
-    }
-
     /** dp → px，四舍五入（与 MainActivity.dp 同一口径）。 */
     fun px(dp: Int, density: Float): Int = (dp * density + 0.5f).toInt()
 }

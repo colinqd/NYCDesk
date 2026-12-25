@@ -142,12 +142,12 @@ class DropdownPicker(
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View =
-            row(position, convertView, parent, dropdown = false)
+            row(position, convertView, dropdown = false)
 
         override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup?): View =
-            row(position, convertView, parent, dropdown = true)
+            row(position, convertView, dropdown = true)
 
-        private fun row(position: Int, convertView: View?, parent: ViewGroup?, dropdown: Boolean): View {
+        private fun row(position: Int, convertView: View?, dropdown: Boolean): View {
             val text = convertView as? TextView ?: TextView(context).apply {
                 setTextSize(
                     android.util.TypedValue.COMPLEX_UNIT_PX,

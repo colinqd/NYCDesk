@@ -414,8 +414,6 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         }
     }
 
-    fun textPageShown(): Boolean = textBox.visibility == VISIBLE
-
     /** 展开/收起 F1–F12（自动化与单测用它一次看到 12 个功能键）。 */
     fun toggleFunctionPage() {
         val show = functionBox.visibility != VISIBLE

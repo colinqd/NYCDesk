@@ -56,10 +56,15 @@ QR_HELPER="$SCRIPT_DIR/connect-qr.py"
 
 # openssl 是原生 PE 程序（Linux 上没有 cygpath，原样返回）：不转换的话它会把
 # /c/... 当成「当前盘符下的 c\...」，读不到文件却仍然输出一个 SHA-256(空输入)——
-# 那串 hex 长得完全正常，装完的自检就会变成假绿。tools/pki/lib.sh 里同名函数同口径。
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
+# 那串 hex 长得完全正常，装完的自检就会变成假绿。转换函数在 tools/lib/native_path.sh，
+# 部署包里随包带一份（build-deploy.sh 复制为 native_path.sh）。
+if [ -f "$SCRIPT_DIR/native_path.sh" ]; then
+  # shellcheck source=native_path.sh
+  . "$SCRIPT_DIR/native_path.sh"
+else
+  # shellcheck source=../../../lib/native_path.sh
+  . "$SCRIPT_DIR/../../../tools/lib/native_path.sh"
+fi
 
 # ---- 连接串与二维码（装完要发给客户端的东西） ----
 # 只有两样：

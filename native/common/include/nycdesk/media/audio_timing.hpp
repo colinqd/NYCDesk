@@ -41,15 +41,6 @@ inline std::uint16_t AudioFrameDurationMs(std::uint64_t frames_emitted, std::uin
   return static_cast<std::uint16_t>(delta > 255u ? 255u : delta);
 }
 
-// 第 (frames_emitted) 帧第一个样本的时间戳（微秒）。
-inline std::uint64_t AudioFramePtsUs(std::uint64_t frames_emitted, std::uint32_t frame_samples,
-                                     std::uint32_t sample_rate) {
-  if (sample_rate == 0) {
-    return 0;
-  }
-  return frames_emitted * frame_samples * 1000000ull / sample_rate;
-}
-
 }  // namespace media
 }  // namespace nycdesk
 

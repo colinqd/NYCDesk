@@ -3,10 +3,7 @@ package registry
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"math/rand"
 	"os"
 	"strings"
 	"testing"
@@ -15,15 +12,24 @@ import (
 	"nycdesk/signaling/internal/protocol"
 )
 
-// deterministicReader 返回可复现的随机字节流（固定种子），让中继令牌用例稳定。
-func deterministicReader(seed int64) io.Reader {
-	return rand.New(rand.NewSource(seed))
+// 生成/展示侧的对照常量：服务端不再生成配对码，这两个常量只用于对照
+// tests/fixtures/paircode_vectors.json（四端共享向量）。
+const (
+	// PairCodeLength 新码长度（只约束生成/展示；受理按 PairCodeMinLength 判下限）。
+	PairCodeLength = 8
+	// PairCodeAlphabet 生成/展示用的字符集：31 个，去掉 0/O/1/I/L（手抄会互相认错）。
+	PairCodeAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+)
+
+// ValidPairCode 报告 code 是否**已经是**规范形式且合法（仅测试对照用）。
+//
+// 判据是「规范化之后还是它自己」：码表与 wire 上只认规范形式，带连字符或小写的输入
+// 必须在**进入系统的那一步**被 NormalizePairCode 转掉。写成宽松版（内部规范化后判合法）
+// 会让一张带连字符的键悄悄进码表，而查询侧按规范形式去查 —— 表现是「注册成功、查不到」。
+func ValidPairCode(code PairCode) bool {
+	normalized, ok := NormalizePairCode(string(code))
+	return ok && normalized == code
 }
-
-// failingReader 模拟随机源故障。
-type failingReader struct{}
-
-func (failingReader) Read([]byte) (int, error) { return 0, errors.New("随机源故障") }
 
 // pairCodeFixture 是 tests/fixtures/paircode_vectors.json 的结构。
 //
@@ -389,24 +395,6 @@ func TestRegisterRejectsMalformedCodeWithoutLeavingState(t *testing.T) {
 		PairCode: "ABCDE234",
 	}); err != nil {
 		t.Fatalf("被拒的注册留下了状态：%v", err)
-	}
-}
-
-func TestRelayTokenIsHex32(t *testing.T) {
-	token, err := relayToken(deterministicReader(7))
-	if err != nil {
-		t.Fatalf("relayToken 失败：%v", err)
-	}
-	if len(token) != 32 {
-		t.Fatalf("令牌长度应为 32，实际 %d（%q）", len(token), token)
-	}
-	for _, char := range token {
-		if !strings.ContainsRune("0123456789abcdef", char) {
-			t.Fatalf("令牌含非十六进制字符：%q", token)
-		}
-	}
-	if _, err := relayToken(failingReader{}); err == nil {
-		t.Fatal("随机源失败时 relayToken 必须报错")
 	}
 }
 

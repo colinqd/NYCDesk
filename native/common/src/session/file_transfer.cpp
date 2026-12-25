@@ -196,6 +196,17 @@ Status PlacePartFile(const std::string& directory, const std::string& name,
   return Status::Ok;
 }
 
+std::string SendCancelMessage(transport::MessageSink& sink, const std::string& transfer_id,
+                              std::string_view reason) {
+  protocol::FileCancel cancel{};
+  cancel.transfer_id = transfer_id;
+  cancel.reason = std::string(reason.empty() ? "cancelled" : reason);
+  const std::string body = protocol::EncodeFileCancel(cancel);
+  (void)sink.Send(transport::SendClass::Reliable,
+                  MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  return cancel.reason;
+}
+
 }  // namespace
 
 const char* FileDirectionWireName(FileDirection direction) noexcept {
@@ -535,16 +546,11 @@ void FileTransferSender::Cancel(std::string_view reason) {
   if (state_ != State::Offering && state_ != State::Streaming && state_ != State::AwaitVerify) {
     return;
   }
-  protocol::FileCancel cancel{};
-  cancel.transfer_id = transfer_id_;
-  cancel.reason = std::string(reason.empty() ? "cancelled" : reason);
-  const std::string body = protocol::EncodeFileCancel(cancel);
-  (void)sink_.Send(transport::SendClass::Reliable,
-                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  const std::string text = SendCancelMessage(sink_, transfer_id_, reason);
   if (file_.is_open()) {
     file_.close();
   }
-  Finish(false, cancel.reason);
+  Finish(false, text);
 }
 
 bool FileTransferSender::WindowOpen() const {
@@ -611,7 +617,6 @@ Status FileTransferSender::Pump() {
       return Status::Ok;
     }
     if (!WindowOpen()) {
-      ++stats_.window_waits;
       return Status::Ok;
     }
     const Status sent = SendChunk();
@@ -908,7 +913,6 @@ void FileTransferReceiver::OnChunk(const protocol::FileChunk& chunk) {
     return;  // 不认识/已结束的传输：忽略，绝不影响会话
   }
   if (chunk.offset != expected_) {
-    ++stats_.offset_errors;
     Abort("offset mismatch");
     return;
   }
@@ -931,7 +935,6 @@ void FileTransferReceiver::OnChunk(const protocol::FileChunk& chunk) {
       part_sink_->Write(MakeSpan(chunk.data.data(), chunk.data.size()));
   stats_.write_us += clock_.NowUs() - write_start_us;
   if (!IsOk(written)) {
-    ++stats_.written_errors;
     Abort("write failed");
     return;
   }
@@ -970,14 +973,7 @@ void FileTransferReceiver::OnCancel(const protocol::FileCancel& cancel) {
   if (state_ != State::Receiving || cancel.transfer_id != transfer_id_) {
     return;
   }
-  part_sink_->Close();
-  part_sink_->Remove(part_path_);
-  state_ = State::Idle;
-  FileReceiveResult result;
-  result.ok = false;
-  result.name = name_;
-  result.error = "peer_cancel:" + cancel.reason;
-  Deliver(std::move(result));
+  FailAndCleanup("peer_cancel:" + cancel.reason);
 }
 
 void FileTransferReceiver::CancelLocal(std::string_view reason) {
@@ -986,13 +982,17 @@ void FileTransferReceiver::CancelLocal(std::string_view reason) {
   }
   const std::string text = reason.empty() ? std::string("cancelled") : std::string(reason);
   SendCancel(text);
+  FailAndCleanup("cancelled:" + text);
+}
+
+void FileTransferReceiver::FailAndCleanup(std::string error) {
   part_sink_->Close();
   part_sink_->Remove(part_path_);
   state_ = State::Idle;
   FileReceiveResult result;
   result.ok = false;
   result.name = name_;
-  result.error = "cancelled:" + text;
+  result.error = std::move(error);
   Deliver(std::move(result));
 }
 
@@ -1012,12 +1012,7 @@ void FileTransferReceiver::Resume() {
 }
 
 void FileTransferReceiver::SendCancel(std::string_view reason) {
-  protocol::FileCancel cancel{};
-  cancel.transfer_id = transfer_id_;
-  cancel.reason = std::string(reason.empty() ? "cancelled" : reason);
-  const std::string body = protocol::EncodeFileCancel(cancel);
-  (void)sink_.Send(transport::SendClass::Reliable,
-                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  (void)SendCancelMessage(sink_, transfer_id_, reason);
 }
 
 void FileTransferReceiver::Abandon(std::string_view reason) {
@@ -1069,14 +1064,7 @@ void FileTransferReceiver::Abort(std::string_view reason) {
     return;
   }
   SendCancel(reason);
-  part_sink_->Close();
-  part_sink_->Remove(part_path_);
-  state_ = State::Idle;
-  FileReceiveResult result;
-  result.ok = false;
-  result.name = name_;
-  result.error = std::string(reason);
-  Deliver(std::move(result));
+  FailAndCleanup(std::string(reason));
 }
 
 void FileTransferReceiver::SendAccept() {

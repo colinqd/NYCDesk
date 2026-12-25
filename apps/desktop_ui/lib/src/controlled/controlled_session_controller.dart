@@ -380,8 +380,6 @@ class ControlledSessionController extends ChangeNotifier {
           ? null
           : (_activeSignalingServer ?? _signalingServer?.call())?.addr);
 
-  /// 选中项有没有 pin。没有 pin 的服务器不可能被选中（列表层已拦住），这里只做显示用。
-  bool get signalingServerPinned => (_activeSignalingServer ?? _signalingServer?.call())?.hasPin ?? false;
   final DateTime Function() _now;
   final ControlledRestartPolicy _restart;
 
@@ -403,7 +401,6 @@ class ControlledSessionController extends ChangeNotifier {
   /// 单独记一份：`--serve` 的宿主绑不上端口时**不会退出**，而是一直退避重试，
   /// 所以只等 `port=` 的界面会停在「注册中」——用户看到的"一直转圈"实际是端口冲突。
   ListenPortFailure? _listenPortFailure;
-  String? _hostLogPath;
   double? _framesPerSecond;
   double? _kilobitsPerSecond;
   String? _peerName;
@@ -470,16 +467,7 @@ class ControlledSessionController extends ChangeNotifier {
   int? _adoptedStartFileTime;
   Timer? _adoptedTimer;
 
-  /// 宿主 stdout/stderr 的尾部环形缓冲（最多 [kHostLogLines] 行）。
-  ///
-  /// 为什么由控制器持有而不是读全局日志：这份日志是**这一个被控进程**说的话，
-  /// 用户排查"为什么没连上"时要的是它，而不是整个 App 的 debugPrint 流水。
-  final List<String> _hostLog = <String>[];
-
-  /// 保留的宿主日志行数：够看清一次启动 + 一次失败，又不至于把内存当日志盘用。
-  static const int kHostLogLines = 200;
-
-  /// 日志页那块缓冲（`main()` 里装好的那个）；null = 只留在被控页的 [_hostLog] 里。
+  /// 日志页那块缓冲（`main()` 里装好的那个）；null = 不 tee 到日志页（测试/无日志缓冲）。
   ///
   /// 宿主是**独立进程**：它的 stdout/stderr 只落 `host-<时间戳>.log`，而日志页读的是本进程
   /// 的 [LogBuffer]——两者之间原先没有任何连线，于是日志页上只剩 Dart 那几条，宿主说的
@@ -502,6 +490,7 @@ class ControlledSessionController extends ChangeNotifier {
   ControlledPhase get phase => _phase;
 
   /// 仅本次授权有效；idle 时为 null。
+  @visibleForTesting
   bool get signalingOnline => _signalingOnline;
 
   /// 宿主自报的信令链路状态；null = 还没收到（启动中，或宿主根本没来得及说）。
@@ -538,9 +527,6 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 宿主报的监听失败（端口 + 原因）；null = 没报过。
   ListenPortFailure? get listenPortFailure => _listenPortFailure;
-
-  /// 最近一行宿主 stderr：失败排查用，不当作成功证据。
-  String? get lastHostError => _lastHostError;
 
   /// 本秒的编码帧率 / 码率（宿主 `video_live` 心跳）；null = 还没收到样本。
   double? get framesPerSecond => _framesPerSecond;
@@ -632,12 +618,6 @@ class ControlledSessionController extends ChangeNotifier {
       startedAt: host.startedAt,
     );
   }
-
-  /// 本机此刻是否有一个**不是本 App 起的**宿主在服务。
-  bool get hasExternalServingHost => _servingExternal(_inventory) != null;
-
-  /// 用户点了「开启监听」、正等着在提示里选「接管 / 取消」的那个外部宿主。
-  HostInstanceConflict? get takeoverHost => _takeoverPrompt;
 
   bool get takeoverPending => _takeoverPrompt != null;
 
@@ -862,33 +842,16 @@ class ControlledSessionController extends ChangeNotifier {
   }
 
   /// 接管中：宿主不是本进程起的，状态只能靠 PID 轮询（拿不到它的 stdout）。
+  @visibleForTesting
   bool get isAdopted => _adoptedPid != null;
 
   /// 被接管的宿主 PID；null = 没有接管。
+  @visibleForTesting
   int? get adoptedHostPid => _adoptedPid;
-
-  /// 宿主日志尾部（只读快照，最新在后）。
-  List<String> get hostLog => List<String>.unmodifiable(_hostLog);
 
   /// 单测用：接管时那条追读的句柄（生产代码不需要它）。
   @visibleForTesting
   AdoptedHostLogTail? get adoptedLogTail => _adoptedTail;
-
-  /// 清空界面上的宿主日志。**不删磁盘日志文件**：宿主还在往那个文件里写，
-  /// 清界面只是让"这一屏"回到空态（下次拉起宿主会重新开始记）。
-  void clearHostLog() {
-    if (_hostLog.isEmpty) {
-      return;
-    }
-    // 接管中：日志还在宿主的文件里长着，只清缓冲会在下一拍原样长回来（1 秒后"清空无效"）。
-    // 清界面 = 把读取水位推到文件末尾；不删文件（宿主还握着句柄）。
-    _adoptedTail?.skipToEnd();
-    _hostLog.clear();
-    notifyListeners();
-  }
-
-  /// 本轮宿主日志的落盘路径；null = 还没起过 / 替身没有落盘。
-  String? get hostLogPath => _hostLogPath;
 
   /// 用户在这一页选的连接方式：下一次「开启监听」按它决定宿主挂不挂信令。
   ///
@@ -897,6 +860,7 @@ class ControlledSessionController extends ChangeNotifier {
   LinkMode get listenMode => _listenMode;
 
   /// 本次授权真正用的连接方式；idle 时为 null（这次没在听，谈不上模式）。
+  @visibleForTesting
   LinkMode? get activeListenMode => _activeListenMode;
 
   /// 切换下一轮监听的连接方式。正在监听时只影响**下一次**（重启监听才换参数），
@@ -1159,7 +1123,6 @@ class ControlledSessionController extends ChangeNotifier {
     _adoptedStartFileTime = null;
     _adoptedStartedAt = null;
     _cancelAdoptedWatch();
-    _hostLogPath = null;
     _pairCode = pairCode;
     _activeListenMode = mode;
     _activeSignalingServer = mode == LinkMode.direct ? null : _signalingServer?.call();
@@ -1172,7 +1135,6 @@ class ControlledSessionController extends ChangeNotifier {
     _kilobitsPerSecond = null;
     _peerName = null;
     _restartCount = 0;
-    _hostLog.clear();
     _setPhase(ControlledPhase.starting);
     await _startHost(generation, pairCode, mode);
   }
@@ -1234,7 +1196,6 @@ class ControlledSessionController extends ChangeNotifier {
       _notify();
       return;
     }
-    _hostLogPath = path;
     final AdoptedHostLogTail tail = AdoptedHostLogTail(
       logPath: path,
       // 日志文件的行带「时间戳 通道」前缀，宿主原话在它后面：不拆回原话，解析器一条都认不出。
@@ -1296,7 +1257,6 @@ class ControlledSessionController extends ChangeNotifier {
     }
     _process = process;
     _selfStartedAt = _now();
-    _hostLogPath = process.logPath;
     _stdout = process.stdoutLines.listen((String line) => _onStdout(generation, line));
     _stderr = process.stderrLines.listen((String line) => _onStderr(generation, line));
     unawaited(process.exitCode.then((int code) => _onExit(generation, process, code)));
@@ -1505,15 +1465,11 @@ class ControlledSessionController extends ChangeNotifier {
     }
   }
 
-  /// 追加一行宿主日志：被控页的尾部缓冲（[kHostLogLines] 行）+ 日志页的缓冲。
+  /// 追加一行宿主日志到日志页的缓冲。
   void _appendLog(String line) {
     final String text = line.trimRight();
     if (text.isEmpty) {
       return;
-    }
-    _hostLog.add(text);
-    if (_hostLog.length > kHostLogLines) {
-      _hostLog.removeRange(0, _hostLog.length - kHostLogLines);
     }
     _uiLog?.add('$kHostLogPrefix$text');
   }

@@ -18,11 +18,6 @@ interface ForegroundClock {
     fun nowMs(): Long
 }
 
-/** 墙钟：没有 Activity 的调用方（纯网络层用例、CLI 侧）用它，行为与改造前一致。 */
-object WallClock : ForegroundClock {
-    override fun nowMs(): Long = System.nanoTime() / 1_000_000L
-}
-
 /**
  * 进程级的「前台毫秒」计数器（`ForegroundClock` 的生产实现）。
  *

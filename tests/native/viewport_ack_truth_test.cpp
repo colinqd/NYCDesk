@@ -653,7 +653,7 @@ TEST(viewport_ack_truth_reports_real_encoded_size_without_scaler) {
   const nycdesk::media::CropRequest request{
       kSourceWidth, kSourceHeight,
       nycdesk::media::NormRectQ16{kRectLeftQ16, kRectTopQ16, kRectWidthQ16, kRectHeightQ16},
-      kDevicePxWidth, kDevicePxHeight, 2.0, 0};
+      kDevicePxWidth, 2.0, 0};
   CHECK(nycdesk::media::ComputeViewportCrop(request, &plan, &planned));
   CHECK(plan.cropped);
   CHECK_EQ(static_cast<int>(plan.source_x), 160);
@@ -1694,4 +1694,102 @@ TEST(camera_encoder_failure_reports_error) {
   CHECK(!saw_streaming);
   CHECK_EQ(error_code, std::string("CAPTURE_FAILED"));
   CHECK(log.find("camera_encoder ok=0") != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// 静止冻结与「跳不跳帧」解耦（NYCD-414）
+// ---------------------------------------------------------------------------
+// 现场（NYCD-395 长稳）：--no-static-skip 关掉静止跳帧的同时也关掉了 content_static 的
+// 更新（Analyze 整个在 if (config.static_skip) 里），反馈门不再冻结自适应；静态桌面
+// 30fps 下周期性 IDR 被按内容码率折成 800+ ms 积压 → 自适应降到地板 → 预算拒发关键帧
+// → 1 秒 video_stall → 恢复 → 再降（30 分钟 450 次步进）。
+//
+// 两条用例共用同一套搭台（MakePacketConfig 本来就是 static_skip=false 的静止激励）：
+//   * 静止内容 + --no-static-skip：同样的拥塞反馈必须被 static_freeze 忽略，零步进；
+//   * 正对照：画面在动（content_static=false）时，同样的反馈必须让自适应降档 ——
+//     否则「没有 step」会被「反馈门永远忽略」满足。
+namespace {
+
+struct StaticFreezeRun {
+  bool started{false};
+  bool handshook{false};
+  bool frames_flowed{false};
+  std::string log;
+};
+
+StaticFreezeRun RunStaticFreeze(bool changing_content) {
+  namespace proto = nycdesk::protocol;
+  namespace t = nycdesk::test;
+  t::ResetEncoderPacketRecord();
+  t::SetEncoderPacketMode(t::EncoderPacketMode::kEmitPackets);
+  t::SetEncoderIgnoredRequests(0);
+
+  StaticFreezeRun out;
+  const std::string path =
+      t::TempLogPath(changing_content ? "static_freeze_changing" : "static_freeze_static");
+  StdoutCapture capture(path);
+  {
+    t::InProcessHost host;
+    nycdesk::session::HostConfig config = MakePacketConfig();
+    config.static_skip = false;  // --no-static-skip：不跳帧，但内容静止判定必须照常
+    if (changing_content) {
+      // 10 帧循环、33ms 一换：20fps（50ms）下相邻两帧的索引每次前进 1~2，必然换图。
+      config.stimulus_frames.clear();
+      for (int index = 0; index < 10; ++index) {
+        config.stimulus_frames.push_back(
+            std::vector<std::uint8_t>(64u * 64u * 4u, static_cast<std::uint8_t>(0x20 + index * 0x10)));
+      }
+      config.stimulus_frame_interval_ms = 33;
+    }
+    out.started = host.Start(config);
+    if (out.started) {
+      out.handshook = host.Handshake(kPairCode);
+    }
+    nycdesk::transport::Channel* channel = host.channel();
+    if (out.handshook && channel != nullptr) {
+      out.frames_flowed = t::PumpUntil(*channel, host.clock(), 4000, []() {
+        return t::ReadEncoderPacketRecord().packets >= 6;
+      });
+      // 3 个反馈样本：控制器头 2 个只预热，第 3 个才判；lost=5 是明确的拥塞证据。
+      for (int index = 0; index < 3; ++index) {
+        proto::VideoFeedback feedback{};
+        feedback.recv_bytes = 250000;
+        feedback.interval_ms = 1000;
+        feedback.recv_frames = 30;
+        feedback.lost_frames = 5;
+        (void)SendJson(*channel, proto::EncodeVideoFeedback(feedback));
+        (void)t::PumpUntil(*channel, host.clock(), 200, []() { return false; });
+      }
+      (void)t::PumpUntil(*channel, host.clock(), 500, []() { return false; });
+    }
+    host.Stop();
+  }
+  out.log = capture.Read();
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(path), ignored);
+  t::SetEncoderPacketMode(t::EncoderPacketMode::kNone);
+  return out;
+}
+
+}  // namespace
+
+TEST(host_static_freeze_holds_without_static_skip) {
+  const StaticFreezeRun run = RunStaticFreeze(false);
+  CHECK(run.started);
+  CHECK(run.handshook);
+  CHECK(run.frames_flowed);
+  // 好东西存在：反馈真的被宿主吃了（否则「没有 step」会被「什么都没收到」满足）。
+  CHECK(run.log.find("fb_rx ") != std::string::npos);
+  CHECK(run.log.find("adaptive sample_ignored reason=static_freeze") != std::string::npos);
+  // 静止画面 + --no-static-skip：反馈门必须冻结自适应，不许出现任何步进。
+  CHECK(run.log.find("adaptive step=") == std::string::npos);
+}
+
+TEST(host_static_freeze_releases_when_content_changes) {
+  const StaticFreezeRun run = RunStaticFreeze(true);
+  CHECK(run.started);
+  CHECK(run.handshook);
+  CHECK(run.frames_flowed);
+  CHECK(run.log.find("fb_rx ") != std::string::npos);
+  CHECK(run.log.find("adaptive step=bitrate") != std::string::npos);
 }

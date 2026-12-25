@@ -1,0 +1,16 @@
+name: 断言 runner 的 VS 大版本 = 17
+description: Flutter 3.29.3 的生成器映射只认 VS 16/17；windows-2025 是 VS 18，会配置失败
+runs:
+  using: composite
+  steps:
+    - name: 断言 runner 的 VS 大版本 = 17（Flutter 3.29.3 的生成器映射只认 16/17）
+      shell: bash
+      run: |
+        vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+        version="$("$vswhere" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion 2>/dev/null | head -1)"
+        echo "vswhere VS version=${version:-<空>}"
+        major="${version%%.*}"
+        if [ "$major" != "17" ]; then
+          echo "::error::runner 的 VS 大版本是 ${version:-<空>}（major=${major:-<空>}）：Flutter 3.29.3 只把 17 映射成 'Visual Studio 17 2022'，其它版本一律映射成 2019 并配置失败（docs/ci.md §4）。换回 windows-2022，或升级 Flutter —— 不要改生成器映射"
+          exit 1
+        fi

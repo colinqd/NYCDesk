@@ -206,7 +206,7 @@ class UdpStreamImpl final : public UdpStreamSocket {
       }
       HandleDatagram(now_ms, got, from);
     }
-    SendAckIfPending(now_ms);
+    SendAckIfPending();
     MaybeRetransmit(now_ms);
     SendNewSegments(now_ms);
   }
@@ -256,7 +256,7 @@ class UdpStreamImpl final : public UdpStreamSocket {
 
     // 纯确认包（没有载荷）**不占序号**（NYCD-158 的根因修复）。
     //
-    // 发包侧用 `SendDatagram(nullptr, 0, now)` 发确认，seq 字段走的是缺省 0。接收侧以前不看
+    // 发包侧用 `SendDatagram(nullptr, 0)` 发确认，seq 字段走的是缺省 0。接收侧以前不看
     // 载荷长度就按 seq 记，于是一条**确认包**被当成"seq 0 的空片"：recv_next_ 直接从 0 跳到 1，
     // 而对端真正的第一片（seq 0）随后到达时被判成重复丢掉 —— 这条流从此少了一个片，
     // 字节流整体错位，而且**不报错**（TLS 上表现为握手解不出来，或者等一个永远不来的片）。
@@ -317,7 +317,7 @@ class UdpStreamImpl final : public UdpStreamSocket {
       ++it;
     }
     // SACK 位图：bit i 对应 ack+1+i。这里只标"已确认"，**不**立刻释放 ——
-    // 释放只能从队首连续进行，否则 send_base_ 会跳过一个还缺着的洞。
+    // 释放只能从队首连续进行，否则会跳过一个还缺着的洞。
     for (std::uint32_t bit = 0; bit < 32; ++bit) {
       if ((ack_bits & (1u << bit)) == 0) {
         continue;
@@ -329,11 +329,7 @@ class UdpStreamImpl final : public UdpStreamSocket {
       }
     }
     while (!inflight_.empty() && inflight_.begin()->second.acked) {
-      send_base_ = inflight_.begin()->first + 1;
       inflight_.erase(inflight_.begin());
-    }
-    if (inflight_.empty()) {
-      send_base_ = next_seq_;
     }
 
     if (newly_acked > 0 || SeqGreater(ack, last_peer_ack_)) {
@@ -363,11 +359,11 @@ class UdpStreamImpl final : public UdpStreamSocket {
     cwnd_ = std::min(cwnd_, kMaxCwnd);
   }
 
-  void SendAckIfPending(std::uint32_t now_ms) {
+  void SendAckIfPending() {
     if (!ack_pending_) {
       return;
     }
-    SendDatagram(nullptr, 0, now_ms);
+    SendDatagram(nullptr, 0);
     ack_pending_ = false;
   }
 
@@ -396,7 +392,7 @@ class UdpStreamImpl final : public UdpStreamSocket {
       if (entry.second.acked) {
         continue;
       }
-      SendDatagram(entry.second.data.data(), entry.second.data.size(), now_ms, entry.first);
+      SendDatagram(entry.second.data.data(), entry.second.data.size(), entry.first);
       entry.second.last_sent_ms = now_ms;
       ++stats_.segments_retransmitted;
       ++sent;
@@ -429,15 +425,14 @@ class UdpStreamImpl final : public UdpStreamSocket {
                           tx_buffer_.begin() + static_cast<std::ptrdiff_t>(tx_offset_ + size));
       segment.last_sent_ms = now_ms;
       tx_offset_ += size;
-      SendDatagram(segment.data.data(), segment.data.size(), now_ms, seq);
+      SendDatagram(segment.data.data(), segment.data.size(), seq);
       inflight_.emplace(seq, std::move(segment));
       ++sent;
     }
   }
 
   // 发一条数据报：头 20 字节 + 可选载荷。payload 为空 = 纯确认。
-  void SendDatagram(const std::uint8_t* payload, std::size_t size, std::uint32_t /*now_ms*/,
-                    std::uint32_t seq = 0) {
+  void SendDatagram(const std::uint8_t* payload, std::size_t size, std::uint32_t seq = 0) {
     std::vector<std::uint8_t> datagram(kUdpStreamHeaderBytes + size);
     EncodeUdpStreamHeader(ticket_, seq, recv_next_, BuildAckBits(), datagram.data());
     if (size > 0) {
@@ -480,7 +475,6 @@ class UdpStreamImpl final : public UdpStreamSocket {
   std::size_t tx_offset_{0};
   std::map<std::uint32_t, SentSegment> inflight_;
   std::uint32_t next_seq_{0};
-  std::uint32_t send_base_{0};
   std::uint32_t last_peer_ack_{0};
   std::uint32_t duplicate_acks_{0};
   double cwnd_{kInitialCwnd};

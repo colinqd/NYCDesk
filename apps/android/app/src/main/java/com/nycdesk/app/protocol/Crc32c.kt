@@ -14,7 +14,7 @@ package com.nycdesk.app.protocol
 object Crc32c {
     private val TABLE: IntArray = IntArray(256) { index ->
         var value = index
-        for (bit in 0 until 8) {
+        repeat(8) {
             value = if (value and 1 != 0) (value ushr 1) xor 0x82F63B78.toInt() else value ushr 1
         }
         value

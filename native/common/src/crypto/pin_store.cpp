@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/secure_file.hpp"
 
@@ -22,37 +23,17 @@ namespace nycdesk {
 namespace crypto {
 namespace {
 
-constexpr std::size_t kPinHexLength = 64;
 constexpr std::uint32_t kCreateLockTimeoutMs = 2000;
-
-bool IsHexDigit(char character) {
-  return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') ||
-         (character >= 'A' && character <= 'F');
-}
-
-char ToLowerAscii(char character) {
-  if (character >= 'A' && character <= 'Z') {
-    return static_cast<char>(character - 'A' + 'a');
-  }
-  return character;
-}
 
 bool IsSpace(char character) {
   return character == ' ' || character == '\t' || character == '\r' || character == '\n';
 }
 
 Status NormalizePin(std::string_view text, std::string* out) {
-  if (text.size() != kPinHexLength) {
+  if (!IsSha256PinHex(text)) {
     return Status::InvalidArgument;
   }
-  std::string normalized(text);
-  for (char& character : normalized) {
-    if (!IsHexDigit(character)) {
-      return Status::InvalidArgument;
-    }
-    character = ToLowerAscii(character);
-  }
-  *out = normalized;
+  *out = LowercaseAscii(text);
   return Status::Ok;
 }
 

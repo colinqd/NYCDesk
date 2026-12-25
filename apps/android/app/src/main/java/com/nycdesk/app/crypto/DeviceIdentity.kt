@@ -9,7 +9,6 @@ import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
-import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
 /**

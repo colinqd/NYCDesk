@@ -108,7 +108,6 @@ class ClipboardBridge {
   // 锁外调用：把 TakePublishLocked 给出的那份交给 state_sink_。
   void Publish(const Snapshot& snapshot);
 
-  std::string peer_label_;
   ClipboardBackend* backend_{nullptr};
   ClipboardChannel::PathMapper path_mapper_;
 

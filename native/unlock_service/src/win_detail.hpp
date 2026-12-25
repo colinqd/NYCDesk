@@ -92,6 +92,52 @@ inline std::string DesktopNameOf(HANDLE desktop) {
   return name;
 }
 
+// 合成路径（DDA / PrintWindow）出来的帧低于这个亮度就当「没拿到」，退回下一条路径。
+// 与宿主侧 capture_black 的阈值同一口径：真机解锁界面的实测亮度是 35.3，纯黑是 0.0。
+constexpr double kMinCompositedLuma = 8.0;
+
+// SendInput 的累计结果：ret / 事件数 / 最后一次错误。
+// 解锁助手（helper_input_win.cpp）与共享助手（lock_helper_input_win.cpp）各写过一份
+// 逐字相同的累加逻辑，收敛到一处。
+struct SendResult {
+  UINT sent{0};
+  UINT count{0};
+  DWORD error{0};
+};
+
+inline void TallySend(UINT count, UINT sent, SendResult* result) {
+  if (result == nullptr) {
+    return;
+  }
+  result->sent += sent;
+  result->count += count;
+  if (sent != count) {
+    result->error = ::GetLastError();
+  }
+}
+
+// 屏幕点击的 3 条鼠标事件（移动 + 左键按下 + 抬起）。绝对坐标走 ToSendInputAbsolute
+// 的同一份换算（0..65535 虚拟桌面归一化），不再各处硬编码 32767。
+inline void FillClickInputs(INPUT* inputs, LONG dx, LONG dy) {
+  for (int index = 0; index < 3; ++index) {
+    inputs[index].type = INPUT_MOUSE;
+    inputs[index].mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE;
+    inputs[index].mi.dx = dx;
+    inputs[index].mi.dy = dy;
+  }
+  inputs[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
+  inputs[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
+}
+
+// 屏幕中央点一下（3 条事件）。调用方保证屏幕尺寸合法。
+inline void FillCenterClickInputs(INPUT* inputs) {
+  const int screen_w = ::GetSystemMetrics(SM_CXSCREEN);
+  const int screen_h = ::GetSystemMetrics(SM_CYSCREEN);
+  FillClickInputs(inputs,
+                  ToSendInputAbsolute(screen_w / 2, 0, static_cast<std::uint32_t>(screen_w)),
+                  ToSendInputAbsolute(screen_h / 2, 0, static_cast<std::uint32_t>(screen_h)));
+}
+
 // 「<做什么>（win32=<码>）<系统消息>」。系统消息由 FormatMessage 给，末尾的换行与空格去掉。
 inline std::string Win32Text(const char* what, DWORD code) {
   wchar_t buffer[192] = L"";

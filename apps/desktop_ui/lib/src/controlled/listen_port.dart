@@ -5,6 +5,8 @@
 // 用默认端口；0 没有语义（宿主 `--serve` 拒绝端口 0，会直接 `exit code=2`）。文案若还
 // 留着"0 = 自动分配"，用户会以为换个端口就能避免冲突，实际两次启动都在抢 7812。
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../connect/connect_string.dart' show formatPairCode;
 
 /// 本机被控端默认监听的端口。设置页、被控页、启动参数三处都从这里取。
@@ -54,6 +56,7 @@ int? parseListenPort(String raw) {
 }
 
 /// 一个端口值的一句话结论（设置页回显、被控页端口行）。
+@visibleForTesting
 String listenPortSummary(int port) =>
     isValidListenPort(port) ? '$port' : '默认端口 $kListenPortDefault';
 

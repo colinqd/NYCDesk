@@ -19,8 +19,6 @@ class CursorSnapshot {
     required this.xNorm,
     required this.yNorm,
     required this.shapeId,
-    required this.transformVersion,
-    required this.displayId,
     required this.width,
     required this.height,
     required this.hotspotX,
@@ -36,8 +34,6 @@ class CursorSnapshot {
   final int xNorm;
   final int yNorm;
   final int shapeId;
-  final int transformVersion;
-  final int displayId;
 
   /// 位图尺寸（桌面物理像素）。
   final int width;

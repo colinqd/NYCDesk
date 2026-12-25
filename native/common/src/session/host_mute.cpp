@@ -45,18 +45,6 @@ protocol::HostAudioState Unsupported(std::uint32_t seq) {
 
 }  // namespace
 
-const char* HostMuteOutcomeName(HostMuteOutcome outcome) noexcept {
-  switch (outcome) {
-    case HostMuteOutcome::Ok:
-      return "Ok";
-    case HostMuteOutcome::Unsupported:
-      return "Unsupported";
-    case HostMuteOutcome::Failed:
-      return "Failed";
-  }
-  return "Unknown";
-}
-
 protocol::HostAudioState ApplyHostMute(HostMuteBackend* backend, const protocol::HostAudio& request,
                                        std::uint32_t* os_error) {
   std::uint32_t local_error = 0;

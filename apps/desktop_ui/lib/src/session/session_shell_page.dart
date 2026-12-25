@@ -594,11 +594,6 @@ class _SessionShellPageState extends State<SessionShellPage>
         }
       case MediaLane.camera:
         await _toggleCameraLane(lanes);
-      case MediaLane.audio:
-      case MediaLane.mute:
-        // 声音/静音的唯一入口在控制面板（AudioController / HostAudioController）：
-        // 工具栏不再画这两路，这里也不提供占位实现（D-03）。
-        return;
     }
   }
 
@@ -1945,7 +1940,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                     // COL-254：画面只在「远程桌面」lane 开着时挂载。连接本身只建立
                     // 会话，不碰任何一路媒体——用户点哪一路才开哪一路。
                     if (!desktopOn)
-                      Positioned.fill(child: _buildDesktopOff(theme))
+                      Positioned.fill(child: _buildDesktopOff())
                     else ...[
                       // 内容矩形可以溢出背板（1:1、铺满、放大后），由 ClipRRect 裁掉。
                       Positioned.fromRect(
@@ -2151,10 +2146,6 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
         tip = on ? '关闭远程桌面（停止画面与键鼠转发）' : '打开远程桌面（画面 + 键鼠转发）';
         icon = Icons.desktop_windows;
         key = 'sessionLaneDesktop';
-      case MediaLane.audio:
-      case MediaLane.mute:
-        // 工具栏不画这两路（真入口在控制面板）；保留分支只为穷尽枚举。
-        return const SizedBox.shrink();
     }
     final Color color = !enabled
         ? Colors.white38
@@ -2206,7 +2197,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   ///
   /// 只写下一步动作，不写「已连接 / 未连接」也不画绿点：状态词与语气归壳的底部状态栏，
   /// 这一块再画一次，同一屏就有两个「已连接」。
-  Widget _buildDesktopOff(ThemeData theme) {
+  Widget _buildDesktopOff() {
     final bool connected = widget.sessionConnected;
     return Container(
       key: const Key('sessionDesktopOff'),

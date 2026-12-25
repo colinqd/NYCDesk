@@ -5,7 +5,8 @@
 //     同机其它用户打不开；
 //   * 助手进程由服务用自身的 SYSTEM 令牌 + TokenSessionId 投放，命令行里只有会话号、
 //     随机令牌与矩形（都不是秘密；真正的边界是 ACL 与「只在锁屏时注入」）；
-//   * 宿主断开 / 服务停止 / 显式 Stop 三条路径都必须收掉助手，靠的是这个对象析构。
+//   * 助手由宿主显式 StopLockScreen 收掉（析构也会收）；宿主断开**不**收 ——
+//     SystemInputSink::Shutdown() 是空实现，宿主崩溃时由助手自己的宿主心跳超时兜底。
 
 #include "win_detail.hpp"
 
@@ -253,7 +254,7 @@ Status SystemLockScreenHost::StopWithReason(const char* why, std::string* detail
     }
   }
   // 助手已经退出：把事件清回未置位，别把「停止」信号留给下一轮 Start。
-  // 与 StartImpl 里那次 reset 是两道保险，任何一条单独成立都不会再出现「新助手自杀」。
+  // 与 Start 里那次 reset 是两道保险，任何一条单独成立都不会再出现「新助手自杀」。
   (void)ResetLockShareStopEvent(impl_->stop_event);
   CloseHandles(impl_.get());
   return Status::Ok;

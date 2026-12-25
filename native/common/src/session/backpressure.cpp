@@ -46,6 +46,7 @@ std::size_t VideoBacklogLimit(std::uint32_t link_kbps) noexcept {
   if (link_kbps == 0) {
     return kVideoBacklogUnknownRateBytes;
   }
+  // kbps × 1000 ÷ 8 = 字节/秒；× 250ms ÷ 1000 = 250ms 的字节数。
   return static_cast<std::size_t>(link_kbps) * 1000u / 8u * media::kVideoBacklogBudgetMs / 1000u;
 }
 
@@ -53,8 +54,12 @@ std::uint32_t VideoBacklogMs(std::size_t queued_bytes, std::uint32_t link_kbps) 
   if (link_kbps == 0) {
     return 0;
   }
+  // 字节 × 8 ÷ kbps = 毫秒。旧口径写 ×8000，是因为 feedback_link_kbps 当时存的是 bps
+  // （recv_bytes × 8000 ÷ interval_ms），两处 1000 倍误差互相抵消；但 VideoBacklogLimit
+  // 没有跟着抵消，限值被放大 1000 倍（2 Mbps 链路上是 66 MB 而不是 66 KB），
+  // 「在途超过 250ms 就丢新帧」这条判据因此从未生效（NYCD-414 实测 limit=66013062）。
   const std::uint64_t ms =
-      static_cast<std::uint64_t>(queued_bytes) * 8000ull / static_cast<std::uint64_t>(link_kbps);
+      static_cast<std::uint64_t>(queued_bytes) * 8ull / static_cast<std::uint64_t>(link_kbps);
   return static_cast<std::uint32_t>(ms > 0xFFFFFFFFull ? 0xFFFFFFFFull : ms);
 }
 

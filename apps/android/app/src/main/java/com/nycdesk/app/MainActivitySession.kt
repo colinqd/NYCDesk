@@ -33,6 +33,18 @@ internal fun MainActivity.clearErrorIfMedia() {
 }
 
 /**
+ * 被控端外放的**真实**静音状态（schema_rev 29，COL-255）。
+ *
+ * 交给 [sessionControl] 记账，不做乐观置位：`muted == null` 表示还没收到过，界面必须显示"未知"；
+ * `unsupported` 表示被控端这一版没有实现（Linux 被控端），重试无用。
+ */
+internal fun MainActivity.onHostAudioState(state: RemoteControlInbound.HostAudioState) {
+    // 控制页那一枚静音按钮只认这条回执：不支持/失败当场变灰并写明原因，不许转圈。
+    sessionControl.onHostAudioState(state.ok, state.muted, state.errorCode, state.message)
+    applyControlUi()
+}
+
+/**
  * 收到 `session.audio_state`（schema_rev 24）。
  *
  * 三件事，顺序有意义：
@@ -42,21 +54,6 @@ internal fun MainActivity.clearErrorIfMedia() {
  *     不猜一份 —— 猜错只会让对端静默不出声，那是最难查的一种失败；
  *  3. 停止/被拒/出错一律停播：声音不许在状态已经变了之后还在响。
  */
-/**
- * 被控端外放的**真实**静音状态（schema_rev 29，COL-255）。
- *
- * 只记账，不做乐观置位：`muted == null` 表示还没收到过，界面必须显示"未知"；
- * `unsupported` 表示被控端这一版没有实现（Linux 被控端），重试无用。
- */
-internal fun MainActivity.onHostAudioState(state: RemoteControlInbound.HostAudioState) {
-    hostAudioMuted = state.muted
-    hostAudioUnsupported = state.unsupported
-    hostAudioLastMessage = state.message
-    // 控制页那一枚静音按钮只认这条回执：不支持/失败当场变灰并写明原因，不许转圈。
-    sessionControl.onHostAudioState(state.ok, state.muted, state.errorCode, state.message)
-    applyControlUi()
-}
-
 internal fun MainActivity.onAudioState(state: RemoteControlInbound.AudioState) {
     val changed = mediaSwitches.onState(
         MediaKind.AUDIO,
@@ -661,8 +658,6 @@ internal fun MainActivity.onEchoReceived(text: String) {
                 )
             ) {
                 applyUnlockUi()
-                // 状态是从 SCM 实查来的，值得让用户看到「英文码之外的那一句」。
-                if (inbound.reason.isNotEmpty()) remoteServiceReason = inbound.reason
             }
             return
         }

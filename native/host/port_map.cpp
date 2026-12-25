@@ -10,16 +10,12 @@
 #include "nycdesk/net/ipv4.hpp"
 #include "nycdesk/transport/net.hpp"
 
-#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
-#include <cstring>
 #include <mutex>
 #include <random>
 #include <thread>
-
-#include "nycdesk/transport/net.hpp"
 
 namespace nycdesk {
 namespace host {

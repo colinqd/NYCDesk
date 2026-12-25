@@ -85,8 +85,8 @@ class DesktopTrust {
 
   /// 取一次。失败时抛 [ManifestTrustException]，界面必须原样显示原因而不是"连不上"。
   Future<ResolvedTrustAndEndpoint> load() async {
-    final String? configText = await _readOptional(paths.configPath);
-    final String? userText = await _readOptional(paths.userPath);
+    final String? configText = await readOptionalText(paths.configPath);
+    final String? userText = await readOptionalText(paths.userPath);
     EndpointSpec? user;
     if (userText != null) {
       user = parseEndpointSpec(userText);
@@ -132,10 +132,5 @@ class DesktopTrust {
   String _lastGoodPath() {
     final String dir = File(paths.configPath).parent.path;
     return dir == '.' ? kLastGoodFileName : '$dir${Platform.pathSeparator}$kLastGoodFileName';
-  }
-
-  Future<String?> _readOptional(String path) async {
-    final File file = File(path);
-    return await file.exists() ? file.readAsString() : null;
   }
 }
