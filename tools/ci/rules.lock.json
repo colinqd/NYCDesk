@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "68a5e9167cd357bf",
-          "value": 30222,
-          "why": "NYCD-423：批次 3 整合树重生成"
+          "digest": "11f0ba943b0256e2",
+          "value": 30447,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "abs_headroom": {
-          "digest": "6b3c238ebcf1f3c0",
-          "value": 404,
-          "why": "NYCD-423：批次 3 整合树重生成"
+          "digest": "02837c1944876b4f",
+          "value": 719,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "eaec86c11c4df89e",
-          "value": 29818,
-          "why": "NYCD-423：批次 3 整合树重生成"
+          "digest": "36911a78da6f5cf8",
+          "value": 29728,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "files": {
-          "digest": "da4bb298d82e8b0c",
-          "value": 1428,
-          "why": "NYCD-423：批次 3 整合树重生成"
+          "digest": "74bbcf773c82f8b9",
+          "value": 1430,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "00f8d92971d43391",
-          "value": "8b82aad4ff358ba2878ca7ea6e3a875ec389035deae4b63435065ca357a3f3e1",
-          "why": "NYCD-423：批次 3 整合树重生成"
+          "digest": "fcef68c4da5d6348",
+          "value": "2a7a50b736de6782ee31b46f4ed8556c3efc330d11b475fd345429779dc519c6",
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "a387027b9c4e9166",
-          "value": 2014788,
-          "why": "NYCD-423：批次 3 整合树重生成"
+          "digest": "a0688c21369e630e",
+          "value": 2029767,
+          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

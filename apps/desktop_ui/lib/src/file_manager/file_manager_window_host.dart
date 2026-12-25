@@ -58,7 +58,14 @@ class OsFileManagerWindowLauncher implements FileManagerWindowLauncher {
   WindowController? _window;
   RemoteFilesBinding? _remote;
   bool _handlerRegistered = false;
-  late final FileProxyHost _proxy = FileProxyHost(binding: () => _remote);
+  late final FileProxyHost _proxy = FileProxyHost(
+    binding: () => _remote,
+    sendProgress: (int windowId, String method, Object? arguments) {
+      // 子窗口可能已经被用户关掉：进度推不到不是错误，不该把主窗口的传输带崩。
+      unawaited(DesktopMultiWindow.invokeMethod(windowId, method, arguments)
+          .then<void>((_) {}, onError: (Object _) {}));
+    },
+  );
 
   @override
   Future<void> open(RemoteFilesBinding? remote) async {
@@ -141,7 +148,7 @@ class OsFileManagerWindowLauncher implements FileManagerWindowLauncher {
         _window = null;
         return null;
       default:
-        return _proxy.handle(call);
+        return _proxy.handle(call, fromWindowId: fromWindowId);
     }
   }
 

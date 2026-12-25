@@ -401,8 +401,12 @@ FileTransferSender::~FileTransferSender() {
 }
 
 Status FileTransferSender::Offer(const std::string& path, FileDirection direction,
-                                 std::uint64_t resume_from) {
+                                 std::uint64_t resume_from, const std::string& target_dir,
+                                 const std::string& name_override) {
   if (state_ != State::Idle) {
+    return Status::InvalidArgument;
+  }
+  if (!name_override.empty() && !IsSafeFileName(name_override)) {
     return Status::InvalidArgument;
   }
   const fs::path source = PathFromUtf8(path);
@@ -429,7 +433,7 @@ Status FileTransferSender::Offer(const std::string& path, FileDirection directio
 
   transfer_id_ = std::move(transfer_id);
   path_ = path;
-  name_ = PathToUtf8(source.filename());
+  name_ = name_override.empty() ? PathToUtf8(source.filename()) : name_override;
   size_ = size;
   sha256_hex_ = hex;
   sha256_bytes_.assign(digest.begin(), digest.end());
@@ -446,6 +450,7 @@ Status FileTransferSender::Offer(const std::string& path, FileDirection directio
   offer.sha256 = sha256_bytes_;
   // 只作提示：接不认可由接收端在 file_accept 里说（它才知道自己的 .part 有多长）。
   offer.resume_from = resume_from <= size_ ? resume_from : 0;
+  offer.target_dir = target_dir;
 
   const std::string body = protocol::EncodeFileOffer(offer);
   // offer 走 Reliable：它必须排在本次传输的块之前，而 File 类在队列里排在 Reliable 之后。
@@ -459,6 +464,26 @@ Status FileTransferSender::Offer(const std::string& path, FileDirection directio
   }
   state_ = State::Offering;
   return Status::Ok;
+}
+
+void FileTransferSender::Reset() {
+  if (active()) {
+    return;
+  }
+  if (file_.is_open()) {
+    file_.close();
+  }
+  state_ = State::Idle;
+  transfer_id_.clear();
+  path_.clear();
+  name_.clear();
+  size_ = 0;
+  sha256_hex_.clear();
+  sha256_bytes_.clear();
+  next_offset_ = 0;
+  credit_from_ = 0;
+  credit_window_ = 0;
+  stats_ = FileSendStats{};
 }
 
 void FileTransferSender::OnAccept(const protocol::FileAccept& accept) {

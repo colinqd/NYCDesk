@@ -918,3 +918,46 @@ TEST(file_transfer_unwritable_receive_dir_reports_the_cause) {
   CHECK(result.error.find(directory) != std::string::npos);
   CHECK(result.error.find("NoSpace") == std::string::npos);
 }
+
+// 发送端的 target_dir / name_override 必须真的进 file_offer：接收端的落点与重命名都只认
+// offer 里的字段，发送端漏填时接收端会「校验通过但落到默认目录」。
+TEST(file_transfer_sender_offer_carries_target_dir_and_name) {
+  TempDirectory temp("offer-target");
+  const std::string source = temp.string() + "/notes.txt";
+  CHECK(nycdesk::test::WriteRawFile(fs::u8path(source), "hello target_dir"));
+  FakeClock clock;
+  CollectSink sink;
+  FileTransferSender sender(sink, clock);
+  CHECK(nycdesk::IsOk(
+      sender.Offer(source, nycdesk::session::FileDirection::ClientToHost, 0, "project/sub",
+                   "notes (1).txt")));
+  const std::vector<CollectSink::Item> items = sink.Take();
+  CHECK_EQ(items.size(), static_cast<std::size_t>(1));
+  nycdesk::protocol::FileOffer offer{};
+  CHECK(nycdesk::protocol::DecodeFileOffer(items.front().body, &offer));
+  CHECK_EQ(offer.target_dir, std::string("project/sub"));
+  CHECK_EQ(offer.name, std::string("notes (1).txt"));
+  // 非法 name_override（带路径成分）在发 offer 之前就拒绝，不把攻击尝试送上 wire。
+  FileTransferSender second(sink, clock);
+  CHECK(second.Offer(source, nycdesk::session::FileDirection::ClientToHost, 0, "",
+                     "../evil.txt") == Status::InvalidArgument);
+  CHECK(sink.Take().empty());
+}
+
+// 会话内文件族只有一个发送器（桥在 Attach 时建一次）：一次传输结束后必须能 Reset 回
+// Idle，否则同一会话里的第二次发送会以 InvalidArgument 失败（目录逐文件上传会撞上）。
+TEST(file_transfer_sender_reset_allows_next_offer) {
+  TempDirectory temp("sender-reset");
+  const std::string source = temp.string() + "/again.txt";
+  CHECK(nycdesk::test::WriteRawFile(fs::u8path(source), "again"));
+  FakeClock clock;
+  CollectSink sink;
+  FileTransferSender sender(sink, clock);
+  CHECK(nycdesk::IsOk(sender.Offer(source, nycdesk::session::FileDirection::ClientToHost)));
+  sender.Cancel("test");
+  CHECK(!sender.active());
+  CHECK(sender.Offer(source, nycdesk::session::FileDirection::ClientToHost) ==
+        Status::InvalidArgument);
+  sender.Reset();
+  CHECK(nycdesk::IsOk(sender.Offer(source, nycdesk::session::FileDirection::ClientToHost)));
+}

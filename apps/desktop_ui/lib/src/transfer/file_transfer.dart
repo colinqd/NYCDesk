@@ -408,6 +408,28 @@ class FileTransferController extends ChangeNotifier {
     ));
   }
 
+  /// 把外部（文件管理器）发起的传输挂进这条队列：控制面板能看到同一条进度与结局。
+  ///
+  /// 只挂一条「进行中」的壳：真实字节由网关的 progress 流按同一个 id 推上来，
+  /// 这里不编进度，也不替它决定结局。
+  void trackExternal({
+    required String id,
+    required String fileName,
+    required int totalBytes,
+    required TransferDirection direction,
+  }) {
+    if (_disposed || _find(id) != null) {
+      return;
+    }
+    _add(FileTransferEntry(
+      id: id,
+      fileName: fileName,
+      totalBytes: totalBytes,
+      direction: direction,
+      state: TransferState.running,
+    ));
+  }
+
   Future<void> accept(String id, {required String directory}) async {
     await gateway.accept(id, directory: directory);
     if (_disposed) {

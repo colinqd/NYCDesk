@@ -93,6 +93,31 @@ abstract interface class TransferChannel {
   bool transferResume(int id);
 }
 
+/// 跨机复制双向补齐（v1.28）需要的原生面：上传到指定目录 + 请求远端文件。
+///
+/// 单独抽出来而不是往 [TransferChannel] 加方法：老 DLL 没有这两个导出，而
+/// [TransferChannel] 的现有实现（含测试替身）不该被迫实现一对永远用不上的方法。
+/// 文件管理器只依赖这一面，控制面板仍只依赖 [TransferChannel]。
+abstract interface class RemoteTransferChannel {
+  bool get transferAvailable;
+  Stream<FfiTransferEvent> get transferEvents;
+
+  /// 上传到被控端 [targetDir]（相对被控端允许的根；空串 = 默认接收目录），
+  /// [name] 是落盘文件名（空串 = 源文件基名）。返回原生事件 id；0 = 没接单。
+  int transferSendTo(String path, String targetDir, String name);
+
+  /// 请求被控端把 [path] 推给本端；[offset] 是接收端已有的字节数（0 = 从头）。
+  /// 返回 0 = 已排队；非 0 = 入队失败（错误码）。
+  int fileGet(String path, int offset);
+
+  int transferAccept(int id, String directory);
+  int transferReject(int id);
+  int transferCancel(int id);
+
+  bool get transferSupportsSendTo;
+  bool get fileGetSupported;
+}
+
 /// 把原生事件翻成界面层认得的事实（[FileTransferGateway]）。
 ///
 /// id 在原生是 `int`、在界面层是 `String`：转换只在这一个地方做，

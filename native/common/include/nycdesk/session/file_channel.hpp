@@ -150,7 +150,10 @@ class FileChannelSession {
   bool RejectOffer(std::string_view transfer_id, protocol::FileRejectReason reason);
 
   // 发起一次发送。返回 Busy = 并行任务已满（调用方应当告诉用户"等一条传完"）。
-  Status Offer(const std::string& path, FileDirection direction, std::uint64_t resume_from = 0);
+  // remote_dir / offer_name 语义见 FileTransferSender::Offer（上传落点与冲突重命名）。
+  Status Offer(const std::string& path, FileDirection direction, std::uint64_t resume_from = 0,
+               const std::string& remote_dir = std::string(),
+               const std::string& offer_name = std::string());
   // 按任务 ID 取消/暂停/继续。返回 false = 没有这条任务（或它已经结束）。
   bool Cancel(std::string_view transfer_id, std::string_view reason);
   bool Pause(std::string_view transfer_id);
@@ -351,7 +354,9 @@ class FileChannelClient {
   bool failed() const { return failed_.load(); }
   std::string error() const;
 
-  Status Offer(const std::string& path, std::uint64_t resume_from = 0);
+  Status Offer(const std::string& path, std::uint64_t resume_from = 0,
+               const std::string& target_dir = std::string(),
+               const std::string& name_override = std::string());
   bool Cancel(std::string_view transfer_id);
   bool Pause(std::string_view transfer_id);
   bool Resume(std::string_view transfer_id);
@@ -374,12 +379,15 @@ class FileChannelClient {
     Kind kind{Kind::kSend};
     std::string text;
     std::string directory;
+    std::string target_dir;
+    std::string name;
     std::uint64_t offset{0};
   };
 
   void Run();
   void EnqueueRequest(Request::Kind kind, std::string text, std::uint64_t offset = 0,
-                      std::string directory = {});
+                      std::string directory = {}, std::string target_dir = {},
+                      std::string name = {});
   void DrainRequests(FileChannelSession& session);
   void PublishStatus(const FileTask& task);
 

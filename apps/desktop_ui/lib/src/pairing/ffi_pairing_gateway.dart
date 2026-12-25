@@ -11,6 +11,7 @@ import '../../native/relative_pointer.dart';
 import '../../native/texture_registrar.dart';
 import '../session/remote_cursor.dart';
 import '../transfer/file_manager_ffi.dart' show FileManagerChannel;
+import '../transfer/file_transfer_ffi.dart' show RemoteTransferChannel;
 import 'pairing_gateway.dart';
 
 /// 生产网关：把配对请求交给 `nycdesk_ffi.dll`，轮询既有会话线程的结束状态。
@@ -39,6 +40,12 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
   /// 文件管理通道：老 DLL 没有那套导出时是 null（`FfiFileManager.supported` 为 false）。
   @override
   FileManagerChannel? get fileManagerChannel => native.fileManagerChannel;
+
+  /// 跨机复制通道：只有 FFI 实现同时实现 [RemoteTransferChannel] 时才有；
+  /// 测试替身与老 DLL 都拿不到（界面据此把跨机复制保持灰）。
+  @override
+  RemoteTransferChannel? get transferChannel =>
+      native is RemoteTransferChannel ? native as RemoteTransferChannel : null;
   final NativeTextureRegistrar textureRegistrar;
   final int textureWidth;
   final int textureHeight;

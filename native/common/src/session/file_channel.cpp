@@ -220,7 +220,8 @@ void FileChannelSession::set_target_resolver(FileTransferReceiver::TargetResolve
 }
 
 Status FileChannelSession::Offer(const std::string& path, FileDirection direction,
-                                 std::uint64_t resume_from) {
+                                 std::uint64_t resume_from, const std::string& remote_dir,
+                                 const std::string& offer_name) {
   if (shutting_down_) {
     return Status::InvalidArgument;
   }
@@ -270,7 +271,7 @@ Status FileChannelSession::Offer(const std::string& path, FileDirection directio
       }
     }
   });
-  const Status offered = raw->sender->Offer(path, direction, resume_from);
+  const Status offered = raw->sender->Offer(path, direction, resume_from, remote_dir, offer_name);
   if (!IsOk(offered)) {
     return offered;
   }
@@ -1451,21 +1452,25 @@ std::string FileChannelClient::error() const {
 }
 
 void FileChannelClient::EnqueueRequest(Request::Kind kind, std::string text,
-                                       std::uint64_t offset, std::string directory) {
+                                       std::uint64_t offset, std::string directory,
+                                       std::string target_dir, std::string name) {
   std::lock_guard<std::mutex> lock(mutex_);
   Request request;
   request.kind = kind;
   request.text = std::move(text);
   request.offset = offset;
   request.directory = std::move(directory);
+  request.target_dir = std::move(target_dir);
+  request.name = std::move(name);
   requests_.push_back(std::move(request));
 }
 
-Status FileChannelClient::Offer(const std::string& path, std::uint64_t resume_from) {
+Status FileChannelClient::Offer(const std::string& path, std::uint64_t resume_from,
+                                const std::string& target_dir, const std::string& name_override) {
   if (!connected_.load()) {
     return Status::IoError;
   }
-  EnqueueRequest(Request::Kind::kSend, path, resume_from);
+  EnqueueRequest(Request::Kind::kSend, path, resume_from, {}, target_dir, name_override);
   return Status::Ok;
 }
 
@@ -1670,7 +1675,7 @@ void FileChannelClient::DrainRequests(FileChannelSession& session) {
     switch (request.kind) {
       case Request::Kind::kSend: {
         const Status offered = session.Offer(request.text, FileDirection::ClientToHost,
-                                             request.offset);
+                                             request.offset, request.target_dir, request.name);
         if (!IsOk(offered)) {
           std::fprintf(stderr, "client: 文件通道发起发送失败（%s）\n", StatusName(offered));
         }
