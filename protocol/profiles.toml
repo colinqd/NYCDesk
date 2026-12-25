@@ -8,6 +8,8 @@
 # 11 个字段（缺一即 schema 校验失败，顺序无意义，生成器按类型表固定映射）：
 #   max_width / max_height / fps / bitrate_kbps / codec_pref[] / chroma /
 #   input_mode / capture_default / use_udp / keyframe_interval / req_keyframe_on_gap
+# use_udp 是**保留未实现**字段：媒体当前只走 TCP（无 UDP 承载），没有任何消费者；
+# 保留在表里是为了不升 schema_rev（与 protocol.toml 的 session.config.use_udp 同口径）。
 #
 # P0 口径：两 profile 都是 1080p30「可读可用」；CAD 的 1440p60 / 4K / 4:4:4 属 P2 优化目标，
 # 这里先把 4:4:4 与相对鼠标作为 CAD 的**默认请求值**，硬件不足时按降级链回落（不报错退出）。
@@ -35,7 +37,7 @@ codec_pref = ["h264", "h265"]
 chroma = "Yuv420"
 input_mode = "Absolute"
 capture_default = "wgc_display"
-use_udp = true
+use_udp = true  # 保留未实现（媒体当前走 TCP）
 keyframe_interval = 60
 req_keyframe_on_gap = true
 
@@ -48,6 +50,6 @@ codec_pref = ["h265", "h264"]
 chroma = "Yuv444"
 input_mode = "Relative"
 capture_default = "wgc_display"
-use_udp = true
+use_udp = true  # 保留未实现（媒体当前走 TCP）
 keyframe_interval = 30
 req_keyframe_on_gap = true

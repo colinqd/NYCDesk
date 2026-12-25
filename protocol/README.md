@@ -45,7 +45,7 @@ protocol/
 | 文件管理器 | 48–49 | `file_list`（列远端目录，请求/应答共用，`reply` 判别）/ `file_get`（请求下载一份；字节仍走 26–31） |
 | 文件管理器写操作 | 50–57 | `file_mkdir` / `file_delete` / `file_move` / `file_rename` / `file_stat` / `file_copy_start` / `file_copy_progress` / `file_copy_done`（schema_rev 31） |
 | 锁屏画面共享 | 58 | `lock_share_state`（schema_rev 32） |
-| 独立文件通道 | 59–64 | `file_channel` / `file_channel_hello` / `file_channel_ready` / `file_resume` / `file_task_status` / `file_task_control`（schema_rev 33） |
+| 独立文件通道 | 59–64 | `file_channel` / `file_channel_hello` / `file_channel_ready` / `file_resume`（保留未实现）/ `file_task_status` / `file_task_control`（schema_rev 33） |
 | 剪贴板 | 65–67 | `clipboard` / `clipboard_get` / `clipboard_data`（schema_rev 34） |
 | 信令 | 101–115 | `register` / `lookup` / `connect` / `candidate` / `relay` / `ping` / `error` + 5 条 reply + `punch_offer` / `punch_reply` / `peer_state` |
 
@@ -134,7 +134,7 @@ C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderS
 | `chroma` | `Yuv420` | `Yuv444` | CAD 4:4:4 为**请求值**，硬件不足按降级链回落 |
 | `input_mode` | `Absolute` | `Relative` | CAD 用相对鼠标（SolidWorks 旋转/缩放） |
 | `capture_default` | `wgc_display` | `wgc_display` | 默认全桌面捕获 |
-| `use_udp` | true | true | |
+| `use_udp` | true | true | 保留未实现（媒体当前走 TCP） |
 | `keyframe_interval` | 60 | 30 | |
 | `req_keyframe_on_gap` | true | true | 帧间隔超阈值立即请求关键帧 |
 
@@ -169,6 +169,9 @@ C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderS
 **断点续传**：接收端写 `<目标名>.part`；同名 offer 再来时用 `.part` 的字节数作为
 `file_accept.resume_from`，发送端从那里继续。失败/取消删除 `.part`；进程被杀留下的
 `.part` 会被下一次同名 offer 续上（进程内状态不持久化，续传依据是磁盘上的半成品）。
+
+**跨会话自动续传（`file_resume`，id 62）保留未实现**：native 会话不发送也不处理，不排期；
+续传只靠同名 offer 与磁盘上的 `.part`（见 `native/common/include/nycdesk/session/file_channel.hpp`）。
 
 **安全边界**：`name` 只允许基名（路径成分、控制字符、Windows 设备名一律拒绝）；落盘目录
 由接收端决定，默认 `<用户下载目录>/NYCDesk`；重名走 ` (1)`/` (2)` 后缀，绝不覆盖；收到

@@ -211,13 +211,11 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/crypto/bignum_vendor.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/random.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/sha2.cpp
-  ${NYCDESK_COMMON_DIR}/src/crypto/kdf.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/srp6a.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/pin_store.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/session_pin.cpp
-  # P1-4 加固：原子写/ACL（secure_file）与 verifier 落盘（verifier_store）也在产品构建里编。
+  # P1-4 加固：原子写/ACL（secure_file）也在产品构建里编。
   ${NYCDESK_COMMON_DIR}/src/crypto/secure_file.cpp
-  ${NYCDESK_COMMON_DIR}/src/crypto/verifier_store.cpp
   # 设备标识派生（device_id / 日志用短指纹）：纯字符串，两端同一份；
   # host/client 的 main 直接调它，缺这一行同样是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/platform/device_identity_common.cpp
@@ -381,7 +379,7 @@ target_link_libraries(nycdesk_win_media
     # ncrypt：设备身份要的是**持久密钥容器**（私钥留在每用户密钥库里、导出策略 0），
     # BCrypt 的非持久句柄做不到这一点。
     ncrypt
-    # advapi32：pin/verifier 文件的显式 DACL（P1-4，common/src/crypto/secure_file.cpp）。
+    # advapi32：pin 文件的显式 DACL（P1-4，common/src/crypto/secure_file.cpp）。
     advapi32
     # d3dcompiler：W2.1 的 NV12 → BGRA 着色器在运行期编译（common 没有 NV12→BGRA 的
     # CPU 实现，也不应该为平台层加一份私有的色彩公式）。

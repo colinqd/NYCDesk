@@ -1348,7 +1348,7 @@ enum class MsgID : std::uint16_t {
   FileChannelHello = 60,
   // FILE_CHANNEL_READY：令牌校验结果（ok=false 时被控端随即断链）
   FileChannelReady = 61,
-  // FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）
+  // FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）；保留未实现：native 会话不发送也不处理，不排期
   FileResume = 62,
   // FILE_TASK_STATUS：一条传输任务的实时状态（变化即推 + 心跳兜底）
   FileTaskStatus = 63,

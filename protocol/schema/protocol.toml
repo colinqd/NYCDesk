@@ -366,6 +366,9 @@ protocol_version = 2
 #   还有任务（文件路径、sha256、已发偏移），接收端手里还有 .part。重新走一次 offer 会把
 #   "这是一次新传输"和"这是上一次的继续"混成同一条路径，而两者的失败处置不同（前者要用户
 #   重新确认，后者不该再问一次）。file_resume 让"继续"成为一个显式动作。
+# 现状（2026-12-25 拍板）：file_resume 是**保留未实现**的消息 —— native 会话不发送也不处理
+#   （见 native/common/include/nycdesk/session/file_channel.hpp），跨会话自动续传不排期；
+#   同名文件重发时仍靠接收端 .part 实际长度续传。
 # 为什么状态要单独一条消息：进度条、速率、暂停/继续、校验结果都是**用户判断要不要等**的
 #   依据。塞进 file_accept 的信用更新里会让"对端收了多少"与"这条任务现在是什么状态"变成
 #   同一件事，而暂停的任务仍然会发信用。
@@ -804,7 +807,8 @@ bitrate_kbps = { type = "u32", doc = "目标码率（kbps，CBR）" }
 codec = { type = "enum:Codec", doc = "首选编码器" }
 chroma = { type = "enum:Chroma", doc = "色度采样（CAD 可选 4:4:4）" }
 input_mode = { type = "enum:InputMode", doc = "输入模式：绝对坐标 / 相对鼠标" }
-use_udp = { type = "bool", doc = "媒体是否走 UDP（false 表示 TCP 承载）" }
+# 保留未实现：媒体当前只走 TCP（见 [constants] 的说明），本字段无消费者；保留 wire 字段以免升 schema_rev。
+use_udp = { type = "bool", doc = "保留未实现：媒体当前走 TCP，无 UDP 承载" }
 keyframe_interval = { type = "u16", doc = "关键帧间隔（帧数）" }
 
 [session.input]
@@ -2228,7 +2232,7 @@ message = { type = "string", doc = "人类可读补充说明；正常状态时�
 #   file_channel        —— expires_ms（本族唯一）
 #   file_channel_hello  —— token（文件通道上唯一带 token 的消息）
 #   file_channel_ready  —— max_tasks（本族唯一）
-#   file_resume         —— transfer_id + offset，且不带 crc32c（chunk 带）
+#   file_resume         —— transfer_id + offset，且不带 crc32c（chunk 带）；保留未实现
 #   file_task_status    —— transfer_id + state
 #   file_task_control   —— transfer_id + action
 # ---------------------------------------------------------------------------
@@ -2284,7 +2288,7 @@ message = { type = "string", doc = "ok=false 时的人类可读原因" }
 id = 62
 direction = "both"
 encoding = "json"
-doc = "FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）"
+doc = "FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）；保留未实现：native 会话不发送也不处理，不排期"
 
 [session.file_resume.fields]
 transfer_id = { type = "string", required = true, doc = "要续传的任务" }
