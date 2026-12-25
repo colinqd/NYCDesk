@@ -189,7 +189,6 @@ struct State {
   // 安全 Present 完当前帧，析构交给 deleter，绝不出现 use-after-free。
   std::shared_ptr<VideoRenderer> renderer{nullptr};  // 实例拥有的纹理渲染器
   int64_t texture_token{0};
-  int64_t engine_texture_id{0};
   // 落帧回调的 ctx（见 FrameEventCtx）。与渲染器同寿：纹理释放时一起摘掉。
   std::shared_ptr<FrameEventCtx> frame_event_ctx{nullptr};
   // 帧几何与帧级失败：FRAME_READY / FRAME_FAILED 的 payload 都指向这里的固定缓冲。
@@ -491,7 +490,6 @@ void ReleaseTexture(State* state) noexcept {
   // reset 只释放本实例持有的引用；会话线程若已复制一份，析构会延后到那份结束。
   state->renderer.reset();
   state->texture_token = 0;
-  state->engine_texture_id = 0;
   state->frame_width = 0;
   state->frame_height = 0;
   state->texture_width = 0;
@@ -2213,12 +2211,12 @@ void nycdesk_texture_release(NycdeskInstance* instance) {
   }
 }
 
-int32_t nycdesk_texture_set_engine_id(NycdeskInstance* instance, int64_t engine_texture_id) {
+int32_t nycdesk_texture_set_engine_id(NycdeskInstance* instance, int64_t /*engine_texture_id*/) {
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
-  std::lock_guard<std::mutex> lock(instance->state->mutex);
-  instance->state->engine_texture_id = engine_texture_id;
+  // no-op：FFI 不消费引擎纹理 id —— 纹理 token 才是 Dart 侧句柄，引擎 id 由 runner 的
+  // RegisterTexture 返回给 Dart。保留导出只为 ABI 兼容，旧调用方仍拿到 OK。
   return NYCDESK_OK;
 }
 

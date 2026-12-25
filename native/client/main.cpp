@@ -134,7 +134,6 @@ void PrintUsage() {
       "  --count <N>            发送并等回声 N 条（默认 1）\n"
       "  --timeout-ms <ms>      整轮超时（默认 15000）\n"
       "  --oversize             反证：发一条超上限消息，必须被本地拒收\n"
-      "  --print-state          打印通道统计\n"
       "  --display-id <n>       目标显示器 ID（0 = 主屏，默认）。给了就写进每条输入，并\n"
       "                         发一条 session.start(display_id) 请宿主换采集目标；id 不在\n"
       "                         对端屏表里时直接报错，不静默退回主屏\n"
@@ -786,10 +785,6 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--oversize") == 0) {
       config.oversize_probe = true;
-      continue;
-    }
-    if (std::strcmp(flag, "--print-state") == 0) {
-      config.print_state = true;
       continue;
     }
     if (std::strcmp(flag, "--display-id") == 0 && index + 1 < argc) {

@@ -86,7 +86,7 @@ echo "scene=$SCENE rate_kbps=$RATE_KBPS release_at=${RELEASE_AT}s receive_sec=${
   --settings-file "$(cygpath -w "$WORK/iso/host-settings.json")" \
   --require-code ABCD12 \
   --listen 127.0.0.1:0 --print-port \
-  --video --bitrate "$BITRATE" --fps 30 --print-state --echo-only \
+  --video --bitrate "$BITRATE" --fps 30 --echo-only \
   --stimulus-seq "$(cygpath -w "$SCENE")" \
   > "$WORK/host.log" 2>&1 &
 HOST_PID=$!
