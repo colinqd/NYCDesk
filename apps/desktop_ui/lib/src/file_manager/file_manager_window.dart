@@ -386,7 +386,8 @@ class _FileManagerWindowState extends State<FileManagerWindow> {
         selected > 0 &&
         active.available &&
         target.available &&
-        controller.remoteOps.available;
+        controller.remoteOps.available &&
+        controller.remoteOps.transferAvailable;
     final bool canLocalAction = idle && active.available && active.ops.available;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

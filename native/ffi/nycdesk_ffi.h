@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 27
+#define NYCDESK_FFI_VERSION_MINOR 28
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -65,8 +65,11 @@ extern "C" {
    两个字段（struct_size 校验会拒绝旧布局，不会越界写）。老导出一个都没动。
    v1.27：剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）。新增 §3.x 的
    nycdesk_clipboard_* 一组导出、NycdeskClipboardStatus 快照与
-   NYCDESK_EVENT_CLIPBOARD_STATE 事件；老导出与老事件一个都没动。 */
-#define NYCDESK_FFI_ABI 0x0001001B
+   NYCDESK_EVENT_CLIPBOARD_STATE 事件；老导出与老事件一个都没动。
+   v1.28：跨机复制双向补齐（schema_rev 30 的 file_offer.target_dir / file_get 接上 FFI）。
+   新增 nycdesk_transfer_send_to（上传到被控端指定目录）与 nycdesk_file_get（请求被控端
+   把远端文件推给本端）；老导出与老事件一个都没动。 */
+#define NYCDESK_FFI_ABI 0x0001001C
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -713,6 +716,23 @@ NYCDESK_FFI_API int32_t nycdesk_transfer_available(NycdeskInstance* instance);
 /* 发送本机文件。只入队，真正的网络动作在会话线程；结果经 FILE_* 事件回来。 */
 NYCDESK_FFI_API int32_t nycdesk_transfer_send(NycdeskInstance* instance, const char* path,
                                               uint32_t* out_id);
+/* v1.28：发送本机文件到被控端的指定目录（file_offer.target_dir）。
+   target_dir 是**相对被控端允许的根**的路径（'/' 分隔；空串 = 被控端默认接收目录）。
+   被控端用与 file_list 相同的根校验（拒 .. 逃逸与符号链接跳出），越界回 file_reject。
+   name 是落盘文件名（仅基名；空串 = 用 path 的基名）。冲突策略选了「重命名」时由调用方
+   给出新名字：接收端遇到同名只会自动加序号，不会覆盖，靠它才能落到用户看到的名字。
+   与 nycdesk_transfer_send 一样只入队；out_id 回填本次传输 id（与 FILE_* 事件同一个）。 */
+NYCDESK_FFI_API int32_t nycdesk_transfer_send_to(NycdeskInstance* instance, const char* path,
+                                                 const char* target_dir, const char* name,
+                                                 uint32_t* out_id);
+/* v1.28：请求被控端把远端一个文件推给本端（session.file_get）。
+   path 是相对被控端允许的根的路径；offset 是接收端已有的字节数（0 = 从头）。
+   成功时被控端回 file_offer（NYCDESK_EVENT_FILE_INCOMING），调用方再用
+   nycdesk_transfer_accept(id, directory) 落到本机用户选的目录；失败时经
+   NYCDESK_EVENT_FILE_RESULT（outcome=FAILED，detail 带 FILE_* 错误码）回来。
+   只入队；返回 NYCDESK_OK 表示请求已排队。 */
+NYCDESK_FFI_API int32_t nycdesk_file_get(NycdeskInstance* instance, const char* path,
+                                         uint64_t offset);
 /* 接受对端发来的文件：directory 是用户选的落盘**目录**（重名自动加 " (1)"）。 */
 NYCDESK_FFI_API int32_t nycdesk_transfer_accept(NycdeskInstance* instance, uint32_t id,
                                                 const char* directory);

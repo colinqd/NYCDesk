@@ -8,13 +8,20 @@
 //      界面据此把「复制到对侧 / 移动到对侧」保持灰。
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/protocol/gen/messages_gen.dart' as gen;
 import 'package:nycdesk_desktop_ui/src/file_manager/file_ops.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_source.dart';
+import 'package:nycdesk_desktop_ui/src/file_manager/local_paths.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/remote_files_ffi.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_manager_ffi.dart' as ffi;
+import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
+import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ffi.dart';
+
+import 'support/file_manager_fakes.dart';
+import 'support/transfer_fakes.dart';
 
 /// 假通道：记录收到什么，按调用方要求回什么（同步回事件也算一种，专门验「登记在前」）。
 class FakeChannel implements ffi.FileOpsChannel {
@@ -36,6 +43,12 @@ class FakeChannel implements ffi.FileOpsChannel {
   /// 下一次请求要回的事件；空 = 不回（验超时）。
   ffi.FfiFileOpEvent? nextReply;
 
+  /// true = mkdir/delete 按请求内容自动回一条成功应答（目录传输要连发多条动作）。
+  bool autoReply = false;
+
+  /// 按路径给不同的列目录应答（目录递归要列多级）。
+  final Map<String, ffi.FfiFileOpEvent> listReplies = <String, ffi.FfiFileOpEvent>{};
+
   void emit(ffi.FfiFileOpEvent event) => _events.add(event);
 
   int _reply() {
@@ -50,18 +63,37 @@ class FakeChannel implements ffi.FileOpsChannel {
   @override
   int list(String path, {String pageToken = ''}) {
     calls.add('list:$path:${pageToken.isEmpty ? '-' : pageToken}');
+    final ffi.FfiFileOpEvent? perPath = listReplies[path];
+    if (perPath != null) {
+      _events.add(perPath);
+      return 0;
+    }
     return _reply();
   }
 
   @override
   int mkdir(String path, {bool parents = false}) {
-    calls.add('mkdir:$path');
+    calls.add('mkdir:$path${parents ? ':parents' : ''}');
+    if (autoReply) {
+      _events.add(ffi.FfiFileOpEvent(
+        ffi.FileOpKind.mkdir,
+        gen.FileMkdir(path: path, parents: parents, reply: true, ok: true),
+      ));
+      return 0;
+    }
     return _reply();
   }
 
   @override
   int delete(String path, {bool recursive = false}) {
     calls.add('delete:$path:${recursive ? 'recursive' : 'file'}');
+    if (autoReply) {
+      _events.add(ffi.FfiFileOpEvent(
+        ffi.FileOpKind.delete,
+        gen.FileDelete(path: path, recursive: recursive, reply: true, ok: true),
+      ));
+      return 0;
+    }
     return _reply();
   }
 
@@ -116,6 +148,93 @@ ffi.FfiFileOpEvent listReply({
         message: message,
       ),
     );
+
+/// 假的原生传输通道：记录发出的请求，事件由用例按需推（进度/结局/offer）。
+class FakeTransferChannel implements RemoteTransferChannel {
+  FakeTransferChannel({
+    this.availableValue = true,
+    this.supportsSendTo = true,
+    this.fileGetOk = true,
+  });
+
+  bool availableValue;
+  bool supportsSendTo;
+  bool fileGetOk;
+
+  final StreamController<FfiTransferEvent> _events =
+      StreamController<FfiTransferEvent>.broadcast();
+
+  @override
+  Stream<FfiTransferEvent> get transferEvents => _events.stream;
+
+  @override
+  bool get transferAvailable => availableValue;
+
+  @override
+  bool get transferSupportsSendTo => supportsSendTo;
+
+  @override
+  bool get fileGetSupported => fileGetOk;
+
+  final List<String> sent = <String>[];
+  final List<String> gets = <String>[];
+  final List<String> acceptedDirs = <String>[];
+  final List<String> rejectedIds = <String>[];
+  final List<String> cancelledIds = <String>[];
+  int nextId = 1;
+  bool autoCompleteSends = false;
+  bool failNextSend = false;
+
+  void emit(FfiTransferEvent event) => _events.add(event);
+
+  @override
+  int transferSendTo(String path, String targetDir, String name) {
+    if (failNextSend) {
+      failNextSend = false;
+      return 0;
+    }
+    final int id = nextId++;
+    sent.add('$path|$targetDir|$name');
+    if (autoCompleteSends) {
+      scheduleMicrotask(() {
+        emit(FfiTransferEvent(
+          id: id,
+          incoming: false,
+          outgoing: true,
+          total: 10,
+          transferred: 10,
+          outcome: TransferOutcome.sent.index,
+          name: name,
+        ));
+      });
+    }
+    return id;
+  }
+
+  @override
+  int fileGet(String path, int offset) {
+    gets.add('$path|$offset');
+    return 0;
+  }
+
+  @override
+  int transferAccept(int id, String directory) {
+    acceptedDirs.add('$id|$directory');
+    return 0;
+  }
+
+  @override
+  int transferReject(int id) {
+    rejectedIds.add('$id');
+    return 0;
+  }
+
+  @override
+  int transferCancel(int id) {
+    cancelledIds.add('$id');
+    return 0;
+  }
+}
 
 void main() {
   late FakeChannel channel;
@@ -300,6 +419,395 @@ void main() {
     expect(files.source.available, isFalse);
     expect(files.source.unavailableReason, contains('连上会话'));
     expect(files.ops.available, isFalse);
+  });
+
+
+  test('跨机复制可用性：v1.28 两条导出与文件通道都在才可用，缺一个就保持灰', () {
+    final FakeTransferChannel transfer = FakeTransferChannel();
+    final FfiRemoteFiles withTransfer = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(withTransfer.dispose);
+    expect(withTransfer.ops.transferAvailable, isTrue);
+    expect(withTransfer.ops.transferUnavailableReason, isNull);
+
+    transfer.supportsSendTo = false;
+    expect(withTransfer.ops.transferAvailable, isFalse);
+    expect(withTransfer.ops.transferUnavailableReason, contains('file_get'));
+    transfer.supportsSendTo = true;
+    transfer.fileGetOk = false;
+    expect(withTransfer.ops.transferAvailable, isFalse);
+    transfer.fileGetOk = true;
+    transfer.availableValue = false;
+    expect(withTransfer.ops.transferAvailable, isFalse);
+  });
+
+  test('本机→被控端单文件：transferSendTo 带目标目录与落盘名，进度与结局回到 onBytes', () async {
+    final Directory temp = Directory.systemTemp.createTempSync('nycd416-send-');
+    addTearDown(() {
+      if (temp.existsSync()) {
+        temp.deleteSync(recursive: true);
+      }
+    });
+    final String source = localJoin(temp.path, 'a.txt');
+    File(source).writeAsStringSync('hello');
+    final FakeTransferChannel transfer = FakeTransferChannel();
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    final List<String> progress = <String>[];
+    final Future<void> sending = receiveToRemote(
+      files.ops,
+      localPath: source,
+      directory: 'docs',
+      name: 'renamed.txt',
+      onBytes: (int done, int total) => progress.add('$done/$total'),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(transfer.sent.single, '$source|docs|renamed.txt');
+    transfer.emit(const FfiTransferEvent(
+      id: 1,
+      incoming: false,
+      outgoing: true,
+      total: 5,
+      transferred: 4,
+      outcome: 0,
+      name: 'renamed.txt',
+    ));
+    transfer.emit(const FfiTransferEvent(
+      id: 1,
+      incoming: false,
+      outgoing: true,
+      total: 5,
+      transferred: 5,
+      outcome: 1,
+      name: 'renamed.txt',
+    ));
+    await sending;
+    expect(progress, <String>['4/5', '5/5']);
+  });
+
+  test('本机→被控端覆盖：先删远端同名再上传', () async {
+    final Directory temp = Directory.systemTemp.createTempSync('nycd416-overwrite-');
+    addTearDown(() {
+      if (temp.existsSync()) {
+        temp.deleteSync(recursive: true);
+      }
+    });
+    final String source = localJoin(temp.path, 'a.txt');
+    File(source).writeAsStringSync('hello');
+    channel.autoReply = true;
+    final FakeTransferChannel transfer = FakeTransferChannel()..autoCompleteSends = true;
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    await receiveToRemote(
+      files.ops,
+      localPath: source,
+      directory: 'docs',
+      name: 'a.txt',
+      policy: ConflictPolicy.overwrite,
+    );
+    expect(channel.calls, <String>['delete:docs/a.txt:recursive']);
+    expect(transfer.sent.single, '$source|docs|a.txt');
+  });
+
+  test('本机→被控端目录：先建远端目录树再逐文件上传', () async {
+    final Directory temp = Directory.systemTemp.createTempSync('nycd416-upload-');
+    addTearDown(() {
+      if (temp.existsSync()) {
+        temp.deleteSync(recursive: true);
+      }
+    });
+    File(localJoin(temp.path, 'a.txt')).writeAsStringSync('aaa');
+    Directory(localJoin(temp.path, 'sub')).createSync();
+    File(localJoin(localJoin(temp.path, 'sub'), 'b.txt')).writeAsStringSync('bbbb');
+    channel.autoReply = true;
+    final FakeTransferChannel transfer = FakeTransferChannel()..autoCompleteSends = true;
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    final List<String> progress = <String>[];
+    await receiveToRemote(
+      files.ops,
+      localPath: temp.path,
+      isDirectory: true,
+      name: 'tree',
+      onBytes: (int done, int total) => progress.add('$done/$total'),
+    );
+    expect(
+      channel.calls.where((String call) => call.startsWith('mkdir:')).toList(),
+      <String>['mkdir:tree:parents', 'mkdir:tree/sub:parents'],
+    );
+    expect(
+      transfer.sent.map((String entry) => entry.split('|').sublist(1).join('|')).toSet(),
+      <String>{'tree|a.txt', 'tree/sub|b.txt'},
+    );
+    expect(progress.last, '7/7');
+  });
+
+  test('本机→被控端目录失败：清理已建的远端根目录', () async {
+    final Directory temp = Directory.systemTemp.createTempSync('nycd416-fail-');
+    addTearDown(() {
+      if (temp.existsSync()) {
+        temp.deleteSync(recursive: true);
+      }
+    });
+    File(localJoin(temp.path, 'a.txt')).writeAsStringSync('aaa');
+    channel.autoReply = true;
+    final FakeTransferChannel transfer = FakeTransferChannel()..failNextSend = true;
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    await expectLater(
+      receiveToRemote(files.ops, localPath: temp.path, isDirectory: true, name: 'tree'),
+      throwsA(isA<FileOpError>()),
+    );
+    expect(channel.calls, contains('delete:tree:recursive'));
+  });
+
+  test('被控端→本机单文件：file_get 后按 offer 认领并 accept，进度与落盘路径回来', () async {
+    final Directory temp = Directory.systemTemp.createTempSync('nycd416-download-');
+    addTearDown(() {
+      if (temp.existsSync()) {
+        temp.deleteSync(recursive: true);
+      }
+    });
+    final FakeTransferChannel transfer = FakeTransferChannel();
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    final List<String> progress = <String>[];
+    final Future<void> downloading = sendToLocal(
+      files.ops,
+      path: 'docs/report.txt',
+      localDirectory: temp.path,
+      name: 'report.txt',
+      onBytes: (int done, int total) => progress.add('$done/$total'),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(transfer.gets.single, 'docs/report.txt|0');
+    transfer.emit(const FfiTransferEvent(
+      id: 7,
+      incoming: false,
+      outgoing: false,
+      total: 0,
+      transferred: 0,
+      outcome: 0,
+      name: 'report.txt',
+    ));
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      files.claimIncoming(const IncomingFileRequest(
+        id: '7',
+        fileName: 'report.txt',
+        totalBytes: 12,
+        peerName: '被控端',
+      )),
+      isTrue,
+    );
+    transfer.emit(const FfiTransferEvent(
+      id: 7,
+      incoming: true,
+      outgoing: false,
+      total: 12,
+      transferred: 0,
+      outcome: 0,
+      name: 'report.txt',
+      peer: '被控端',
+    ));
+    await Future<void>.delayed(Duration.zero);
+    expect(transfer.acceptedDirs.single, '7|${temp.path}');
+    transfer.emit(const FfiTransferEvent(
+      id: 7,
+      incoming: false,
+      outgoing: false,
+      total: 12,
+      transferred: 5,
+      outcome: 0,
+      name: 'report.txt',
+    ));
+    transfer.emit(FfiTransferEvent(
+      id: 7,
+      incoming: false,
+      outgoing: false,
+      total: 12,
+      transferred: 12,
+      outcome: TransferOutcome.received.index,
+      name: 'report.txt',
+      path: localJoin(temp.path, 'report.txt'),
+    ));
+    await downloading;
+    expect(progress, <String>['5/12', '12/12']);
+    expect(
+      files.claimIncoming(const IncomingFileRequest(
+        id: '7',
+        fileName: 'report.txt',
+        totalBytes: 12,
+        peerName: '被控端',
+      )),
+      isFalse,
+    );
+  });
+
+  test('被控端→本机：file_get 失败回包翻成用户能做的下一步', () async {
+    final FakeTransferChannel transfer = FakeTransferChannel();
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    final Future<void> downloading = sendToLocal(
+      files.ops,
+      path: 'docs/missing.txt',
+      name: 'missing.txt',
+    );
+    await Future<void>.delayed(Duration.zero);
+    transfer.emit(const FfiTransferEvent(
+      id: 3,
+      incoming: false,
+      outgoing: false,
+      total: 0,
+      transferred: 0,
+      outcome: 3,
+      name: 'missing.txt',
+      detail: 'FILE_NOT_FOUND: no such file',
+    ));
+    await expectLater(downloading, throwsFileOpError('已经没有这个文件'));
+  });
+
+  test('被控端→本机：offer 到达前取消，不 accept 而是 cancel 请求', () async {
+    final FakeTransferChannel transfer = FakeTransferChannel();
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    bool cancelled = false;
+    final Future<void> downloading = sendToLocal(
+      files.ops,
+      path: 'docs/big.bin',
+      name: 'big.bin',
+      cancelled: () => cancelled,
+    );
+    await Future<void>.delayed(Duration.zero);
+    transfer.emit(const FfiTransferEvent(
+      id: 9,
+      incoming: false,
+      outgoing: false,
+      total: 0,
+      transferred: 0,
+      outcome: 0,
+      name: 'big.bin',
+    ));
+    await Future<void>.delayed(Duration.zero);
+    cancelled = true;
+    await expectLater(downloading, throwsA(isA<FileOpCancelled>()));
+    expect(transfer.cancelledIds, contains('9'));
+    expect(transfer.acceptedDirs, isEmpty);
+  });
+
+  test('被控端→本机目录：递归列远端、建本地目录、逐文件取回', () async {
+    final Directory temp = Directory.systemTemp.createTempSync('nycd416-tree-');
+    addTearDown(() {
+      if (temp.existsSync()) {
+        temp.deleteSync(recursive: true);
+      }
+    });
+    channel.listReplies['tree'] = listReply(
+      path: 'tree',
+      entries: <gen.FileEntry>[
+        const gen.FileEntry(name: 'sub', isDir: true),
+        const gen.FileEntry(name: 'a.txt', size: 3),
+      ],
+    );
+    channel.listReplies['tree/sub'] = listReply(
+      path: 'tree/sub',
+      entries: <gen.FileEntry>[const gen.FileEntry(name: 'b.txt', size: 4)],
+    );
+    final FakeTransferChannel transfer = FakeTransferChannel();
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    final List<String> progress = <String>[];
+    final Future<void> downloading = sendToLocal(
+      files.ops,
+      path: 'tree',
+      isDirectory: true,
+      localDirectory: temp.path,
+      name: 'tree',
+      onBytes: (int done, int total) => progress.add('$done/$total'),
+    );
+    Future<void> complete(int id, String name, String saved, int total) async {
+      transfer.emit(FfiTransferEvent(
+        id: id,
+        incoming: false,
+        outgoing: false,
+        total: 0,
+        transferred: 0,
+        outcome: 0,
+        name: name,
+      ));
+      await Future<void>.delayed(Duration.zero);
+      transfer.emit(FfiTransferEvent(
+        id: id,
+        incoming: true,
+        outgoing: false,
+        total: total,
+        transferred: 0,
+        outcome: 0,
+        name: name,
+      ));
+      await Future<void>.delayed(Duration.zero);
+      transfer.emit(FfiTransferEvent(
+        id: id,
+        incoming: false,
+        outgoing: false,
+        total: total,
+        transferred: total,
+        outcome: TransferOutcome.received.index,
+        name: name,
+        path: saved,
+      ));
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(transfer.gets, <String>['tree/a.txt|0']);
+    await complete(1, 'a.txt', localJoin(localJoin(temp.path, 'tree'), 'a.txt'), 3);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(transfer.gets, <String>['tree/a.txt|0', 'tree/sub/b.txt|0']);
+    await complete(
+      2,
+      'b.txt',
+      localJoin(localJoin(localJoin(temp.path, 'tree'), 'sub'), 'b.txt'),
+      4,
+    );
+    await downloading;
+    expect(Directory(localJoin(localJoin(temp.path, 'tree'), 'sub')).existsSync(), isTrue);
+    expect(progress.last, '7/7');
+  });
+
+  test('跨机复制挂进控制面板队列：上传开始就有一条进行中的记录', () async {
+    final Directory temp = Directory.systemTemp.createTempSync('nycd416-queue-');
+    addTearDown(() {
+      if (temp.existsSync()) {
+        temp.deleteSync(recursive: true);
+      }
+    });
+    final String source = localJoin(temp.path, 'a.txt');
+    File(source).writeAsStringSync('hello');
+    final FakeTransferChannel transfer = FakeTransferChannel();
+    final FfiRemoteFiles files = FfiRemoteFiles(channel, transfer: transfer);
+    addTearDown(files.dispose);
+    final FakeTransferGateway gateway = FakeTransferGateway();
+    final FileTransferController queue = FileTransferController(gateway: gateway);
+    addTearDown(queue.dispose);
+    files.attachTransferQueue(queue);
+    final Future<void> sending = receiveToRemote(
+      files.ops,
+      localPath: source,
+      name: 'a.txt',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(queue.entries.single.fileName, 'a.txt');
+    expect(queue.entries.single.direction, TransferDirection.send);
+    transfer.emit(const FfiTransferEvent(
+      id: 1,
+      incoming: false,
+      outgoing: true,
+      total: 10,
+      transferred: 10,
+      outcome: 1,
+      name: 'a.txt',
+    ));
+    await sending;
   });
 
 }

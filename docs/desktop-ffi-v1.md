@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 27`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；v1.21 经信令服务器连接 `nycdesk_connect_via_signaling` + `nycdesk_signaling_info` / `nycdesk_signaling_server` / `nycdesk_signaling_endpoint`（NYCD-178）；v1.22 光标状态快照 `nycdesk_cursor_state` / `nycdesk_cursor_pixels` + 声音与静音 `nycdesk_audio_*` / `nycdesk_host_audio_*` 一组导出 + `AUDIO_STATE` / `HOST_AUDIO_STATE` 两个事件（schema_rev 29，COL-255）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改；v1.23 `nycdesk_probe_signaling_pin`：信令服务器身份探测（COL-277），供 TOFU 用，不建会话；v1.24 `nycdesk_file_*` 一组导出 + `NYCDESK_EVENT_FILE_OP`：文件管理写操作（建目录/删除/移动/改名/批量 stat/复制进度），消息以生成 codec 的 JSON 交出；v1.25 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`（中继拒票自成一码，映射到协议里早就有的 `RELAY_REJECTED` / wire 26；NYCD-252 B5 的后续）；v1.26 独立文件通道（schema_rev 33，NYCD-328）：新增 `nycdesk_transfer_pause` / `nycdesk_transfer_resume` 两个导出，`NycdeskTransferInfo` 末尾追加 `rate_bps` / `paused` 两个字段（`struct_size` 校验会拒绝旧布局，不会越界写）；v1.27 剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）：新增 `nycdesk_clipboard_*` 一组导出、`NycdeskClipboardStatus` 快照与 `NYCDESK_EVENT_CLIPBOARD_STATE` 事件） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001001B`（v1.27） |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 28`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；v1.21 经信令服务器连接 `nycdesk_connect_via_signaling` + `nycdesk_signaling_info` / `nycdesk_signaling_server` / `nycdesk_signaling_endpoint`（NYCD-178）；v1.22 光标状态快照 `nycdesk_cursor_state` / `nycdesk_cursor_pixels` + 声音与静音 `nycdesk_audio_*` / `nycdesk_host_audio_*` 一组导出 + `AUDIO_STATE` / `HOST_AUDIO_STATE` 两个事件（schema_rev 29，COL-255）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改；v1.23 `nycdesk_probe_signaling_pin`：信令服务器身份探测（COL-277），供 TOFU 用，不建会话；v1.24 `nycdesk_file_*` 一组导出 + `NYCDESK_EVENT_FILE_OP`：文件管理写操作（建目录/删除/移动/改名/批量 stat/复制进度），消息以生成 codec 的 JSON 交出；v1.25 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`（中继拒票自成一码，映射到协议里早就有的 `RELAY_REJECTED` / wire 26；NYCD-252 B5 的后续）；v1.26 独立文件通道（schema_rev 33，NYCD-328）：新增 `nycdesk_transfer_pause` / `nycdesk_transfer_resume` 两个导出，`NycdeskTransferInfo` 末尾追加 `rate_bps` / `paused` 两个字段（`struct_size` 校验会拒绝旧布局，不会越界写）；v1.27 剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）：新增 `nycdesk_clipboard_*` 一组导出、`NycdeskClipboardStatus` 快照与 `NYCDESK_EVENT_CLIPBOARD_STATE` 事件；v1.28 跨机复制双向补齐（schema_rev 30 的 `file_offer.target_dir` / `file_get` 接上 FFI）：新增 `nycdesk_transfer_send_to`（上传到被控端指定目录 + 落盘名）与 `nycdesk_file_get`（请求被控端把远端文件推给本端），老导出与老事件一个都没动） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001001C`（v1.28） |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -659,7 +659,7 @@ int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out,
 不需要为它分支。`NycdeskDisplayInfo.primary` 由原生按「虚拟桌面原点 (0,0)」算出来，
 wire 上没有这个字段——**主屏判定 = 虚拟桌面原点**是三端共同的约定，不是遗漏。
 
-### 3.9 文件互传（v1.16，v1.26 暂停/继续）
+### 3.9 文件互传（v1.16，v1.26 暂停/继续，v1.28 双向补齐）
 
 ```c
 /* 事件 8/9/10 的 payload = 4 字节小端 transfer id；字节数/名字/路径在快照里取。 */
@@ -685,6 +685,11 @@ typedef struct NycdeskTransferInfo {
 
 int32_t nycdesk_transfer_available(NycdeskInstance* instance);
 int32_t nycdesk_transfer_send(NycdeskInstance* instance, const char* path, uint32_t* out_id);
+/* v1.28：上传到被控端指定目录（file_offer.target_dir）并可指定落盘文件名。 */
+int32_t nycdesk_transfer_send_to(NycdeskInstance* instance, const char* path,
+                                 const char* target_dir, const char* name, uint32_t* out_id);
+/* v1.28：请求被控端把远端文件推给本端（session.file_get）。 */
+int32_t nycdesk_file_get(NycdeskInstance* instance, const char* path, uint64_t offset);
 int32_t nycdesk_transfer_accept(NycdeskInstance* instance, uint32_t id, const char* directory);
 int32_t nycdesk_transfer_reject(NycdeskInstance* instance, uint32_t id);
 int32_t nycdesk_transfer_cancel(NycdeskInstance* instance, uint32_t id);
@@ -713,6 +718,18 @@ const char* nycdesk_transfer_detail(NycdeskInstance* instance);
   是快照里的字符串（文件名 / 来源设备 / 落盘路径 / 失败原文），线程私有副本，下次同线程调用
   或 `destroy` 后失效。`FILE_RESULT` 之后读 `outcome`；失败原因原文在 `_detail`（Dart 侧按
   白名单分类，原生不猜）。
+- **v1.28 上传到指定目录**：`nycdesk_transfer_send_to` 的 `target_dir` 是相对被控端允许的根
+  的路径（`/` 分隔；空串 = 被控端默认接收目录，`.` = 根）；被控端用与 `file_list` 相同的根
+  校验（拒 `..` 逃逸与符号链接跳出），越界回 `file_reject`。`name` 是落盘文件名（仅基名；
+  空串 = 用 `path` 的基名）：冲突策略选了「重命名」时由调用方给出新名字 —— 接收端遇到同名
+  只会自动加序号，不会覆盖，靠它才能落到用户看到的名字。与 `nycdesk_transfer_send` 一样
+  只入队，`out_id` 回填本次传输 id（与 `FILE_*` 事件同一个）。
+- **v1.28 从被控端取文件**：`nycdesk_file_get` 发 `session.file_get`（`path` 相对被控端允许
+  的根，`offset` 是接收端已有的字节数，0 = 从头）。成功时被控端回 `file_offer`，本端收到
+  `NYCDESK_EVENT_FILE_INCOMING`（`id` 与这次 `file_get` 请求同一个），调用方再用
+  `nycdesk_transfer_accept(id, directory)` 落到本机目录；失败时经 `NYCDESK_EVENT_FILE_RESULT`
+  （`outcome=FAILED`，`detail` 带 `FILE_*` 错误码）回来。只入队；返回 `NYCDESK_OK` 表示请求
+  已排队。
 
 ### 3.10 文件管理写操作（v1.24）
 
@@ -1028,14 +1045,14 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.7b | `nycdesk_peer_pin` |
 | §3.7c | `nycdesk_camera_available` / `nycdesk_camera_start` / `nycdesk_camera_stop` / `nycdesk_camera_status` / `nycdesk_camera_message` / `nycdesk_camera_texture_create` / `nycdesk_camera_texture_shared_handle` / `nycdesk_camera_texture_release` |
 | §3.8 | `nycdesk_select_display` / `nycdesk_displays` |
-| §3.9 | `nycdesk_transfer_available` / `nycdesk_transfer_send` / `nycdesk_transfer_accept` / `nycdesk_transfer_reject` / `nycdesk_transfer_cancel` / `nycdesk_transfer_pause` / `nycdesk_transfer_resume` / `nycdesk_transfer_snapshot` / `nycdesk_transfer_name` / `nycdesk_transfer_peer` / `nycdesk_transfer_path` / `nycdesk_transfer_detail` |
+| §3.9 | `nycdesk_transfer_available` / `nycdesk_transfer_send` / `nycdesk_transfer_send_to` / `nycdesk_file_get` / `nycdesk_transfer_accept` / `nycdesk_transfer_reject` / `nycdesk_transfer_cancel` / `nycdesk_transfer_pause` / `nycdesk_transfer_resume` / `nycdesk_transfer_snapshot` / `nycdesk_transfer_name` / `nycdesk_transfer_peer` / `nycdesk_transfer_path` / `nycdesk_transfer_detail` |
 | §3.10 | `nycdesk_file_available` / `nycdesk_file_list` / `nycdesk_file_mkdir` / `nycdesk_file_delete` / `nycdesk_file_move` / `nycdesk_file_rename` / `nycdesk_file_stat` / `nycdesk_file_copy` / `nycdesk_file_op_kind` / `nycdesk_file_op_json` |
 | §3.11 | `nycdesk_audio_available` / `nycdesk_audio_start` / `nycdesk_audio_stop` / `nycdesk_audio_status` / `nycdesk_audio_message` / `nycdesk_host_audio_available` / `nycdesk_host_audio_set_mute` / `nycdesk_host_audio_status` / `nycdesk_host_audio_message` |
 | §3.12 | `nycdesk_clipboard_available` / `nycdesk_clipboard_status` / `nycdesk_clipboard_fetch` / `nycdesk_clipboard_apply` / `nycdesk_clipboard_push` / `nycdesk_clipboard_hint` / `nycdesk_clipboard_detail` |
 
-共 **98** 个导出函数（v1.27 实测；v1.16 文件互传 12 个、v1.17 监听认证 2 个、v1.20 摄像头 8 个、
+共 **100** 个导出函数（v1.28 实测；v1.16 文件互传 12 个、v1.17 监听认证 2 个、v1.20 摄像头 8 个、
 v1.21 经信令连接 4 个、v1.22 光标 2 个 + 声音与静音 9 个、v1.23 信令探测 1 个、v1.24 文件管理
-10 个、v1.26 传输暂停/继续 2 个、v1.27 剪贴板 7 个）；
+10 个、v1.26 传输暂停/继续 2 个、v1.27 剪贴板 7 个、v1.28 跨机复制 2 个）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /

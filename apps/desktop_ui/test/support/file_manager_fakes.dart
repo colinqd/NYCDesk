@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_entry.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_binding.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_window_host.dart';
@@ -30,6 +31,55 @@ FileListing remotePage(int start, int count, {String nextPageToken = ''}) =>
       ),
       nextPageToken: nextPageToken,
     );
+
+/// 跨机复制的公共调用形状：用例只关心路径/名字/策略，进度与取消用默认。
+Future<void> receiveToRemote(
+  FileSideOps ops, {
+  required String localPath,
+  bool isDirectory = false,
+  String directory = '.',
+  required String name,
+  ConflictPolicy policy = ConflictPolicy.skip,
+  ByteProgress? onBytes,
+  CancelCheck? cancelled,
+}) =>
+    ops.receive(
+      localPath: localPath,
+      isDirectory: isDirectory,
+      directory: directory,
+      name: name,
+      policy: policy,
+      onBytes: onBytes ?? (int done, int total) {},
+      cancelled: cancelled ?? () => false,
+    );
+
+Future<void> sendToLocal(
+  FileSideOps ops, {
+  required String path,
+  bool isDirectory = false,
+  String localDirectory = 'C:/tmp',
+  required String name,
+  ConflictPolicy policy = ConflictPolicy.skip,
+  ByteProgress? onBytes,
+  CancelCheck? cancelled,
+}) =>
+    ops.send(
+      path: path,
+      isDirectory: isDirectory,
+      localDirectory: localDirectory,
+      name: name,
+      policy: policy,
+      onBytes: onBytes ?? (int done, int total) {},
+      cancelled: cancelled ?? () => false,
+    );
+
+/// 断言抛出的 [FileOpError] 文案包含 [messageContains]。
+Matcher throwsFileOpError(String messageContains) =>
+    throwsA(isA<FileOpError>().having(
+      (FileOpError error) => error.message,
+      'message',
+      contains(messageContains),
+    ));
 
 class FakeFileSource implements FileSource {
   FakeFileSource({

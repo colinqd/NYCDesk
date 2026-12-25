@@ -62,7 +62,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.27.0";
+constexpr char kVersionString[] = "1.28.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -3135,6 +3135,58 @@ int32_t nycdesk_transfer_send(NycdeskInstance* instance, const char* path, uint3
     }
   } catch (...) {
     return Fail(state, NYCDESK_ERR_INTERNAL, "文件发送请求失败");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_transfer_send_to(NycdeskInstance* instance, const char* path,
+                                 const char* target_dir, const char* name, uint32_t* out_id) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (path == nullptr || path[0] == '\0') {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的文件路径");
+  }
+  const std::shared_ptr<nycdesk::session::FileTransferBridge> bridge = FileTransfer(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "文件通道未挂载（需要常驻会话）");
+  }
+  try {
+    const std::uint32_t id = bridge->RequestSend(
+        std::string(path), target_dir == nullptr ? std::string() : std::string(target_dir),
+        name == nullptr ? std::string() : std::string(name));
+    if (id == 0) {
+      return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的文件路径");
+    }
+    if (out_id != nullptr) {
+      *out_id = id;
+    }
+  } catch (...) {
+    return Fail(state, NYCDESK_ERR_INTERNAL, "文件发送请求失败");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_file_get(NycdeskInstance* instance, const char* path, uint64_t offset) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (path == nullptr || path[0] == '\0') {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的远端路径");
+  }
+  const std::shared_ptr<nycdesk::session::FileTransferBridge> bridge = FileTransfer(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "文件通道未挂载（需要常驻会话）");
+  }
+  try {
+    if (bridge->RequestGet(std::string(path), offset) ==
+        nycdesk::session::FileTransferBridge::kNoTransferId) {
+      return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的远端路径");
+    }
+  } catch (...) {
+    return Fail(state, NYCDESK_ERR_INTERNAL, "文件下载请求失败");
   }
   return NYCDESK_OK;
 }

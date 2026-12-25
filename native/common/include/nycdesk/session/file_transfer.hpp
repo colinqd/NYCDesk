@@ -201,9 +201,20 @@ class FileTransferSender {
   // resume_from 是**发送端请求**的起点（schema_rev 30 起 file_get 会把它带进来：接收端
   // 已经有的 .part 字节数）。真正的起点仍由接收端的 file_accept 决定 —— 这里只是把它
   // 说出来，免得对端要猜我们打算从哪开始。
-  Status Offer(const std::string& path, FileDirection direction, std::uint64_t resume_from = 0);
+  //
+  // target_dir（schema_rev 30）：上传要落到的远端目录（相对被控端允许的根；空 = 接收端
+  // 默认目录）。name_override 非空时覆盖 offer.name（冲突策略「重命名」用）；它仍然只
+  // 允许基名，非法名字在发 offer 之前就拒绝，而不是让对端回一条拒绝。
+  Status Offer(const std::string& path, FileDirection direction, std::uint64_t resume_from = 0,
+               const std::string& target_dir = std::string(),
+               const std::string& name_override = std::string());
   // 恢复发送时重置 Streaming 超时：暂停期间不 Pump，旧截止时刻会把恢复误判成超时。
   void ResetStreamTimeout();
+
+  // 一次传输结束（Completed/Failed/Cancelled）后回到 Idle，允许同一个发送器发起下一次。
+  // 会话内文件族只有一个发送器（桥在 Attach 时建一次），不重置的话第二次发送会以
+  // InvalidArgument 失败；独立文件通道每个任务新建发送器，不受影响。
+  void Reset();
 
   // 对端消息入口（由 PeerSession 回调转发；transfer_id 不符的消息一律忽略）。
   void OnAccept(const protocol::FileAccept& accept);
