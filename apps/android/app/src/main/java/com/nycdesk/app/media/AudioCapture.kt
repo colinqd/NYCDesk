@@ -7,6 +7,10 @@ import android.media.MediaRecorder
 /**
  * 麦克风采集（`AudioRecord` → 48 kHz/16 bit/单声道 PCM，10 ms 一块）。
  *
+ * **本版未交付**：被控端麦克风链路没有接进生产路径——[AndroidFrameSource.updateGrants] 没有
+ * 调用方、`audioSink` 没有赋值，所以这里只有单测在驱动；能力位 `AUDIO_SUPPORTED=false` 如实上报。
+ * 保留实现是给后续接 AAC 编码与授权 UI 用的，不要因为「代码在」就当成已交付。
+ *
  * 这一层**不判定授权**：能不能开由会话层持有的 [MediaGrants] 决定，调用方
  * （[AndroidFrameSource]）只在授权为真时调用 [start]。为什么这么切：把判定放在这里
  * 意味着每个调用点都要再判一次，而「某个调用点忘了判」正是隐私类缺陷的经典形状。

@@ -679,6 +679,7 @@ internal fun MainActivity.beginHostAllowed() {
         codeText,
         hostMediaCameraAllowed(),
         hostMediaMicAllowed(),
+        // 本版未交付：被控端麦克风/摄像头链路未接线，能力位恒 false（如实上报，不要改成 true）。
         cameraSupported = AndroidFrameSource.CAMERA_SUPPORTED,
         audioSupported = AndroidFrameSource.AUDIO_SUPPORTED,
     )
