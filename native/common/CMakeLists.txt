@@ -190,12 +190,10 @@ add_library(nycdesk_common STATIC
   src/crypto/bignum_vendor.cpp
   src/crypto/random.cpp
   src/crypto/sha2.cpp
-  src/crypto/kdf.cpp
   src/crypto/srp6a.cpp
   src/crypto/pin_store.cpp
   src/crypto/session_pin.cpp
   src/crypto/secure_file.cpp
-  src/crypto/verifier_store.cpp
 )
 
 target_include_directories(nycdesk_common PUBLIC

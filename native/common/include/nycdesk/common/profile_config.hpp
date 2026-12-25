@@ -34,7 +34,6 @@ struct ProfileConfig {
   protocol::InputMode input_mode{protocol::InputMode::Absolute};
 
   std::string capture_backend{};
-  bool use_udp{false};
   std::uint16_t keyframe_interval{0};
   bool request_keyframe_on_gap{false};
 };

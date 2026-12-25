@@ -133,6 +133,10 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 `--allow-file-transfer`，浏览根是用户主目录、接收目录是 `Downloads\NYCDesk-recv`。
 口径、实现与风险声明原在受控模式文档 §9（已随 2026-12-24 过期文档清理删除）。
 
+跨会话自动续传（`session.file_resume`，id 62）**保留未实现**：native 会话不发送也不处理，
+不排期；续传只靠同名 `file_offer` 与接收端磁盘上的 `.part`（见
+`native/common/include/nycdesk/session/file_channel.hpp`）。
+
 ## 6. 视频画质的可观测面
 
 从 `schema_rev 21`（历史引入）起 `session.stats` 追加了脏块指标（`dirty_block_count`、`dirty_area_ratio`、

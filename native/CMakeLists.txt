@@ -151,7 +151,7 @@ set(NYCDESK_TEST_SOURCES
   # AuthDowngrade（AUTH_FAILED / SRP_DOWNGRADE）并断链，一声不响 → Timeout；没码 → 不握手。
   # 协议状态机（srp6a）由上面那份覆盖，这里只钉通道时序。
   ${NYCDESK_TEST_DIR}/srp_negotiation_test.cpp
-  ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
+  ${NYCDESK_TEST_DIR}/crypto_sha2_test.cpp
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
   # 被控端自设配对码的本地存储：缺失/损坏/格式三种失败必须能被区分（宿主据此决定告警）。
   ${NYCDESK_TEST_DIR}/host_settings_test.cpp
@@ -164,7 +164,6 @@ set(NYCDESK_TEST_SOURCES
   # 断言没有 session.input、且探针确实发了。2026-11-30「幽灵 a」的根因就是这条路径发 Key。
   ${NYCDESK_TEST_DIR}/echo_probe_test.cpp
   ${NYCDESK_TEST_DIR}/session_pin_test.cpp
-  ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
   # 锁屏输入路由：锁定后只走安全桌面通道，锁定且无通道时拒绝而不是回落。
   ${NYCDESK_TEST_DIR}/locked_input_router_test.cpp
@@ -410,7 +409,7 @@ set(NYCDESK_TEST_SUITES
     backpressure
     srp6a
     srp_handshake
-    crypto_kdf
+    crypto_sha2
     pin_store
     host_settings
     # 配对码规范化（P2）：不在这里登记的话用例只存在于二进制里，ctest 一条都不会跑。
@@ -419,7 +418,6 @@ set(NYCDESK_TEST_SUITES
     # 回声探针发什么（NYCD-139）：真 RunClient 跑 count 模式，假被控端在线上抓每一条载荷。
     # 用例名以 echo_probe_guard 开头，所以这条 ctest 名必须与它一致（拼错会变成"注册了但一条没跑"）。
     echo_probe_guard
-    verifier_store
     input_pipeline
     input_injector
     # 锁屏输入路由：锁定后只走锁屏通道，无通道必须拒绝（前缀即过滤词，拼错=一条都没跑）。

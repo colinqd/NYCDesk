@@ -32,7 +32,6 @@ TEST(profile_config_office_matches_generated_table) {
   CHECK_EQ(config.chroma, params.chroma);
   CHECK_EQ(config.input_mode, params.input_mode);
   CHECK_EQ(config.keyframe_interval, params.keyframe_interval);
-  CHECK_EQ(config.use_udp, params.use_udp);
   CHECK_EQ(config.request_keyframe_on_gap, params.req_keyframe_on_gap);
   CHECK_EQ(config.capture_backend, std::string(params.capture_default));
   CHECK_EQ(config.id, ProfileId::Office);

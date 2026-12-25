@@ -253,6 +253,7 @@ inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
     return FileMessageKind::Offer;
   }
   // file_resume 的唯一键是 offset（file_chunk 也带 offset，但它在最前面就被 crc32c 分走了）。
+  // file_resume 保留未实现：识别出来只为了走 Resume 分支丢弃，不建任务。
   if (root.Find("offset") != nullptr) {
     return FileMessageKind::Resume;
   }

@@ -35,22 +35,25 @@
 namespace nycdesk {
 namespace media {
 
-// 编码器实现种类。P1 只产出 MfSoftware；其余枚举先占位，方便上层按能力选择而不改签名。
+// 编码器实现种类。当前有生产者的是 MfSoftware（Windows MF 软件 MFT）、MfHardware（MF 枚举
+// 出来的硬编）与 OpenH264（Linux OpenH264 库）；Nvenc / Amf / Qsv / Vaapi 是**保留值，
+// 无生产者**（没有厂商 SDK 直连实现，也没有任何代码会产出它们）。
 //
 // 每个值都要对得起自己的名字：MfSoftware 是 Windows Media Foundation 的软件 MFT，
 // OpenH264 是 Linux 侧的 OpenH264 库。品牌名会进日志与指标，运维照着它去查组件 ——
 // 拿 mf_* 指代 Linux 的编码器等于让人去查一个本机不存在的组件（NYCD-47）。
 // MfHardware 是 Media Foundation 报上来的硬件 MFT（厂商驱动挂进 MF 的那种）。它和 Nvenc/Amf/Qsv
-// 的区别是「谁选的」：那三个是厂商 SDK 直连，MfHardware 是 MF 枚举出来的硬编，能力要靠探测。
+// 的区别是「谁选的」：那三个是厂商 SDK 直连（当前未实现，仅保留枚举值），MfHardware 是 MF
+// 枚举出来的硬编，能力要靠探测。
 // 数值一旦发出去就是历史（日志/指标里存过），所以新值只许**追加在末尾**：
 // 插在中间会让已经落盘的 encoder=5 从 vaapi 变成别的东西（caps_policy_test 钉住了这一点）。
 enum class EncoderKind : std::uint8_t {
   None,
   MfSoftware,
-  Nvenc,
-  Amf,
-  Qsv,
-  Vaapi,
+  Nvenc,    // 保留值，无生产者
+  Amf,      // 保留值，无生产者
+  Qsv,      // 保留值，无生产者
+  Vaapi,    // 保留值，无生产者（数值 5 被 caps_policy_test 钉住）
   OpenH264,
   MfHardware
 };

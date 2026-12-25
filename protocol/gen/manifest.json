@@ -2,16 +2,16 @@
   "error_count": 53,
   "files": {
     "apps/desktop_ui/lib/protocol/gen/errors_gen.dart": "4f15c2c93b663bf04e7a739c3633649c588881aaa31615a66cb996221a29dba4",
-    "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "96d63192a9dd0ce9b6b14a62598a7f8f5cdb1ede98a0863bdda3861a2ae40de0",
+    "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "36ead214350af512a16dac91d76e1930eddb6dde7e9fc66c1db51a54749f16a5",
     "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "2f0097724ea2752f156a07979db187eda8b1db5992c0e184519e6b982bbf36b9",
     "native/common/include/nycdesk/errors_gen.hpp": "9e8c95956b4b5bd59060ea1c4c645bd36c403495250609a168ea11085d29a971",
     "native/common/include/nycdesk/profiles_gen.hpp": "0c1b8f82e3891d5263c01020c2efbb31dfc1a176f66edcf6a16fed2f3523fdf1",
     "native/common/include/nycdesk/protocol_codec_gen.hpp": "842a67aad4cfd14f9d7eecb46dd9681683e3128496c914763ba6dbee0b09e0e4",
-    "native/common/include/nycdesk/protocol_gen.hpp": "46a1b4bc4b5d6582f3c52c0e357b92d1ae5365f4e52a588e4aca57e2b30b0761",
+    "native/common/include/nycdesk/protocol_gen.hpp": "f114f1f9dc8dbbaecf6e29f5c6c329d6a351a58ff7301ee5fe6f486ffa8e0ae5",
     "server/signaling/internal/protocol/consts_gen.go": "da8cda3be5785081334ac496cb89d5923503c2f1bd5c36c4314ad2a9e3141d20",
     "server/signaling/internal/protocol/enums_gen.go": "899a6387fb6cfbf216f908a5c319a0a7089060b63907d722c7ebcb8f364f0b4e",
     "server/signaling/internal/protocol/errors_gen.go": "9d22d3d6db91cf65f2d5f71bf28d5b267166d6482e8debf363ded4a6246d85ad",
-    "server/signaling/internal/protocol/messages_gen.go": "fdec7c01205f4ce4ec9c784abaf5ac600eaf4650a81202082e323ece38c8ea1b",
+    "server/signaling/internal/protocol/messages_gen.go": "5413594c0c60512afcd79dfaf08886efe2ef848f94978cb0fb987d7683782eeb",
     "tests/contract/fixtures/kotlin/session.audio_list.json": "a932bad0599f967f53ba9f3c8ad4aa8b5658317148589fd06bda92fa7159340e",
     "tests/contract/fixtures/kotlin/session.audio_start.json": "ef8a4af501ca0098d9515c096a480bc5a5e7e1fb27167b8dd34fd081a46d4fad",
     "tests/contract/fixtures/kotlin/session.audio_state.json": "00496c4946ace31f931f0616f0237299dbe14af53151f64280a83e91df61e486",
@@ -102,8 +102,8 @@
   "protocol_version": 2,
   "schema_rev": "35",
   "source_hashes": {
-    "protocol/profiles.toml": "aafa79facf89186d69244ff37fb93add7621b75a35de76ce9ebde0c2db13f57a",
+    "protocol/profiles.toml": "663438ed97f8433bed77e6937d074a3748b547f2caa143f57184468ab50a069b",
     "protocol/schema/errors.toml": "b23f6d6d740c632372801bdaf4212e2eedce152e7b78b65722734c6b19298d1c",
-    "protocol/schema/protocol.toml": "462829618f37490e9778537524f87d06f35f0b24bd882d7187612a73125e9608"
+    "protocol/schema/protocol.toml": "a2bdba888d52a197b7fc0d9ff1400bfa06b28fc25aed523ada47ce5e181b3b38"
   }
 }

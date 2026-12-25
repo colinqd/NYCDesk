@@ -196,7 +196,7 @@ const (
 	// MsgFileChannelReady FILE_CHANNEL_READY：令牌校验结果（ok=false 时被控端随即断链）（id=61）
 	MsgFileChannelReady MsgID = 61
 
-	// MsgFileResume FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）（id=62）
+	// MsgFileResume FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）；保留未实现：native 会话不发送也不处理，不排期（id=62）
 	MsgFileResume MsgID = 62
 
 	// MsgFileTaskStatus FILE_TASK_STATUS：一条传输任务的实时状态（变化即推 + 心跳兜底）（id=63）
@@ -332,7 +332,7 @@ var messageTable = map[MsgID]MessageMeta{
 	MsgFileChannel:             {ID: MsgFileChannel, Name: "file_channel", Namespace: "session", Direction: "server_to_client", Encoding: "json", Doc: "FILE_CHANNEL：被控端公布文件通道的端口与一次性令牌（文件字节不再走本通道）"},
 	MsgFileChannelHello:        {ID: MsgFileChannelHello, Name: "file_channel_hello", Namespace: "session", Direction: "client_to_server", Encoding: "json", Doc: "FILE_CHANNEL_HELLO：文件通道上的第一条消息（一次性令牌；无令牌/令牌无效直接断链）"},
 	MsgFileChannelReady:        {ID: MsgFileChannelReady, Name: "file_channel_ready", Namespace: "session", Direction: "server_to_client", Encoding: "json", Doc: "FILE_CHANNEL_READY：令牌校验结果（ok=false 时被控端随即断链）"},
-	MsgFileResume:              {ID: MsgFileResume, Name: "file_resume", Namespace: "session", Direction: "both", Encoding: "json", Doc: "FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）"},
+	MsgFileResume:              {ID: MsgFileResume, Name: "file_resume", Namespace: "session", Direction: "both", Encoding: "json", Doc: "FILE_RESUME：断链后按任务 ID 续传（发送端说出自己认为的偏移，接收端以 .part 实际长度为准）；保留未实现：native 会话不发送也不处理，不排期"},
 	MsgFileTaskStatus:          {ID: MsgFileTaskStatus, Name: "file_task_status", Namespace: "session", Direction: "both", Encoding: "json", Doc: "FILE_TASK_STATUS：一条传输任务的实时状态（变化即推 + 心跳兜底）"},
 	MsgFileTaskControl:         {ID: MsgFileTaskControl, Name: "file_task_control", Namespace: "session", Direction: "both", Encoding: "json", Doc: "FILE_TASK_CONTROL：暂停/继续一条传输（取消走 file_cancel）"},
 	MsgClipboard:               {ID: MsgClipboard, Name: "clipboard", Namespace: "session", Direction: "both", Encoding: "json", Doc: "CLIPBOARD：本端剪贴板变了（只推格式，不带内容；延迟渲染）"},

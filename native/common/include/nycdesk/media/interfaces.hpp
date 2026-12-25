@@ -59,13 +59,11 @@ struct FrameBuffer {
 };
 
 struct MediaConfig {
-  std::string_view profile{"office"};
   std::uint16_t max_width{1920};
   std::uint16_t max_height{1080};
   std::uint16_t max_fps{30};
   std::uint32_t max_bitrate_kbps{8000};
   bool prefer_hardware{true};
-  bool use_udp{true};
 };
 
 struct EncoderCaps {

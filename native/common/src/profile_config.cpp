@@ -75,7 +75,6 @@ Status LoadProfile(protocol::ProfileId id, ProfileConfig* out) {
   config.chroma = params.chroma;
   config.input_mode = params.input_mode;
   config.capture_backend = std::string(params.capture_default);
-  config.use_udp = params.use_udp;
   config.keyframe_interval = params.keyframe_interval;
   config.request_keyframe_on_gap = params.req_keyframe_on_gap;
 
