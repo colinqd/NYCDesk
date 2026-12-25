@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
@@ -19,6 +20,12 @@ class _FakeFfi implements NycdeskFfi {
   final List<Symbol> calls = <Symbol>[];
   int frameStatusCalls = 0;
   int destroyCalls = 0;
+  @override
+  bool supportsManifestVerify = false;
+
+  @override
+  bool? verifyEcdsaP256(Uint8List signatureDer, Uint8List digest32, Uint8List publicKeySpki) =>
+      true;
 
   @override
   dynamic noSuchMethod(Invocation invocation) {
@@ -149,6 +156,19 @@ void main() {
       expect(clampedOutputLength(-1, 64), 0);
       expect(clampedOutputLength(10, 0), 0);
     });
+  });
+
+  test('manifestVerifier：DLL 没有验签导出时为 null，有则来自同一实例', () {
+    final _FakeFfi ffi = _FakeFfi();
+    final FfiDesktopNative native = FfiDesktopNative.forTesting(ffi);
+    expect(native.manifestVerifier, isNull);
+    ffi.supportsManifestVerify = true;
+    expect(native.manifestVerifier, isNotNull);
+    native.dispose();
+  });
+
+  test('原生库加载失败（缺失 / ABI 不匹配）时 tryOpen 返回 null，manifestVerifier 随之为 null', () {
+    expect(FfiDesktopNative.tryOpen('nycdesk_ffi_missing_for_test.dll'), isNull);
   });
 
   test('FfiDesktopNative.dispose：关闭全部事件流，dispose 后事件不再碰原生实例（D-17）', () async {

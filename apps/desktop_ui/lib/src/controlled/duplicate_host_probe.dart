@@ -252,8 +252,6 @@ class HostInstanceSurvey {
 
   /// 记录还在、进程已经没了的：下一个宿主会走 "adopted" 分支接管，不需要用户动作。
   final List<HostInstanceRecord> stale;
-
-  bool get hasAnything => adoptable != null || blocking.isNotEmpty || notices.isNotEmpty;
 }
 
 /// 本机锁记录目录：与宿主写的 `%LOCALAPPDATA%\NYCDesk`（Linux 是 `$XDG_CONFIG_HOME/nycdesk`）

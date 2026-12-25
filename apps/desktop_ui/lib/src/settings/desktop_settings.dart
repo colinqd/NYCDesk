@@ -16,8 +16,6 @@ import '../connect/link_mode.dart' show LinkMode;
 import '../controlled/listen_port.dart' show isValidListenPort, kListenPortDefault;
 
 import 'package:flutter/foundation.dart' show debugPrint;
-
-import '../endpoint/endpoint_config.dart';
 import 'log_buffer.dart' show LogLevel;
 
 /// 本文件认识的 schema。不认识的版本整体回落到默认值（见 [DesktopSettings.decode]）。
@@ -609,50 +607,4 @@ class SettingsStore {
     await file.writeAsString(settings.encode(), flush: true);
     _cached = settings;
   }
-}
-
-/// 信令端点表单的草稿：两个字段各自的就地错误，以及"能不能存"。
-///
-/// 校验一律**委托给 endpoint_config 的既有判定**（[validateEndpoint]），这里只负责把异常
-/// 拆成字段级提示。另写一套规则必然与解析层走样，而走样的表现是"界面说合法、存盘后连不上"。
-///
-/// 为什么没有 pin：端点 pin 的读取方是信任层，而信任层永远用 manifest 的 pin 覆盖端点层
-/// （`desktop_trust.dart` 的 `merged`），所以设置页写进用户层的 pins 在生产路径上没有任何
-/// 消费者。编辑入口已删除，校验（`endpoint_config.dart` 的 `validateEndpoint`）原样保留，
-/// 手改 endpoint-user.json 塞进来的非法 pin 仍然会被拒。
-class EndpointDraft {
-  const EndpointDraft({required this.host, required this.port});
-
-  final String host;
-
-  /// 端口保持字符串形态：用户正在输入时 "3" / "" 都是中间态，先 parse 再判会丢掉这个信息。
-  final String port;
-
-  String get trimmedHost => host.trim();
-
-  int? get parsedPort => int.tryParse(port.trim());
-
-  String? get hostError {
-    try {
-      validateEndpoint(EndpointSpec(host: trimmedHost, port: 1));
-      return null;
-    } on EndpointConfigException catch (error) {
-      return error.message;
-    }
-  }
-
-  String? get portError {
-    final int? value = parsedPort;
-    if (value == null) {
-      return '端口必须是数字';
-    }
-    try {
-      validateEndpoint(EndpointSpec(host: 'nycdesk.local', port: value));
-      return null;
-    } on EndpointConfigException catch (error) {
-      return error.message;
-    }
-  }
-
-  bool get isValid => hostError == null && portError == null;
 }

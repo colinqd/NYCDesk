@@ -31,6 +31,16 @@ enum LinkMode {
   final String tagline;
 }
 
+/// 按枚举名取连接方式；认不出时落到 [fallback]（发布包里 define 为空 → 默认直连）。
+LinkMode linkModeFromName(String value, {LinkMode fallback = LinkMode.direct}) {
+  for (final LinkMode mode in LinkMode.values) {
+    if (mode.name == value) {
+      return mode;
+    }
+  }
+  return fallback;
+}
+
 /// 配对码输入格的文案：两端共用一套（用户 2026-12-19 定）。
 ///
 /// 被控端（设码）与主控端（填码）看起来是两个输入框，其实是同一个约定的两个方向。

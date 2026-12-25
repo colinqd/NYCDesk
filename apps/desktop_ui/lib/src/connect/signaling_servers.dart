@@ -3,6 +3,8 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'connect_string.dart' show ConnectInputError, parseServerAddress;
 import 'server_book.dart' show ServerBookPaths;
 import 'signaling_server_memory.dart' show SignalingServerMemory;
@@ -563,6 +565,7 @@ class SignalingServerListStore {
   ///
   /// 迁移只在「从来没有过这份文件」时执行一次。不能用「表为空」当判据：用户把导入
   /// 那台删掉之后表又空了，每次启动都会把它塞回来。
+  @visibleForTesting
   bool get fileExists => _fileExists;
 
   Future<SignalingServerList> load() async {

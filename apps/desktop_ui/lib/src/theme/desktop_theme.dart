@@ -38,6 +38,7 @@ const Color kTextPrimary = Color(0xFF2D3748);
 
 /// ycdesk 的次要文字原值。**只用于图标、圆点、分隔这类非文字装饰**：
 /// `#718096` 在 `#FFFFFF` 上只有 4.01:1，正文用它过不了 AA（见 [kTextSecondaryAa]）。
+/// 当前生产代码未引用，仅作为 token 对照保留（`theme_tokens_test` 钉住原值与对比度）。
 const Color kTextSecondary = Color(0xFF718096);
 
 /// 次要**文字**用的加深版：同一色相压暗到 `#5C6773`，白底 5.76:1、输入框底 5.42:1。

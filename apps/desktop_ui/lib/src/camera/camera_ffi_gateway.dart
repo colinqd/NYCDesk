@@ -131,7 +131,7 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
 
   void _listen() {
     _stateSubscription ??= channel.cameraStateEvents.listen(_onState);
-    _frameSubscription ??= channel.cameraFrameEvents.listen(_onFrame);
+    _frameSubscription ??= channel.cameraFrameEvents.listen((_) => _onFrame());
   }
 
   void _onState(CameraStateEvent event) {
@@ -182,7 +182,7 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
     }
   }
 
-  void _onFrame(DesktopFrame frame) {
+  void _onFrame() {
     final int? engineId = _engineTextureId;
     if (engineId == null) {
       // 纹理还没注册好：丢掉这一帧比 markFrame 一个不存在的 id 好。
