@@ -635,6 +635,19 @@ target_compile_options(session_budget_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_budget_tests PRIVATE nycdesk_common)
 add_test(NAME session_budget COMMAND session_budget_tests --filter=session_budget)
 
+# ---------------------------------------------------------------------------
+# 视频积压预算与在途关键帧折算（NYCD-414）
+# ---------------------------------------------------------------------------
+# 同一份用例在 MinGW 侧也跑（native/CMakeLists.txt）。积压判据的单位错会让 250ms 判据
+# 静默失效（限值放大 1000 倍），发布构建走 MSVC，这条契约必须在 /W4 /WX 上也成立。
+add_executable(backpressure_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/backpressure_test.cpp)
+target_include_directories(backpressure_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(backpressure_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(backpressure_tests PRIVATE nycdesk_common)
+add_test(NAME backpressure COMMAND backpressure_tests --filter=backpressure)
+
 # 传文件期间输入/视频的劣化验收：与恢复用例共用 session_recovery_test 二进制
 # （同一套假采集后端 + StartHost），用 --only=interference 单独出一条 ctest 证据 ——
 # 这样既能在汇总里看见它自己的数字，又不必为它复制一份夹具（dup 门禁按文件比对）。
