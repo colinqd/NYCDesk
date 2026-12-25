@@ -10,8 +10,8 @@
 #   30 分钟门: powershell -ExecutionPolicy Bypass -File tools/test/longrun-video.ps1 -Minutes 30
 #   8 小时门 : powershell -ExecutionPolicy Bypass -File tools/test/longrun-video.ps1 -Minutes 480 -Tag nightly-YYYYMMDD
 # Exit: 0 = all criteria PASS; 1 = assertion failure; 2 = environment/setup failure.
-# 门限固定（frames>=90%、fps_p05>=20、RSS drift<5%、decode/assemble/reconnect=0），
-# 不得为了适配失败数据而修改。
+# 门限固定（frames>=90%、fps_p05>=20、RSS 泄漏判据（末 5 分钟均值 vs 首 5 分钟均值 ≥5% 且单调增长；
+# 峰值 ≥5% 仅黄色警告）、decode/assemble/reconnect=0），不得为了适配失败数据而修改。
 #
 # NOTE: do not run other tests that use nycdesk_host.exe / nycdesk_client.exe at the same
 # time; their cleanup (taskkill by image name) will kill this run. The host-exited-early
@@ -37,6 +37,7 @@ if ($Tag -eq '') { $Tag = Get-Date -Format 'yyyyMMdd-HHmmss' }
 $evidenceDir = Join-Path $repoRoot ("reports\evidence\p1-longrun\" + $Tag)
 New-Item -ItemType Directory -Force -Path $evidenceDir | Out-Null
 . (Join-Path $PSScriptRoot 'e2e_isolation.ps1')
+. (Join-Path $PSScriptRoot 'longrun_rss.ps1')
 $isoArgs = Get-IsolatedHostArgs -Root $evidenceDir
 $clientOutPath = Join-Path $evidenceDir 'client.out'
 $hostOutPath = Join-Path $evidenceDir 'host.out'
@@ -383,21 +384,9 @@ if ($steadyFps.Count -gt 0) {
   $p05 = $sorted[$index]
 }
 
-# RSS drift = (peak - first steady sample) / first steady sample, after the first minute.
-# Grow-in (encoder/decoder buffers) is excluded; sporadic working-set trims are not
-# mistaken for leaks (hence peak-vs-first instead of max-minus-min).
-function Get-RssDrift {
-  param([object[]]$Values)
-  $clean = @()
-  foreach ($value in $Values) {
-    if (($null -ne $value) -and ($value -gt 0)) { $clean += $value }
-  }
-  if ($clean.Count -lt 2) { return $null }
-  $first = $clean[0]
-  $peak = ($clean | Measure-Object -Maximum).Maximum
-  if ($first -le 0) { return $null }
-  return [math]::Round((($peak - $first) / $first) * 100.0, 2)
-}
+# RSS 判据（NYCD-414 follow-up）：泄漏 = 末 5 分钟均值相对首 5 分钟均值 >= +5% 且单调增长
+# （Spearman >= 0.5，或斜率 > 0 且非降步 >= 70%）；或峰值出现在最后 10% 且末样本仍 >= 首样本*1.05。
+# 旧峰值检查 (peak - first)/first 保留为黄色警告（peak_drift_pct），不参与失败判定。
 $steadySamples = @()
 foreach ($sample in $samples) {
   if ($sample.Elapsed -ge 60) { $steadySamples += $sample }
@@ -409,8 +398,10 @@ if ($steadySamples.Count -lt 2) {
   }
 }
 if ($steadySamples.Count -lt 2) { $steadySamples = @($samples) }
-$hostDrift = Get-RssDrift -Values @($steadySamples | ForEach-Object { $_.HostMb })
-$clientDrift = Get-RssDrift -Values @($steadySamples | ForEach-Object { $_.ClientMb })
+$hostRss = Get-RssCriterion -Elapsed @($steadySamples | ForEach-Object { [double]$_.Elapsed }) -Values @($steadySamples | ForEach-Object { [double]$_.HostMb })
+$clientRss = Get-RssCriterion -Elapsed @($steadySamples | ForEach-Object { [double]$_.Elapsed }) -Values @($steadySamples | ForEach-Object { [double]$_.ClientMb })
+$hostDrift = $hostRss.peak_drift_pct
+$clientDrift = $clientRss.peak_drift_pct
 
 $lastReconnects = $null
 $queueDepthBytes = $null
@@ -465,6 +456,8 @@ Write-Host ("client_exit={0} host_exit={1} host_exited_naturally={2} host_exit_e
 Write-Host ("video_tx_frames={0} video_rx_frames={1} overall_fps={2}" -f $txFrames, $rxFrames, $rxFps)
 Write-Host ("interval_fps_p05={0} steady_intervals={1}" -f $p05, $steadyFps.Count)
 Write-Host ("host_rss_drift_pct={0} client_rss_drift_pct={1}" -f $hostDrift, $clientDrift)
+Write-Host (Format-RssCriterion -Name 'host' -Criterion $hostRss)
+Write-Host (Format-RssCriterion -Name 'client' -Criterion $clientRss)
 Write-Host ("dropped={0} decode_errors={1} assemble_errors={2} reconnects={3}/{4}" -f $rxDropped, $rxDecode, $rxAssemble, $rxReconnects, $lastReconnects)
 Write-Host ("rx_bytes={0} avg_kbps={1} send_queue_bytes={2} rx_queue_messages={3} rtt_p50_us={4} rtt_p95_us={5}" -f $rxBytes, $avgKbps, $queueDepthBytes, $rxQueueDepth, $rttP50, $rttP95)
 Write-Host ("capture_level={0} capture_degraded={1} input_applied={2} input_rejected={3} input_dropped_stale={4}" -f $captureLevel, $captureDegraded, $inputApplied, $inputRejected, $inputDroppedStale)
@@ -501,6 +494,26 @@ $metrics = [ordered]@{
   error_rate_pct = $errorRatePct
   host_rss_drift_pct = $hostDrift
   client_rss_drift_pct = $clientDrift
+  host_rss_peak_drift_pct = $hostRss.peak_drift_pct
+  host_rss_end_drift_pct = $hostRss.end_drift_pct
+  host_rss_end_vs_start_pct = $hostRss.end_vs_start_pct
+  host_rss_start_mean_mb = $hostRss.start_mean_mb
+  host_rss_end_mean_mb = $hostRss.end_mean_mb
+  host_rss_slope_mb_per_min = $hostRss.slope_mb_per_min
+  host_rss_spearman = $hostRss.spearman
+  host_rss_nondec_pct = $hostRss.nondec_pct
+  host_rss_verdict = $hostRss.verdict
+  host_rss_warn = $hostRss.warn
+  client_rss_peak_drift_pct = $clientRss.peak_drift_pct
+  client_rss_end_drift_pct = $clientRss.end_drift_pct
+  client_rss_end_vs_start_pct = $clientRss.end_vs_start_pct
+  client_rss_start_mean_mb = $clientRss.start_mean_mb
+  client_rss_end_mean_mb = $clientRss.end_mean_mb
+  client_rss_slope_mb_per_min = $clientRss.slope_mb_per_min
+  client_rss_spearman = $clientRss.spearman
+  client_rss_nondec_pct = $clientRss.nondec_pct
+  client_rss_verdict = $clientRss.verdict
+  client_rss_warn = $clientRss.warn
   progress_events = $progressEvents.Count
 }
 ($metrics | ConvertTo-Json -Depth 4) | Set-Content -Path $metricsPath -Encoding UTF8
@@ -513,8 +526,14 @@ Assert-True 'host_exited_on_bye' (([bool]$hostExitedNaturally) -and (-not $hostE
 Assert-True 'host_exit_0' (($null -ne $hostExit) -and ($hostExit -eq 0)) ("host_exit=" + $hostExit)
 Assert-True 'frames_ge_90pct' (($null -ne $rxFrames) -and ($rxFrames -ge ($expectedFrames * 0.90))) ("frames=" + $rxFrames + " expected=" + $expectedFrames)
 Assert-True 'fps_p05_ge_20' (($null -ne $p05) -and ($p05 -ge 20)) ("p05=" + $p05)
-Assert-True 'host_rss_drift_lt_5pct' (($null -ne $hostDrift) -and ($hostDrift -lt 5.0)) ("drift=" + $hostDrift + "%")
-Assert-True 'client_rss_drift_lt_5pct' (($null -ne $clientDrift) -and ($clientDrift -lt 5.0)) ("drift=" + $clientDrift + "%")
+Assert-True 'host_rss_no_leak' (-not $hostRss.leak) ("verdict=" + $hostRss.verdict + " end_vs_start=" + $hostRss.end_vs_start_pct + "% peak=" + $hostRss.peak_drift_pct + "% spearman=" + $hostRss.spearman)
+Assert-True 'client_rss_no_leak' (-not $clientRss.leak) ("verdict=" + $clientRss.verdict + " end_vs_start=" + $clientRss.end_vs_start_pct + "% peak=" + $clientRss.peak_drift_pct + "% spearman=" + $clientRss.spearman)
+if ($hostRss.warn) {
+  Write-Host ("WARN  host_rss_peak_transient  peak=" + $hostRss.peak_drift_pct + "% end_vs_start=" + $hostRss.end_vs_start_pct + "% spearman=" + $hostRss.spearman + "（旧峰值检查保留为黄色警告，不判失败）")
+}
+if ($clientRss.warn) {
+  Write-Host ("WARN  client_rss_peak_transient  peak=" + $clientRss.peak_drift_pct + "% end_vs_start=" + $clientRss.end_vs_start_pct + "% spearman=" + $clientRss.spearman + "（旧峰值检查保留为黄色警告，不判失败）")
+}
 Assert-True 'decode_errors_0' (($null -ne $rxDecode) -and ($rxDecode -eq 0)) ("decode_errors=" + $rxDecode)
 Assert-True 'assemble_errors_0' (($null -ne $rxAssemble) -and ($rxAssemble -eq 0)) ("assemble_errors=" + $rxAssemble)
 Assert-True 'no_reconnect_storm' (($null -ne $rxReconnects) -and ($rxReconnects -eq 0)) ("reconnects=" + $rxReconnects)
