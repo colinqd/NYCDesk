@@ -28,11 +28,23 @@ constexpr UINT kOccludedRetryMs = 800;
 // 阶梯只有四步；这一层额外防止「判据来回抖动」导致的无尽重试。
 constexpr int kMaxHealthAttempts = 4;
 
+// GPU 设备丢失看门狗（NYCD-426）：2 秒一拍足够在用户察觉前恢复，又不会让空闲进程频繁唤醒。
+constexpr UINT_PTR kGpuWatchdogTimerId = 0x4E44;
+constexpr UINT kGpuWatchdogIntervalMs = 2000;
+
 // 本进程是不是「被降级重启拉起来的那个」。降级重启会把同一个命令行再跑一遍，靠这个环境
 // 变量区分两代进程，否则软件渲染那一级会一直重启下去。
 bool IsRelaunchedProcess() {
   wchar_t value[8] = {};
   const DWORD len = ::GetEnvironmentVariableW(L"NYCDESK_RELAUNCH", value, ARRAYSIZE(value));
+  return len == 1 && value[0] == L'1';
+}
+
+// 本进程是不是「刚因 GPU 设备丢失重启过」的那个：防重启风暴的闸门，健康跑够
+// kGpuRelaunchGuardClearMs 后清掉（见 nycdesk/common/gpu_loss.hpp）。
+bool IsGpuRelaunchProcess() {
+  wchar_t value[8] = {};
+  const DWORD len = ::GetEnvironmentVariableW(L"NYCDESK_GPU_RELAUNCH", value, ARRAYSIZE(value));
   return len == 1 && value[0] == L'1';
 }
 
@@ -110,6 +122,11 @@ bool FlutterWindow::OnCreate() {
     ShowGdiFallback(nycdesk::RegionContent::NoData, nycdesk::RegionSample());
     health_check_done_ = true;
     return true;
+  }
+
+  // 软件渲染（SwiftShader）不依赖 D3D11，哨兵设备没有意义；其余阶段都跑在 ANGLE/D3D11 上。
+  if (renderer_stage_ != nycdesk::RendererStage::kSoftwareRenderer) {
+    StartGpuWatchdog();
   }
 
   // 定时器从这里起，而不是只挂在首帧回调上：**首帧回调不来**本身就是要处理的现场
@@ -214,8 +231,79 @@ void FlutterWindow::TeardownController() {
 }
 
 void FlutterWindow::OnDestroy() {
+  ::KillTimer(GetHandle(), kGpuWatchdogTimerId);
+  gpu_watchdog_.Stop();
+  gpu_loss_state_.reset();
   TeardownController();
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::StartGpuWatchdog() {
+  gpu_loss_state_ = std::make_unique<nycdesk::GpuLossWatchdogState>(IsGpuRelaunchProcess());
+  if (!gpu_watchdog_.Start()) {
+    return;
+  }
+  ::SetTimer(GetHandle(), kGpuWatchdogTimerId, kGpuWatchdogIntervalMs, nullptr);
+  LogRunnerLine("gpu_watchdog armed interval_ms=" + std::to_string(kGpuWatchdogIntervalMs) +
+                " relaunch_guard=" + (gpu_loss_state_->relaunch_guard_set() ? "1" : "0"));
+}
+
+void FlutterWindow::OnGpuWatchdogTimer() {
+  if (gpu_loss_state_ == nullptr) {
+    return;
+  }
+  const long reason = gpu_watchdog_.Poll();
+  const nycdesk::GpuLossAction action =
+      gpu_loss_state_->OnPoll(reason, static_cast<std::uint64_t>(::GetTickCount64()));
+  if (action == nycdesk::GpuLossAction::kNone) {
+    return;
+  }
+  if (action == nycdesk::GpuLossAction::kClearGuard) {
+    ::SetEnvironmentVariableW(L"NYCDESK_GPU_RELAUNCH", nullptr);
+    LogRunnerLine("gpu_watchdog guard_cleared healthy_ms=" +
+                  std::to_string(nycdesk::kGpuRelaunchGuardClearMs));
+    return;
+  }
+  LogRunnerLine(nycdesk::FormatGpuLossLog(reason, action));
+  ::KillTimer(GetHandle(), kGpuWatchdogTimerId);
+  gpu_watchdog_.Stop();
+  if (action == nycdesk::GpuLossAction::kRelaunchSoftware) {
+    if (RelaunchWithSoftwareRenderer()) {
+      RemoveTrayIcon(GetHandle());
+      ::ExitProcess(0);
+    }
+    LogRunnerLine("gpu_watchdog relaunch_failed stage=software");
+  } else {
+    if (RelaunchAfterGpuLoss()) {
+      RemoveTrayIcon(GetHandle());
+      ::ExitProcess(0);
+    }
+    LogRunnerLine("gpu_watchdog relaunch_failed stage=default");
+  }
+  ShowGdiFallback(nycdesk::RegionContent::NoData, nycdesk::RegionSample());
+  health_check_done_ = true;
+}
+
+bool FlutterWindow::RelaunchAfterGpuLoss() {
+  // 新进程要知道自己是被设备丢失拉起来的：再丢就升级到软件渲染，避免无限重启。
+  ::SetEnvironmentVariableW(L"NYCDESK_GPU_RELAUNCH", L"1");
+  // 单实例锁还在旧进程手上，新进程要等它退完（main.dart 的 kRelaunchLockWaitMs）。
+  ::SetEnvironmentVariableW(L"NYCDESK_RELAUNCH", L"1");
+  std::wstring command_line = ::GetCommandLineW();
+  STARTUPINFOW startup_info{};
+  startup_info.cb = sizeof(startup_info);
+  PROCESS_INFORMATION process_info{};
+  const BOOL started = ::CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, TRUE, 0,
+                                        nullptr, nullptr, &startup_info, &process_info);
+  if (!started) {
+    LogRunnerLine("gpu_watchdog relaunch_failed error=" + std::to_string(::GetLastError()));
+    return false;
+  }
+  ::CloseHandle(process_info.hThread);
+  ::CloseHandle(process_info.hProcess);
+  LogRunnerLine("gpu_watchdog relaunch stage=default pid=" +
+                std::to_string(process_info.dwProcessId));
+  return true;
 }
 
 void FlutterWindow::ScheduleHealthCheck(UINT delay_ms) {
@@ -460,6 +548,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_TIMER:
       if (wparam == kRenderHealthTimerId) {
         OnHealthTimer();
+        return 0;
+      }
+      if (wparam == kGpuWatchdogTimerId) {
+        OnGpuWatchdogTimer();
         return 0;
       }
       break;

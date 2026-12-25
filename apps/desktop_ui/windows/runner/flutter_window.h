@@ -8,6 +8,8 @@
 #include <string>
 
 #include "display_topology_probe.h"
+#include "gpu_watchdog.h"
+#include "nycdesk/common/gpu_loss.hpp"
 #include "nycdesk/common/render_fallback.hpp"
 #include "render_fallback_panel.h"
 #include "win32_window.h"
@@ -46,6 +48,10 @@ class FlutterWindow : public Win32Window {
   void ApplySoftwareRendererSwitches();
   // 降级到软件渲染：重启进程（不在同进程里换引擎，理由见 .cpp）。
   bool RelaunchWithSoftwareRenderer();
+  // GPU 设备丢失看门狗（NYCD-426）：哨兵 D3D11 设备 + 定时 GetDeviceRemovedReason。
+  void StartGpuWatchdog();
+  void OnGpuWatchdogTimer();
+  bool RelaunchAfterGpuLoss();
   std::wstring FallbackPanelText(nycdesk::RegionContent verdict, const nycdesk::RegionSample& sample) const;
 
   // The project to run.
@@ -85,6 +91,10 @@ class FlutterWindow : public Win32Window {
   RenderFallbackPanel render_fallback_panel_;
   nycdesk::RegionSample last_sample_;
   nycdesk::RegionContent last_verdict_ = nycdesk::RegionContent::NoData;
+
+  // NYCD-426 GPU 设备丢失看门狗：哨兵设备与状态机（判据在 native/common/gpu_loss.hpp）。
+  GpuWatchdog gpu_watchdog_;
+  std::unique_ptr<nycdesk::GpuLossWatchdogState> gpu_loss_state_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

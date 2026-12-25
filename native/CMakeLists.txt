@@ -86,6 +86,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/display_topology_test.cpp
   # 首帧自证与渲染后端降级（NYCD-262）：判空必须降级、有内容必须不动。
   ${NYCDESK_TEST_DIR}/render_fallback_test.cpp
+  # GPU 设备丢失看门狗（NYCD-426）：设备丢失才重启、重启风暴升级软件渲染、健康够久清闸门。
+  ${NYCDESK_TEST_DIR}/gpu_loss_test.cpp
   ${NYCDESK_TEST_DIR}/capture_ladder_test.cpp
   ${NYCDESK_TEST_DIR}/capture_reselect_test.cpp
   ${NYCDESK_TEST_DIR}/fault_backoff_test.cpp
@@ -386,6 +388,7 @@ set(NYCDESK_TEST_SUITES
     # 「只有虚拟显示器」自证（NYCD-243）：用例名前缀即过滤词。
     display_topology
     render_fallback
+    gpu_loss
     fault_backoff
     display_map
     coordinate_cases

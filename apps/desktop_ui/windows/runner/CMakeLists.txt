@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "cursor_clip_bridge.cpp"
   "display_topology_probe.cpp"
+  "gpu_watchdog.cpp"
   "ime_bridge.cpp"
   "flutter_window.cpp"
   "native_texture_bridge.cpp"
