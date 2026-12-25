@@ -52,6 +52,7 @@ func FingerprintRawSPKI(spkiDER []byte) Fingerprint {
 // 契约（P1-1 冻结签名）：`FingerprintSPKI(der []byte) ([32]byte, error)`。
 // 返回匿名数组而不是命名类型，是为了让 `[32]byte` 与调用方的字面量互操作；
 // Fingerprint 只是它的别名载体（同一底层类型，可直接赋值）。
+// 生产路径用 FingerprintCertificate；本入口供测试与文档对照契约算法（三端注释引用此名）。
 func FingerprintSPKI(certDER []byte) (Fingerprint, error) {
 	if len(certDER) == 0 {
 		return Fingerprint{}, errors.New("secure: 证书 DER 为空")

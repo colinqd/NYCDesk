@@ -5390,7 +5390,7 @@ class SignalingCandidate {
   }
 }
 
-/// SignalingRelay 对应 signaling.relay（both）。RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）
+/// SignalingRelay 对应 signaling.relay（both）。RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（中继服务已实现并启用：server/signaling/internal/relay）
 class SignalingRelay {
   const SignalingRelay({
     this.sessionId = '',
@@ -5409,7 +5409,7 @@ class SignalingRelay {
   /// `addr`（`string`）：可选。中继地址（服务器填充）
   final String addr;
 
-  /// `port`（`u16`）：可选。中继端口（服务器填充；P2 才接入真实 TURN）
+  /// `port`（`u16`）：可选。中继端口（服务器填充）
   final int port;
 
   /// `token`（`string`）：可选。中继鉴权令牌，短时有效（服务器填充）

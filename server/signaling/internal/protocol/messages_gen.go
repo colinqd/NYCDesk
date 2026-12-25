@@ -226,7 +226,7 @@ const (
 	// MsgSignalingCandidate CANDIDATE：双向交换候选（打洞阶段）（id=104）
 	MsgSignalingCandidate MsgID = 104
 
-	// MsgSignalingRelay RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）（id=105）
+	// MsgSignalingRelay RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（中继服务已实现并启用：server/signaling/internal/relay）（id=105）
 	MsgSignalingRelay MsgID = 105
 
 	// MsgSignalingPing PING：心跳（刷新 LastSeen；超过 signaling_heartbeat_timeout_ms（默认 30s）未活动由 Sweep 清理）（id=106）
@@ -342,7 +342,7 @@ var messageTable = map[MsgID]MessageMeta{
 	MsgSignalingLookup:         {ID: MsgSignalingLookup, Name: "lookup", Namespace: "signaling", Direction: "client_to_server", Encoding: "json", Doc: "LOOKUP：凭配对码查询被控设备（自设码长期有效、可重复查询）"},
 	MsgSignalingConnect:        {ID: MsgSignalingConnect, Name: "connect", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "CONNECT：请求在两端之间建立会话（session_id 由客户端生成并携带）"},
 	MsgSignalingCandidate:      {ID: MsgSignalingCandidate, Name: "candidate", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "CANDIDATE：双向交换候选（打洞阶段）"},
-	MsgSignalingRelay:          {ID: MsgSignalingRelay, Name: "relay", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）"},
+	MsgSignalingRelay:          {ID: MsgSignalingRelay, Name: "relay", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（中继服务已实现并启用：server/signaling/internal/relay）"},
 	MsgSignalingPing:           {ID: MsgSignalingPing, Name: "ping", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "PING：心跳（刷新 LastSeen；超过 signaling_heartbeat_timeout_ms（默认 30s）未活动由 Sweep 清理）"},
 	MsgSignalingError:          {ID: MsgSignalingError, Name: "error", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "ERROR：信令错误回报（含 RATE_LIMITED 的 retry_after_ms）"},
 	MsgSignalingRegisterReply:  {ID: MsgSignalingRegisterReply, Name: "register_reply", Namespace: "signaling", Direction: "server_to_client", Encoding: "json", Doc: "REGISTER_REPLY：注册成功（服务端不回传配对码——码是请求方自己设的）"},
