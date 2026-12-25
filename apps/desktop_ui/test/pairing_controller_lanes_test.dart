@@ -1,4 +1,4 @@
-// COL-254：四路开关的生命周期归连接控制器 —— 会话没了，按钮不能还亮着。
+// COL-254：两路开关的生命周期归连接控制器 —— 会话没了，按钮不能还亮着。
 //
 // 这里只测「断开」的两个入口（用户点断开 / 对端先断），因为它们是两段完全不同的
 // 代码路径：前者走 [PairingController.disconnect]，后者走实时状态监听。只测其中一条
@@ -31,7 +31,7 @@ bool _allOff(MediaLanes lanes) =>
     MediaLane.values.every((MediaLane lane) => lanes.statusOf(lane).isOff);
 
 void main() {
-  test('连上之后四路默认都是 off（连接只连接，不主动开画面）', () async {
+  test('连上之后两路默认都是 off（连接只连接，不主动开画面）', () async {
     final LiveFakePairingGateway gateway = LiveFakePairingGateway(sessionSummaryForTests());
     final PairingController controller = _connectedController(gateway);
     await controller.submit();
@@ -41,7 +41,7 @@ void main() {
     expect(controller.media.anyOn, isFalse);
   });
 
-  test('用户点断开：四路全部回 off', () async {
+  test('用户点断开：两路全部回 off', () async {
     final LiveFakePairingGateway gateway = LiveFakePairingGateway(sessionSummaryForTests());
     final PairingController controller = _connectedController(gateway);
     await controller.submit();
@@ -54,12 +54,12 @@ void main() {
     expect(_allOff(controller.media), isTrue, reason: '断开后下一次会话不能一进来就"已经在看"');
   });
 
-  test('对端先断（sessionRunning 变 false）：四路全部回 off', () async {
+  test('对端先断（sessionRunning 变 false）：两路全部回 off', () async {
     final LiveFakePairingGateway gateway = LiveFakePairingGateway(sessionSummaryForTests());
     final PairingController controller = _connectedController(gateway);
     await controller.submit();
     _turnOn(controller.media, MediaLane.desktop);
-    _turnOn(controller.media, MediaLane.audio);
+    _turnOn(controller.media, MediaLane.camera);
 
     gateway.live.value = const SessionLiveState(sessionRunning: false);
 

@@ -27,10 +27,6 @@ class FakeHostProcess implements ControlledHostProcess {
   @override
   Stream<String> get stderrLines => err.stream;
 
-  /// 假进程没有落盘：界面上「打开日志」在这种替身下应当被禁用。
-  @override
-  String? get logPath => null;
-
   @override
   Future<int> get exitCode => _exit.future;
 

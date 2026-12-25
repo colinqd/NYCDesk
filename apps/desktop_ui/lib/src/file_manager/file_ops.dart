@@ -28,13 +28,6 @@ String fileOpLabel(FileOpKind kind) => switch (kind) {
 /// 同名冲突的处置。默认 [ask]：界面上必须弹一次并把「对本次全部应用」摆在同一处。
 enum ConflictPolicy { ask, overwrite, skip, rename }
 
-String conflictPolicyLabel(ConflictPolicy policy) => switch (policy) {
-      ConflictPolicy.ask => '每次询问',
-      ConflictPolicy.overwrite => '覆盖',
-      ConflictPolicy.skip => '跳过',
-      ConflictPolicy.rename => '重命名（自动加序号）',
-    };
-
 /// 取消信号。用函数而不是对象：能力层（原生回调/协程）只需要问一句「还继续吗」。
 typedef CancelCheck = bool Function();
 

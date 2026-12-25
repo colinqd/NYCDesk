@@ -31,8 +31,6 @@ class SourceFrame {
   final double width;
   final double height;
 
-  bool get isFull => left == 0 && top == 0 && width == 1 && height == 1;
-
   /// 帧内比例 u/v（0..1）→ 桌面归一比例（夹到 0..1）。
   (double, double) toDesktop(double u, double v) {
     final double du = u.isNaN ? 0 : u.clamp(0.0, 1.0);
@@ -193,6 +191,7 @@ class LetterboxFit {
 /// 依旧等比、依旧不变形），不影响点击落点的正确性——坐标是相对内容矩形算的。
 const double kDefaultRemoteAspect = 16 / 9;
 
+@visibleForTesting
 double remoteAspectRatio({int? width, int? height}) {
   final int? w = width;
   final int? h = height;
@@ -413,6 +412,7 @@ class SessionViewGeometry {
   ///
   /// 落点换算里「减去滚动偏移」就是这一步——内容矩形本身已经带着它，
   /// 所以不要在外面再减一次（那会重复扣除，点得越远偏得越多）。
+  @visibleForTesting
   Offset get scrollOffset => Offset(
         math.max(0, -contentOrigin.dx),
         math.max(0, -contentOrigin.dy),

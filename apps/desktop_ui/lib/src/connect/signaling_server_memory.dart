@@ -1,9 +1,6 @@
 library;
 
 import 'dart:convert';
-import 'dart:io';
-
-import 'server_book.dart';
 
 /// 「上次用的信令服务器」：只记一个地址，供连接页下次预填。
 ///
@@ -42,46 +39,5 @@ class SignalingServerMemory {
     } on FormatException {
       return const SignalingServerMemory();
     }
-  }
-}
-
-/// 与服务器簿同目录（`<配置目录>/signaling-last.json`）。
-class SignalingMemoryPaths {
-  const SignalingMemoryPaths({required this.path});
-
-  final String path;
-
-  factory SignalingMemoryPaths.forCurrentPlatform([Map<String, String>? environment]) {
-    // 目录规则不在这里重写一遍：服务器簿知道自己在哪个目录，这里只换文件名。
-    // 两份 APPDATA/XDG 判据一定会漂移（改一处忘一处），而它们必须落在同一个目录里。
-    return SignalingMemoryPaths(
-      path: ServerBookPaths.forCurrentPlatform(environment).sibling('signaling-last.json'),
-    );
-  }
-}
-
-class SignalingServerStore {
-  SignalingServerStore({required this.paths});
-
-  final SignalingMemoryPaths paths;
-
-  /// 读取：文件不存在/坏掉都返回空记录。
-  Future<SignalingServerMemory> load() async {
-    final File file = File(paths.path);
-    try {
-      if (!await file.exists()) {
-        return const SignalingServerMemory();
-      }
-      return SignalingServerMemory.decode(await file.readAsString());
-    } on FileSystemException {
-      return const SignalingServerMemory();
-    }
-  }
-
-  /// 写一次；失败时抛给调用方（页面只提示"本次不会被记住"，不拦连接）。
-  Future<void> save(String address) async {
-    final File file = File(paths.path);
-    await file.parent.create(recursive: true);
-    await file.writeAsString(SignalingServerMemory(address: address).encode(), flush: true);
   }
 }

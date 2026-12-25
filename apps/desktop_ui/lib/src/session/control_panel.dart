@@ -362,11 +362,11 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildChannels(theme),
                               if (widget.transfer != null) ...<Widget>[
                                 const SizedBox(height: 10),
-                                _buildTransfer(theme),
+                                _buildTransfer(),
                               ],
                               if (widget.clipboard != null) ...<Widget>[
                                 const SizedBox(height: 10),
-                                _buildClipboard(theme),
+                                _buildClipboard(),
                               ],
                               const SizedBox(height: 6),
                               _buildSwitches(),
@@ -829,7 +829,7 @@ class _ControlPanelState extends State<ControlPanel> {
   }
 
   /// 文件互传：会话中才用得上的外设，放在文字输入之后、开关之前。
-  Widget _buildTransfer(ThemeData theme) {
+  Widget _buildTransfer() {
     final FileTransferController? transfer = widget.transfer;
     if (transfer == null) {
       return const SizedBox.shrink();
@@ -839,7 +839,7 @@ class _ControlPanelState extends State<ControlPanel> {
 
   /// 剪贴板：与文件互传同一段位置（都是"会话中才用得上的外设"），
   /// 但**独立开关** —— 剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
-  Widget _buildClipboard(ThemeData theme) {
+  Widget _buildClipboard() {
     final ClipboardController? clipboard = widget.clipboard;
     if (clipboard == null) {
       return const SizedBox.shrink();

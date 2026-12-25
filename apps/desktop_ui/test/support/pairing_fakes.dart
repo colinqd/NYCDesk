@@ -67,15 +67,13 @@ class FakePairingGateway extends PairingGateway {
   }
 }
 
-/// 内存版端点层：连接页只用它的 load/clearUser（saveUser 不再由这一页调用）。
+/// 内存版端点层：连接页只用它的 load。
 class FakeEndpointStore extends EndpointStore {
   FakeEndpointStore({this.resolved, this.loadError})
       : super(paths: const EndpointPaths(configPath: 'unused', userPath: 'unused'));
 
   final ResolvedEndpoint? resolved;
   final String? loadError;
-  EndpointSpec? savedUser;
-  int clearCalls = 0;
 
   @override
   Future<ResolvedEndpoint> load() async {
@@ -83,26 +81,8 @@ class FakeEndpointStore extends EndpointStore {
     if (error != null) {
       throw EndpointConfigException(error);
     }
-    final ResolvedEndpoint base = resolved!;
-    final EndpointSpec? user = savedUser;
-    if (user == null) {
-      return base;
-    }
-    // 与真实实现一致：用户层只覆盖地址，pins / session_pins 继承配置层。
-    return ResolvedEndpoint(
-      spec: user.copyWith(pins: base.spec.pins, sessionPins: base.spec.sessionPins),
-      source: EndpointSource.user,
-      pinSource: base.pinSource,
-      sessionPinSource: base.sessionPinSource,
-      version: base.version,
-    );
+    return resolved!;
   }
-
-  @override
-  Future<void> saveUser(EndpointSpec spec) async => savedUser = spec;
-
-  @override
-  Future<void> clearUser() async => clearCalls++;
 }
 
 /// 带实时状态的假网关：能模拟「收到首帧 → 纹理重建 → 引擎 id 变化」，也能模拟

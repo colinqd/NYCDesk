@@ -234,10 +234,6 @@ abstract class ControlledHostProcess {
   Stream<String> get stderrLines;
   Future<int> get exitCode;
 
-  /// 宿主这一轮的日志文件（stdout/stderr 逐行落盘）；null = 没有落盘（测试替身）。
-  /// 界面的「打开日志」用它：被控端出问题时用户能自己把文件发过来，不必远程读内存。
-  String? get logPath;
-
   /// 立刻终止（Windows 上是 TerminateProcess，不等对端断开）。
   void kill();
 }
@@ -745,9 +741,7 @@ class HostPipeDrain {
 }
 
 class _DartHostProcess implements ControlledHostProcess {
-  _DartHostProcess(this._process, {File? logFile})
-      : logPath = logFile?.path,
-        _sink = logFile?.openWrite() {
+  _DartHostProcess(this._process, {File? logFile}) : _sink = logFile?.openWrite() {
     // **宿主 stdout/stderr 必须无条件被抽干**，与有没有人听、听的人抛不抛异常都无关。
     //
     // 2026-12-22 18:47 现场：壳在一条 `MissingPluginException`（tray_manager 的 setIcon）
@@ -775,9 +769,6 @@ class _DartHostProcess implements ControlledHostProcess {
 
   late final HostPipeDrain _stdoutDrain;
   late final HostPipeDrain _stderrDrain;
-
-  @override
-  final String? logPath;
 
   void _write(String channel, String line) {
     final IOSink? sink = _sink;

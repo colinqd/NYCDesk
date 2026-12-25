@@ -51,18 +51,3 @@ String localParent(String path, {bool? windows}) {
   }
   return trimmed.substring(0, cut);
 }
-
-/// 路径末段（面包屑与「当前目录名」用）。根路径返回它自己。
-String localBaseName(String path) {
-  String trimmed = path;
-  while (trimmed.length > 1 && (trimmed.endsWith('/') || trimmed.endsWith(r'\'))) {
-    trimmed = trimmed.substring(0, trimmed.length - 1);
-  }
-  final int slash = trimmed.lastIndexOf('/');
-  final int backslash = trimmed.lastIndexOf(r'\');
-  final int cut = slash > backslash ? slash : backslash;
-  if (cut < 0) {
-    return trimmed;
-  }
-  return trimmed.substring(cut + 1);
-}

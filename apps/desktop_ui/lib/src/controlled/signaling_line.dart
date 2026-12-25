@@ -5,9 +5,12 @@
 // 「(未配置)（已注册）」，用户无从判断到底挂没挂。所以这里把「拿到的事实」压成一句话：
 // 先定状态，再由状态决定说什么，绝不再把两个兜底串接在一起。
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'controlled_host.dart' show ControlledSignalingLinkState;
 
 /// 状态的**一个词**（可用性着色、路由行用）。词与词互斥，永远不同时出现两个。
+@visibleForTesting
 String signalingStateWord(ControlledSignalingLinkState? state) {
   switch (state) {
     case ControlledSignalingLinkState.online:
