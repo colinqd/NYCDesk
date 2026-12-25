@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e71c0e89e0a9660e",
-          "value": 30277,
-          "why": "NYCD-413：批次 2 整合树重生成"
+          "digest": "68a5e9167cd357bf",
+          "value": 30222,
+          "why": "NYCD-423：批次 3 整合树重生成"
         },
         "abs_headroom": {
-          "digest": "eaa0689a095d4394",
-          "value": 336,
-          "why": "NYCD-413：批次 2 整合树重生成"
+          "digest": "6b3c238ebcf1f3c0",
+          "value": 404,
+          "why": "NYCD-423：批次 3 整合树重生成"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "7f0c3276f2190498",
-          "value": 29941,
-          "why": "NYCD-413：批次 2 整合树重生成"
+          "digest": "eaec86c11c4df89e",
+          "value": 29818,
+          "why": "NYCD-423：批次 3 整合树重生成"
         },
         "files": {
-          "digest": "74bbcf773c82f8b9",
-          "value": 1430,
-          "why": "NYCD-413：批次 2 整合树重生成"
+          "digest": "da4bb298d82e8b0c",
+          "value": 1428,
+          "why": "NYCD-423：批次 3 整合树重生成"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "ec9d9aa6d672b62c",
-          "value": "1d0631ef933d2f0e056cbd432cf69f255ec960ce2332c0b485f7b64a5099ce25",
-          "why": "NYCD-413：批次 2 整合树重生成（CodeQL 误报消除后）"
+          "digest": "00f8d92971d43391",
+          "value": "8b82aad4ff358ba2878ca7ea6e3a875ec389035deae4b63435065ca357a3f3e1",
+          "why": "NYCD-423：批次 3 整合树重生成"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "e02eac52f779d5c8",
-          "value": 2018496,
-          "why": "NYCD-413：批次 2 整合树重生成（CodeQL 误报消除后）"
+          "digest": "a387027b9c4e9166",
+          "value": 2014788,
+          "why": "NYCD-423：批次 3 整合树重生成"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
