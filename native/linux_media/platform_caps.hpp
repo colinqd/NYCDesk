@@ -11,8 +11,10 @@
 //                              注意：探测通过 ≠ 本交付能硬编 —— VAAPI 编码本体尚未实现
 //                              （无 GPU 可验，见 README「什么能证明 / 什么不能证明」），
 //                              所以 MediaEngine::QueryCaps 的 hardware 仍恒为 false。
-//   * ProbeXTestInjection()—— 注入属 W3.8，仍是固定 NotSupported。「能抓帧」不能推出
-//                              「能注入」，两者的失败模式完全不同（后者需要活动会话与焦点）。
+//   * ProbeXTestInjection()—— 「这台机器的 X server 有没有 XTest 扩展」。真的开一条
+//                              X 连接去问扩展；没有 DISPLAY / 扩展缺失都返回 NotSupported
+//                              并写原因。「能抓帧」不能推出「能注入」，两者的失败模式不同
+//                              （后者需要活动会话与焦点）。
 //
 // 为什么探测要带原因：容器里 ProbeVaapiEncoder 返回 NotSupported 是**预期**结果，
 // 没有原因时「没有 /dev/dri」与「驱动不支持 H.264 编码」在日志里长得一模一样，

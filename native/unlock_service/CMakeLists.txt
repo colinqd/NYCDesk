@@ -104,10 +104,8 @@ if(WIN32)
     # advapi32：SCM 与安全描述符；user32：SendInput/桌面；wtsapi32：会话令牌与活动会话查询；
     # bcrypt：crypto/random 的 BCryptGenRandom（win_media 那份 nycdesk_common 不公开它）；
     # crypt32：自动解锁凭据的 DPAPI（机器域）；
-    # uiautomationcore + ole32 + oleaut32：回读口令框字符数（现代登录界面是 XAML，
-    # 口令框不是 HWND 编辑框，只有 UIA 的 ValuePattern 读得到）。
     # d3d11 + dxgi：安全桌面的 Desktop Duplication（见 desktop_dup_win.cpp 的理由）。
-    advapi32 user32 wtsapi32 bcrypt gdi32 crypt32 uiautomationcore ole32 oleaut32 d3d11 dxgi
+    advapi32 user32 wtsapi32 bcrypt gdi32 crypt32 d3d11 dxgi
   )
   target_compile_definitions(nycdesk_unlock_platform PRIVATE
     # PIPE_REJECT_REMOTE_CLIENTS / GetNamedPipeClientSessionId 都是 Vista+ 的接口，

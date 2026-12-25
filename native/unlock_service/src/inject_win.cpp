@@ -39,18 +39,6 @@ LONG ToAbsolute(std::uint16_t norm) {
   return static_cast<LONG>((static_cast<std::uint32_t>(norm) * 65535u + 5000u) / 10000u);
 }
 
-// 桌面的 UI 名（UOI_NAME）。OpenInputDesktop 成功**不代表**落在安全桌面上：未锁屏时它给的是
-// "Default"，而 SendInput 照样成功 —— 字符就进了用户正在打字的窗口（2026-11-30 事故）。
-std::string DesktopName(HDESK desktop) {
-  wchar_t buffer[128] = {};
-  DWORD needed = 0;
-  if (desktop == nullptr ||
-      !::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed)) {
-    return std::string();
-  }
-  return Narrow(std::wstring(buffer));
-}
-
 class SystemInputSink : public RequestHandler::Sink {
  public:
   explicit SystemInputSink(int target_session) : target_session_(target_session) {}
@@ -72,7 +60,7 @@ class SystemInputSink : public RequestHandler::Sink {
     // 探测失败 → logonui_alive 保持 false → 拒绝（安全侧默认）。
     bool logonui_known = false;
     (void)IsLogonUIRunning(target_session_, &facts.logonui_alive, &logonui_known, nullptr);
-    facts.desktop_name = DesktopName(desktop_);
+    facts.desktop_name = detail::DesktopNameOf(desktop_);
     const InjectRefusal refusal = EvaluateInjectPreconditions(facts);
     if (refusal != InjectRefusal::None) {
       // 拒绝路径必须留一行机读日志：没有它，下次还是查不出「谁在往哪打字」。

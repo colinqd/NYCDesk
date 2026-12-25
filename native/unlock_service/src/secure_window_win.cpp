@@ -151,48 +151,6 @@ std::vector<WindowInfo> EnumerateTopLevelWindows(std::size_t max_windows) {
   return windows;
 }
 
-int ChooseCredentialBox(const WindowInfo* windows, std::size_t count,
-                        long screen_height) noexcept {
-  if (windows == nullptr || count == 0) {
-    return -1;
-  }
-  int best = -1;
-  int best_score = 0;
-  for (std::size_t index = 0; index < count; ++index) {
-    const WindowInfo& window = windows[index];
-    if (!window.visible) {
-      continue;
-    }
-    // 单行输入框的形状：够宽、高度在 16..120 之间（太矮是分隔线，太高是容器）。
-    if (window.width < 120 || window.height < 16 || window.height > 120) {
-      continue;
-    }
-    // 竖直位置在屏幕中段（登录界面的密码框就在那一片）。
-    const long center_y = window.top + window.height / 2;
-    if (screen_height > 0 && (center_y < screen_height / 4 || center_y > screen_height * 3 / 4)) {
-      continue;
-    }
-    int score = 1;
-    const std::string& name = window.class_name;
-    if (name.find("Edit") != std::string::npos) {
-      score += 4;
-    }
-    if (name.find("CoreWindow") != std::string::npos) {
-      score += 3;
-    }
-    if (name.find("DirectUI") != std::string::npos) {
-      score += 2;
-    }
-    // 越宽越像输入框（同分时取更宽的）。
-    score += static_cast<int>(window.width / 400);
-    if (best < 0 || score > best_score) {
-      best = static_cast<int>(index);
-      best_score = score;
-    }
-  }
-  return best;
-}
-
 std::vector<std::string> DescribeLogonUIChildren(HWND parent, std::size_t max_lines) {
   std::vector<std::string> lines;
   if (parent == nullptr || max_lines == 0) {
