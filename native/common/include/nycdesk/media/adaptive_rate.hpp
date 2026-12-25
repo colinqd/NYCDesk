@@ -116,7 +116,7 @@ class AdaptiveRateController {
    * interval_ms == 0 的样本必须被忽略：畸形样本没有可测量的量，混进来只会让目标乱动。
    */
   bool OnFeedback(std::uint64_t recv_bytes, std::uint32_t interval_ms, std::uint32_t recv_frames,
-                  std::uint32_t congestion_evidence, std::uint16_t rtt_ms, std::uint64_t now_ms);
+                  std::uint32_t congestion_evidence, std::uint64_t now_ms);
 
   const AdaptiveTarget& target() const { return target_; }
   /** 最近一次变化；调用方打完日志后可以不清零（下一次变化会覆盖）。 */

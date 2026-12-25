@@ -653,7 +653,6 @@ void HostVideoPipeline::Pump() {
                                        src_height,
                                        viewport_rect,
                                        viewport_device_width,
-                                       viewport_device_height,
                                        viewport_client_scale,
                                        active_scale.max_width};
       have_plan = media::ComputeViewportCrop(request, &plan, &plan_reason);
@@ -1019,6 +1018,39 @@ void HostVideoPipeline::Pump() {
   // 之前重新判一次黑，否则判的是源帧、发的是另一块，两者可以一黑一亮。
   bool pixels_scaled = false;
 
+  const auto apply_scaled_frame = [&](std::uint32_t scaled_from_width,
+                                      std::uint32_t scaled_from_height,
+                                      const media::SourceRegion* region) {
+    pixels = scaled_frame.data;
+    pixels_scaled = true;
+    stride = scaled_frame.stride;
+    width = scaled_frame.width;
+    height = scaled_frame.height;
+    if (scaled_from_width == scaled_src_width && scaled_from_height == scaled_src_height &&
+        width == scaled_dst_width && height == scaled_dst_height) {
+      return;
+    }
+    scaled_src_width = scaled_from_width;
+    scaled_src_height = scaled_from_height;
+    scaled_dst_width = width;
+    scaled_dst_height = height;
+    if (region != nullptr) {
+      std::printf("video_scale src=%ux%u crop=%ux%u dst=%ux%u max_width=%u\n",
+                  static_cast<unsigned>(scaled_from_width),
+                  static_cast<unsigned>(scaled_from_height),
+                  static_cast<unsigned>(region->width), static_cast<unsigned>(region->height),
+                  static_cast<unsigned>(width), static_cast<unsigned>(height),
+                  static_cast<unsigned>(active_scale.max_width));
+    } else {
+      std::printf("video_scale src=%ux%u dst=%ux%u max_width=%u scale=%.2f\n",
+                  static_cast<unsigned>(scaled_from_width),
+                  static_cast<unsigned>(scaled_from_height), static_cast<unsigned>(width),
+                  static_cast<unsigned>(height),
+                  static_cast<unsigned>(active_scale.max_width), active_scale.factor);
+    }
+    std::fflush(stdout);
+  };
+
   // 降规格：放在几何校验**之后**——那一步比对的是采集源尺寸与显示器尺寸，
   // 拿缩放后的尺寸去比会永远不符，于是每秒重建一次采集。
   //
@@ -1063,31 +1095,13 @@ void HostVideoPipeline::Pump() {
                                                        wanted.out_width, wanted.out_height,
                                                        &scaled_frame);
       if (IsOk(scaled) && scaled_frame.data != nullptr) {
-        pixels = scaled_frame.data;
-        pixels_scaled = true;
-        stride = scaled_frame.stride;
-        width = scaled_frame.width;
-        height = scaled_frame.height;
+        apply_scaled_frame(scaled_from_width, scaled_from_height, &region);
         plan_landed = true;
         sent.source_x = region.x;
         sent.source_y = region.y;
         sent.source_width = region.width;
         sent.source_height = region.height;
         sent.cropped = !region_is_full;
-        if (scaled_from_width != scaled_src_width || scaled_from_height != scaled_src_height ||
-            width != scaled_dst_width || height != scaled_dst_height) {
-          scaled_src_width = scaled_from_width;
-          scaled_src_height = scaled_from_height;
-          scaled_dst_width = width;
-          scaled_dst_height = height;
-          std::printf("video_scale src=%ux%u crop=%ux%u dst=%ux%u max_width=%u\n",
-                      static_cast<unsigned>(scaled_from_width),
-                      static_cast<unsigned>(scaled_from_height),
-                      static_cast<unsigned>(region.width), static_cast<unsigned>(region.height),
-                      static_cast<unsigned>(width), static_cast<unsigned>(height),
-                      static_cast<unsigned>(active_scale.max_width));
-          std::fflush(stdout);
-        }
       } else if (!scale_failed_reported) {
         scale_failed_reported = true;
         std::fprintf(stderr, "host: 裁剪缩放失败（%s），仍按原尺寸发送\n", StatusName(scaled));
@@ -1117,25 +1131,7 @@ void HostVideoPipeline::Pump() {
           pixels, width, height, stride, media::SourceRegion::Full(width, height), target_width,
           target_height, &scaled_frame);
       if (IsOk(scaled) && scaled_frame.data != nullptr) {
-        pixels = scaled_frame.data;
-        pixels_scaled = true;
-        stride = scaled_frame.stride;
-        width = scaled_frame.width;
-        height = scaled_frame.height;
-        // 只在尺寸变化时打一行：长稳日志里每帧一行没有信息量。
-        if (scaled_from_width != scaled_src_width || scaled_from_height != scaled_src_height ||
-            width != scaled_dst_width || height != scaled_dst_height) {
-          scaled_src_width = scaled_from_width;
-          scaled_src_height = scaled_from_height;
-          scaled_dst_width = width;
-          scaled_dst_height = height;
-          std::printf("video_scale src=%ux%u dst=%ux%u max_width=%u scale=%.2f\n",
-                      static_cast<unsigned>(scaled_from_width),
-                      static_cast<unsigned>(scaled_from_height), static_cast<unsigned>(width),
-                      static_cast<unsigned>(height),
-                      static_cast<unsigned>(active_scale.max_width), active_scale.factor);
-          std::fflush(stdout);
-        }
+        apply_scaled_frame(scaled_from_width, scaled_from_height, nullptr);
       } else if (!scale_failed_reported) {
         scale_failed_reported = true;
         std::fprintf(stderr, "host: 缩放失败（%s），仍按原尺寸发送\n", StatusName(scaled));

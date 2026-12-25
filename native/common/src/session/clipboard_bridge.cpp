@@ -7,8 +7,7 @@
 namespace nycdesk {
 namespace session {
 
-ClipboardBridge::ClipboardBridge(std::string peer_label)
-    : peer_label_(std::move(peer_label)), channel_(nullptr) {}
+ClipboardBridge::ClipboardBridge(std::string /*peer_label*/) : channel_(nullptr) {}
 
 ClipboardBridge::~ClipboardBridge() = default;
 

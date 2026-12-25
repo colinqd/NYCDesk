@@ -230,7 +230,7 @@ TEST(coordinate_cases_crop_rect_matches_host_plan) {
     nycdesk::protocol::ViewportReason reason{};
     const nycdesk::media::CropRequest request{
         static_cast<std::uint32_t>(item.desktop_w), static_cast<std::uint32_t>(item.desktop_h), rect,
-        static_cast<std::uint32_t>(item.source_w), static_cast<std::uint32_t>(item.source_h),
+        static_cast<std::uint32_t>(item.source_w),
         /*client_scale=*/2.0, /*out_width_cap=*/0};
     const bool ok = nycdesk::media::ComputeViewportCrop(request, &plan, &reason);
     CHECK(ok);

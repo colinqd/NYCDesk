@@ -64,7 +64,6 @@ CursorChannelSender::CursorChannelSender(PeerSession& session, Clock& clock,
 void CursorChannelSender::Activate() {
   active_ = true;
   const std::uint64_t now_us = clock_.NowUs();
-  active_since_us_ = now_us;
   last_row_us_ = now_us;
   // 基线：激活之前（以及上一轮回退期间）的发送失败不算这一轮的账，
   // 否则一次回退之后的重新激活会被历史失败立刻再判一次回退。

@@ -40,8 +40,6 @@ struct CursorClientStats {
   std::uint32_t last_x_norm{0};
   std::uint32_t last_y_norm{0};
   std::uint32_t last_shape_id{0};
-  std::uint64_t last_pts_us{0};
-  std::uint64_t last_presented_pts_us{0};
   bool enabled{false};
   bool cursor_baked{true};
   // 收到过几条 session.cursor_fallback（每次回退 +1；重新激活不会减）。
@@ -50,7 +48,7 @@ struct CursorClientStats {
 
 class CursorClient {
  public:
-  // 当前该画的东西（拷贝给 UI 用）。visible=false 或 !has_shape = 不画。
+  // 当前该画的东西（拷贝给 UI 用）。visible=false = 不画（Snapshot 返回 false）。
   struct View {
     /** 本地合成是否生效（= 没有烘焙）。false 时调用方一个像素都不许画。 */
     bool enabled{false};
@@ -60,7 +58,6 @@ class CursorClient {
     std::uint32_t shape_id{0};
     std::uint32_t transform_version{0};
     std::uint32_t display_id{0};
-    bool has_shape{false};
     std::int32_t width{0};
     std::int32_t height{0};
     std::int32_t hotspot_x{0};

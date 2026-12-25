@@ -73,7 +73,6 @@ bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
   const std::uint32_t src_height = request.src_height;
   const NormRectQ16 rect = request.rect;
   const std::uint32_t device_px_width = request.device_px_width;
-  const std::uint32_t device_px_height = request.device_px_height;
   const double client_scale = request.client_scale;
   const std::uint32_t out_width_cap = request.out_width_cap;
   if (plan == nullptr || reason == nullptr || src_width < kMinScaleDimension ||
@@ -157,9 +156,6 @@ bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
   if (out_height > height) {
     out_height = height;
   }
-  // device_px_height 只是交叉印证（主控端的宽高比可能被它的可视区裁掉一点），
-  // 真正决定纵向的是"按宽度等比"。两者差得多说明对端算错了，但那不该让画面变形。
-  (void)device_px_height;
   plan->out_width = out_width;
   plan->out_height = ClampDimension(out_height, height);
   return true;

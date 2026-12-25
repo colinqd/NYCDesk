@@ -10,8 +10,7 @@
 namespace nycdesk {
 namespace session {
 
-FileManagerBridge::FileManagerBridge(std::string peer_label)
-    : peer_label_(std::move(peer_label)) {}
+FileManagerBridge::FileManagerBridge(std::string /*peer_label*/) {}
 
 FileManagerBridge::~FileManagerBridge() = default;
 
@@ -146,8 +145,7 @@ void FileManagerBridge::Pump() {
   }
 }
 
-void FileManagerBridge::Shutdown(std::string_view reason) {
-  (void)reason;
+void FileManagerBridge::Shutdown() {
   std::lock_guard<std::mutex> guard(mutex_);
   shutdown_ = true;
   requests_.clear();

@@ -52,20 +52,6 @@ bool IsFatalPeerError(const protocol::Error& error) {
 
 }  // namespace
 
-const char* SessionPhaseName(SessionPhase phase) noexcept {
-  switch (phase) {
-    case SessionPhase::Idle:
-      return "idle";
-    case SessionPhase::Negotiating:
-      return "negotiating";
-    case SessionPhase::Active:
-      return "active";
-    case SessionPhase::Closed:
-      return "closed";
-  }
-  return "unknown";
-}
-
 const char* ReleaseCauseName(ReleaseCause cause) noexcept {
   switch (cause) {
     case ReleaseCause::Bye:
@@ -102,9 +88,6 @@ Status PeerSession::Negotiate(const protocol::Hello& peer_hello) {
     phase_ = SessionPhase::Closed;
     channel_.Close();
     return Status::NotSupported;
-  }
-  if (!peer_hello.device_id.empty()) {
-    remote_holder_ = peer_hello.device_id;
   }
   if (phase_ == SessionPhase::Idle) {
     phase_ = config_.auto_active ? SessionPhase::Active : SessionPhase::Negotiating;
@@ -209,56 +192,6 @@ Status PeerSession::LogSendFailure(const Status& sent, const char* what) {
     std::fprintf(stderr, "peer_session: %s send failed (%s)\n", what, StatusName(sent));
   }
   return sent;
-}
-
-Status PeerSession::SendFileOffer(const protocol::FileOffer& offer) {
-  if (phase_ == SessionPhase::Closed) {
-    return Status::InvalidArgument;
-  }
-  const std::string body = protocol::EncodeFileOffer(offer);
-  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-}
-
-Status PeerSession::SendFileAccept(const protocol::FileAccept& accept) {
-  if (phase_ == SessionPhase::Closed) {
-    return Status::InvalidArgument;
-  }
-  const std::string body = protocol::EncodeFileAccept(accept);
-  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-}
-
-Status PeerSession::SendFileReject(const protocol::FileReject& reject) {
-  if (phase_ == SessionPhase::Closed) {
-    return Status::InvalidArgument;
-  }
-  const std::string body = protocol::EncodeFileReject(reject);
-  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
-}
-
-Status PeerSession::SendFileChunk(const protocol::FileChunk& chunk) {
-  if (phase_ == SessionPhase::Closed) {
-    return Status::InvalidArgument;
-  }
-  const std::string body = protocol::EncodeFileChunk(chunk);
-  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()),
-                     transport::SendClass::File);
-}
-
-Status PeerSession::SendFileDone(const protocol::FileDone& done) {
-  if (phase_ == SessionPhase::Closed) {
-    return Status::InvalidArgument;
-  }
-  const std::string body = protocol::EncodeFileDone(done);
-  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()),
-                     transport::SendClass::File);
-}
-
-Status PeerSession::SendFileCancel(const protocol::FileCancel& cancel) {
-  if (phase_ == SessionPhase::Closed) {
-    return Status::InvalidArgument;
-  }
-  const std::string body = protocol::EncodeFileCancel(cancel);
-  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
 Status PeerSession::SendFileList(const protocol::FileList& list) {
@@ -418,7 +351,6 @@ Status PeerSession::SendVideoFeedback(const protocol::VideoFeedback& feedback) {
   if (!IsOk(sent)) {
     return sent;
   }
-  ++video_feedback_sent_;
   return Status::Ok;
 }
 
@@ -433,7 +365,6 @@ Status PeerSession::SendCursor(const protocol::Cursor& cursor) {
   if (!IsOk(sent)) {
     return sent;
   }
-  ++cursors_sent_;
   return Status::Ok;
 }
 
@@ -448,7 +379,6 @@ Status PeerSession::SendCursorShape(const protocol::CursorShape& shape) {
   if (!IsOk(sent)) {
     return sent;
   }
-  ++cursor_shapes_sent_;
   return Status::Ok;
 }
 
@@ -463,7 +393,6 @@ Status PeerSession::SendCursorShapeRequest(const protocol::CursorShapeRequest& r
   if (!IsOk(sent)) {
     return sent;
   }
-  ++cursor_shape_requests_sent_;
   return Status::Ok;
 }
 
@@ -481,7 +410,6 @@ Status PeerSession::SendCursorFallback(const protocol::CursorFallback& fallback)
   if (!IsOk(sent)) {
     return sent;
   }
-  ++cursor_fallbacks_sent_;
   return Status::Ok;
 }
 
@@ -902,7 +830,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    ++cursor_fallbacks_received_;
     if (cursor_fallback_handler_) {
       try {
         cursor_fallback_handler_(fallback);
@@ -922,7 +849,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    ++cursor_shapes_received_;
     if (cursor_shape_handler_) {
       try {
         cursor_shape_handler_(shape);
@@ -937,7 +863,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    ++cursors_received_;
     if (cursor_handler_) {
       try {
         cursor_handler_(cursor);
@@ -952,7 +877,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    ++cursor_shape_requests_received_;
     if (cursor_shape_request_handler_) {
       try {
         cursor_shape_request_handler_(request);
@@ -1534,7 +1458,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    ++video_feedback_received_;
     if (video_feedback_handler_) {
       try {
         video_feedback_handler_(feedback);
@@ -1676,12 +1599,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    if (audio_list_handler_) {
-      try {
-        audio_list_handler_(list);
-      } catch (...) {
-      }
-    }
+    // audio.list 在 native client/FFI 没有消费者：吃掉、不回调。
     return;
   }
   if (protocol::IsAudioStateJson(root)) {
@@ -1704,7 +1622,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    ++audio_requests_handled_;
     protocol::AudioState response{};
     response.audio_id = request.audio_id;
     if (audio_start_handler_) {
@@ -1733,7 +1650,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    ++audio_requests_handled_;
     protocol::AudioState response{};
     response.audio_id = request.audio_id;
     response.state = protocol::AudioStreamState::Stopped;
@@ -1772,7 +1688,6 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    ++host_audio_requests_handled_;
     protocol::HostAudioState state{};
     state.seq = request.seq;
     if (host_audio_handler_) {
@@ -1984,19 +1899,13 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     return;
   }
   // 锁屏画面共享的状态推送（schema_rev 32）：方向同样只有被控端→主控端。
-  // 主控端注册处理器消费它；被控端收到说明对端在回放或版本错位 —— 吃掉、计数，
-  // 不落兜底分支（那里会回一条 VERSION_UNSUPPORTED，两端互刷错误）。
+  // Android 主控端消费它（RemoteControlInbound）；native client/FFI 没有消费者 ——
+  // 吃掉、不回调，不落兜底分支（那里会回一条 VERSION_UNSUPPORTED，两端互刷错误）。
   if (protocol::IsLockShareStateJson(root)) {
     protocol::LockShareState state{};
     if (!protocol::DecodeLockShareState(body, &state)) {
       LogDecodeDropped("lock_share_state", root);
       return;
-    }
-    if (lock_share_state_handler_) {
-      try {
-        lock_share_state_handler_(state);
-      } catch (...) {
-      }
     }
     return;
   }

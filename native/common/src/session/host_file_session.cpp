@@ -32,6 +32,22 @@ void LogBrowse(const char* kind, const std::string& path, const std::string& res
   std::fflush(stdout);
 }
 
+struct CopyCallbacks {
+  FileManager::ProgressSink progress;
+  FileManager::DoneSink done;
+};
+
+CopyCallbacks MakeCopyCallbacks(PeerSession& session) {
+  CopyCallbacks callbacks;
+  callbacks.progress = [&session](const protocol::FileCopyProgress& progress) {
+    (void)session.SendFileCopyProgress(progress);
+  };
+  callbacks.done = [&session](const protocol::FileCopyDone& done) {
+    (void)session.SendFileCopyDone(done);
+  };
+  return callbacks;
+}
+
 }  // namespace
 
 HostFileSession::HostFileSession(const HostConfig& config_in, SteadyClock& clock_in,
@@ -410,14 +426,8 @@ void HostFileSession::Pump(PeerSession& session, transport::Channel& channel) {
     }
     // 复制按拍推进：每拍最多 2ms / 4MB（见 FileManager::PumpCopy 的两个上限）。
     // 事件只入发送队列，真正写 socket 由下面的 send_queue.Pump 统一做。
-    file_manager.PumpCopy(
-        NowMs(clock), 2000,
-        [&session](const protocol::FileCopyProgress& progress) {
-          (void)session.SendFileCopyProgress(progress);
-        },
-        [&session](const protocol::FileCopyDone& done) {
-          (void)session.SendFileCopyDone(done);
-        });
+    const CopyCallbacks copy_callbacks = MakeCopyCallbacks(session);
+    file_manager.PumpCopy(NowMs(clock), 2000, copy_callbacks.progress, copy_callbacks.done);
 }
 
 bool HostFileSession::ShouldBreak() const {
@@ -435,14 +445,8 @@ bool HostFileSession::ShouldBreak() const {
 void HostFileSession::CancelCopies(PeerSession& session) {
   // 会话要结束了：在途复制不能留着文件句柄与半截目标文件。已完成条目保留，收尾那条
   // done 如实带 partial；对端断开时它可能已经收不到，所以这一步只是资源与磁盘的清理。
-  file_manager.CancelCopy(
-      [&session](const protocol::FileCopyProgress& progress) {
-        (void)session.SendFileCopyProgress(progress);
-      },
-      [&session](const protocol::FileCopyDone& done) {
-        (void)session.SendFileCopyDone(done);
-      },
-      NowMs(clock));
+  const CopyCallbacks copy_callbacks = MakeCopyCallbacks(session);
+  file_manager.CancelCopy(copy_callbacks.progress, copy_callbacks.done, NowMs(clock));
 }
 
 void HostFileSession::LogSummary() {

@@ -113,7 +113,6 @@ class HostMediaStreams {
   AudioSession audio;
   AudioEncoderOwner audio_encoder;
   media::AudioEncoderConfig audio_encoder_config;
-  std::uint64_t audio_frame_index = 0;
   std::uint64_t audio_tx_frames = 0;
   std::uint64_t audio_tx_bytes = 0;
   std::uint64_t audio_send_failures = 0;
@@ -128,16 +127,10 @@ class HostMediaStreams {
   //
   // 每秒一行 audio_live，四个数是用户的一句话拆出来的：「特别小」→ rms_dbfs，
   // 「调大了有杂音」→ gain_applied_db 与 limited_blocks，「听起来延迟大」→ enc_ms/queue_ms。
-  // 累计量在这里，窗口量在 audio_live_* 里（窗口每秒清零，累计值要给 session 结束那行）。
+  // 窗口量在 audio_live_* 里（每秒清零）；audio_gain_applied_db_max 是整段会话的最大增益。
   // 自动增益（COL-230）：把采集电平自动抬到接近满刻度。用户报「音量偏小且调不动」的
   // 根因是**源就小**（媒体音量顶格时音量键只能往小调），不是播放端被压。
   media::AudioAgc audio_agc;
-  std::uint64_t audio_level_samples = 0;
-  double audio_level_sum_squares = 0.0;
-  double audio_level_peak_dbfs = media::kSilentDbfs;
-  std::uint64_t audio_gain_limited_blocks = 0;
-  std::uint64_t audio_gain_clipped_samples = 0;
-  double audio_gain_applied_db_min = 0.0;
   double audio_gain_applied_db_max = 0.0;
   bool audio_gain_seen = false;
   std::uint64_t audio_live_window_ms = 0;
