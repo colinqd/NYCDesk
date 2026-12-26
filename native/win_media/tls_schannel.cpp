@@ -424,7 +424,9 @@ class SchannelTlsProvider final : public TlsProvider {
         (void)::CertFreeCertificateContext(peer);
         stream_->CleanupLocked();
         if (chain == Status::ChainIncomplete) {
-          std::fprintf(stderr, "tls: 对端只发了叶子证书，没有随链发中间 CA（TLS_CHAIN_INCOMPLETE）\n");
+          // 两种来源都说成「对端只发了叶子」会对 1809 撒谎（NYCD-431）：出示链取不到且
+          // 本机库也没有签发者时，对端其实发了完整链。措辞只说事实，来源看上方的降级日志。
+          std::fprintf(stderr, "tls: 拿不到签发叶子的中间 CA，pin 无从校验（TLS_CHAIN_INCOMPLETE）\n");
         }
         return chain;
       }
