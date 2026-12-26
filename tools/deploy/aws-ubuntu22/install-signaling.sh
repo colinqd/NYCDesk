@@ -13,7 +13,8 @@
 # 推导规则（DNS/端口/两个本地回环全部自动带上）：
 #   DNS:<域名>   IP:<公网IP>（给了才加）   IP:127.0.0.1   DNS:localhost
 #
-# 安全口径（不变）：TLS 1.3 + 私有 PKI + SPKI pin，明文入口不存在（-require-tls）。
+# 安全口径（不变）：TLS 1.3 优先 / Win10 回退 1.2（强套件）+ 私有 PKI + SPKI pin，
+# 明文入口不存在（-require-tls）。
 # 服务器上不安装、不调用 devcert，也不生成任何私钥（见 docs/signaling-pki.md）。
 # 这条是硬约束：一台能自己签"临时证书"的服务器，迟早会有人用它糊过一次告警。
 # 证书与私钥一律 0600、属主 root、组 nycdesk（服务只读，不写）。

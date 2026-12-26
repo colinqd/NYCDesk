@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "83dcbdc1512ebcc9",
-          "value": 30476,
-          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
+          "digest": "b255d7cf7a6fdf22",
+          "value": 30504,
+          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "0c658eb5d61e88c8",
-          "value": 748,
-          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
+          "digest": "bf7db3a1fea244ba",
+          "value": 598,
+          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "36911a78da6f5cf8",
-          "value": 29728,
-          "why": "NYCD-423：批次 3 整合树重生成（含 #211 跨机复制）"
+          "digest": "98493e8553f86a79",
+          "value": 29906,
+          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
         },
         "files": {
-          "digest": "38c02f46b5785559",
-          "value": 1433,
-          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
+          "digest": "0594f04659a605a1",
+          "value": 1438,
+          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "bbb07cb011aa08c8",
-          "value": "4b545735523f6a633087391a3f2c8bc31e158b351b870142e730d084f67b7a99",
-          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
+          "digest": "5b7bfbd9610b83b4",
+          "value": "485624dc84b082a9d33eb76cad141d50a989d9d15ca3f88072373b568c07f761",
+          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "884f76f46a49ad9c",
-          "value": 2031725,
-          "why": "NYCD-426 新增 GPU 设备丢失看门狗（gpu_loss.hpp/gpu_watchdog/单测），按门禁要求刷新 dup 基线"
+          "digest": "003b69f643522efc",
+          "value": 2033615,
+          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

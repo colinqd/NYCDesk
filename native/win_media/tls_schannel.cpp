@@ -14,10 +14,14 @@
 //
 // 版本强制的两个落点（两条路径都必须走，报告里引用这两处）：
 //   1. 凭据构造：
-//      首选 SCH_CREDENTIALS(v5) + grbitDisabledProtocols 禁掉 1.2 及以下（= 只许 1.3）；
-//      仅当 AcquireCredentialsHandle 返回 0x80090331/0x8009030E（本机 Schannel 无 1.3，
-//      Win10 1809/Server 2019）时，才用 SCHANNEL_CRED + SP_PROT_TLS1_2_CLIENT +
+//      Win11（build >= 22000）首选 SCH_CREDENTIALS(v5) + grbitDisabledProtocols 禁掉 1.2
+//      及以下（= 只许 1.3）；仅当 AcquireCredentialsHandle 返回 0x80090331/0x8009030E
+//      （Win11 上 TLS 1.3 被策略关闭）时，才用 SCHANNEL_CRED + SP_PROT_TLS1_2_CLIENT +
 //      SCH_USE_STRONG_CRYPTO 重试（D-026）。
+//      Win11 上 1.3 握手失败（对端只支持 1.2，如 Win10 宿主）时，DialTls 换一条新 TCP
+//      用 1.2-legacy 重试一次；1.3 路径本身仍拒绝降级（modern credential 禁掉 1.2 及以下）。
+//      Win10 及更早（build < 22000）直接走 1.2-legacy：Win10 22H2 上 SCH_CREDENTIALS(v5)
+//      的 AcquireCredentialsHandle 会成功，但 Schannel 实际只能谈 TLS 1.2（NYCD-427）。
 //   2. 握手后复核：QueryContextAttributes(CONNECTION_INFO) 的 dwProtocol 必须等于
 //      该路径的预期版本（1.3 → SP_PROT_TLS1_3_CLIENT；legacy → SP_PROT_TLS1_2_CLIENT），
 //      否则断开。
@@ -31,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "tls_schannel_policy.hpp"
 #include "tls_schannel_stream.hpp"
 
 // MinGW 的 sspi/schannel 头没有这两个成员（SDK 的 minschannel.h 才有）。
@@ -282,7 +287,12 @@ Status RunHandshake(Socket* tcp, CredHandle* cred, CtxtHandle* ctx, std::vector<
 
 class SchannelTlsProvider final : public TlsProvider {
  public:
+  explicit SchannelTlsProvider(bool force_legacy = false) : force_legacy_(force_legacy) {}
   ~SchannelTlsProvider() override { Close(); }
+
+  // 本次握手实际走的是不是 1.2-legacy（含 Win11 上 1.3 凭据不可用时的内部回退）。
+  // DialTls 据此决定失败后要不要换一条 TCP 用 1.2-legacy 重试。
+  bool UsedLegacy() const { return used_legacy_; }
 
   Status Handshake(Socket* tcp, const char* target_name, std::string_view expected_spki_pin_sha256_hex,
                    PeerPinSubject pin_subject, std::uint32_t timeout_ms) override {
@@ -310,17 +320,36 @@ class SchannelTlsProvider final : public TlsProvider {
     const std::uint32_t total_ms = timeout_ms == 0 ? 5000u : timeout_ms;
     const Deadline deadline = Deadline::AfterMillis(total_ms);
 
-    // 版本落点 1：先要 1.3-only 凭据；仅当本机 Schannel 无 1.3 时回退 1.2-legacy（D-026）。
-    bool legacy_tls12 = false;
-    SECURITY_STATUS status = AcquireModernCredential(&stream_->cred_);
-    if (status == SEC_E_ALGORITHM_MISMATCH || status == SEC_E_NO_CREDENTIALS) {
-      std::fprintf(stderr,
-                   "tls: 本机 Schannel 无 TLS 1.3（0x%08lX，Win10 1903 之前 / Server 2019）；"
-                   "回退 TLS 1.2 强加密，仍强制 SPKI pin\n",
-                   static_cast<unsigned long>(status));
-      legacy_tls12 = true;
+    // 版本落点 1：按 OS build 选凭据路径。Win10 22H2 上 SCH_CREDENTIALS(v5) 的
+    // AcquireCredentialsHandle 会成功，但 Schannel 实际只能谈 TLS 1.2 —— 先试后判会
+    // 协商到 1.2 再被版本复核拒绝（NYCD-427）。Win11（build >= 22000）才走 1.3-only；
+    // Win10 及更早直接走 1.2-legacy（强套件 + pin）。
+    const std::uint32_t windows_build = tls_detail::CurrentWindowsBuildNumber();
+    bool legacy_tls12 = force_legacy_ || tls_detail::ShouldUseLegacyTls12ForBuild(windows_build);
+    SECURITY_STATUS status = SEC_E_OK;
+    if (legacy_tls12) {
+      if (force_legacy_) {
+        std::fprintf(stderr, "tls: 1.3 握手失败，回退 TLS 1.2-legacy 重试（强加密 + SPKI pin）\n");
+      } else {
+        std::fprintf(stderr,
+                     "tls: Windows build %u（Win10/Server 2019 或取不到，< %u），"
+                     "走 TLS 1.2-legacy 强加密，仍强制 SPKI pin\n",
+                     static_cast<unsigned>(windows_build),
+                     static_cast<unsigned>(tls_detail::kFirstWindows11Build));
+      }
       status = AcquireLegacyCredential(&stream_->cred_);
+    } else {
+      status = AcquireModernCredential(&stream_->cred_);
+      if (status == SEC_E_ALGORITHM_MISMATCH || status == SEC_E_NO_CREDENTIALS) {
+        std::fprintf(stderr,
+                     "tls: 本机 Schannel 无 TLS 1.3（0x%08lX，Win11 上 TLS 1.3 被策略关闭）；"
+                     "回退 TLS 1.2 强加密，仍强制 SPKI pin\n",
+                     static_cast<unsigned long>(status));
+        legacy_tls12 = true;
+        status = AcquireLegacyCredential(&stream_->cred_);
+      }
     }
+    used_legacy_ = legacy_tls12;
     if (status != SEC_E_OK) {
       std::fprintf(stderr, "tls: AcquireCredentialsHandle 失败 0x%08lX\n", static_cast<unsigned long>(status));
       return Status::IoError;
@@ -427,6 +456,8 @@ class SchannelTlsProvider final : public TlsProvider {
   void Close() override { stream_->Close(); }
 
  private:
+  bool force_legacy_{false};
+  bool used_legacy_{false};
   // 流状态放在共用基类里；这里用 unique_ptr 是为了析构顺序明确（先释放安全上下文）。
   std::unique_ptr<SchannelStream> stream_{std::make_unique<SchannelStream>()};
 };
@@ -437,7 +468,7 @@ Status CreateTlsProvider(TlsProvider** out) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
-  *out = new (std::nothrow) SchannelTlsProvider();
+  *out = new (std::nothrow) SchannelTlsProvider(false);
   return *out == nullptr ? Status::Internal : Status::Ok;
 }
 
@@ -466,44 +497,73 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   }
   (void)expected_pin;  // 只做格式校验；实际比较在 provider 的握手内部完成
   const std::uint32_t total_ms = timeout_ms == 0 ? 5000u : timeout_ms;
+  const Deadline deadline = Deadline::AfterMillis(total_ms);
+  const std::uint32_t windows_build = tls_detail::CurrentWindowsBuildNumber();
+  const bool os_legacy = tls_detail::ShouldUseLegacyTls12ForBuild(windows_build);
+  // force_legacy 只用于 Win11 上 1.3 握手失败后的重试；Win10 的首次尝试由 provider
+  // 按 OS build 自己选 legacy（这样日志能区分「Win10 直接走 1.2」与「1.3 失败后重试」）。
+  bool force_legacy = false;
+  Status last_status = Status::IoError;
 
-  Socket* raw_tcp = nullptr;
-  const Status dial_status = Dial(endpoint, total_ms, &raw_tcp);
-  if (!IsOk(dial_status) || raw_tcp == nullptr) {
-    std::fprintf(stderr, "tls: 连接 %s:%u 失败\n", endpoint.host, static_cast<unsigned>(endpoint.port));
-    return IsOk(dial_status) ? Status::IoError : dial_status;
-  }
-  std::unique_ptr<Socket> tcp(raw_tcp);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const std::uint32_t remaining_ms = deadline.RemainingMs();
+    if (remaining_ms == 0) {
+      return Status::Timeout;
+    }
+    Socket* raw_tcp = nullptr;
+    const Status dial_status = Dial(endpoint, remaining_ms, &raw_tcp);
+    if (!IsOk(dial_status) || raw_tcp == nullptr) {
+      std::fprintf(stderr, "tls: 连接 %s:%u 失败\n", endpoint.host, static_cast<unsigned>(endpoint.port));
+      return IsOk(dial_status) ? Status::IoError : dial_status;
+    }
+    std::unique_ptr<Socket> tcp(raw_tcp);
 
-  TlsProvider* raw_provider = nullptr;
-  const Status provider_status = CreateTlsProvider(&raw_provider);
-  if (!IsOk(provider_status) || raw_provider == nullptr) {
-    tcp->Close();
-    return Status::Internal;
-  }
-  std::unique_ptr<TlsProvider> provider(raw_provider);
+    TlsProvider* raw_provider = new (std::nothrow) SchannelTlsProvider(force_legacy);
+    if (raw_provider == nullptr) {
+      tcp->Close();
+      return Status::Internal;
+    }
+    auto* concrete = static_cast<SchannelTlsProvider*>(raw_provider);
+    std::unique_ptr<TlsProvider> provider(raw_provider);
 
-  auto tls = std::make_unique<TlsSocket>(std::move(tcp), std::move(provider));
-  const Status handshake_status = tls->Handshake(endpoint.host, spki_pin_sha256_hex, total_ms, pin_subject);
-  if (!IsOk(handshake_status)) {
+    auto tls = std::make_unique<TlsSocket>(std::move(tcp), std::move(provider));
+    const std::uint32_t handshake_ms = deadline.RemainingMs();
+    if (handshake_ms == 0) {
+      tls->Close();
+      return Status::Timeout;
+    }
+    const Status handshake_status =
+        tls->Handshake(endpoint.host, spki_pin_sha256_hex, handshake_ms, pin_subject);
+    if (IsOk(handshake_status)) {
+      (void)tls->SetTimeout(5000, 30000);
+      if (negotiated_version != nullptr) {
+        *negotiated_version = std::string(tls->negotiated_version());
+      }
+      // 成功路径也要交出「对端是谁」：tls.hpp 的契约写的是「成功与失败都写」，而改前只在
+      // 失败时写。没有它，TOFU（首次连接记住服务器身份）就只能靠用户手抄指纹。
+      if (observed_peer_pin != nullptr) {
+        observed_peer_pin->assign(tls->peer_pin());
+      }
+      *out = tls.release();
+      return Status::Ok;
+    }
     // 先取指纹再 Close：Close 会清掉流状态，而「对方是谁」只存在于那条流里（NYCD-118）。
     if (observed_peer_pin != nullptr) {
       observed_peer_pin->assign(tls->peer_pin());
     }
+    const bool modern_attempt = !concrete->UsedLegacy();
     tls->Close();
+    last_status = handshake_status;
+    // Win11 上 1.3 握手失败（对端只支持 1.2，如 Win10 宿主）时，换一条新 TCP 用
+    // 1.2-legacy 重试。只重试一次；超时与身份类失败（PinMismatch/ChainIncomplete）
+    // 不重试 —— 那些不是版本问题，重试只会把安全错误洗成超时（NYCD-34）。
+    if (attempt == 0 && !os_legacy && modern_attempt && handshake_status == Status::IoError) {
+      force_legacy = true;
+      continue;
+    }
     return handshake_status;
   }
-  (void)tls->SetTimeout(5000, 30000);
-  if (negotiated_version != nullptr) {
-    *negotiated_version = std::string(tls->negotiated_version());
-  }
-  // 成功路径也要交出「对端是谁」：tls.hpp 的契约写的是「成功与失败都写」，而改前只在
-  // 失败时写。没有它，TOFU（首次连接记住服务器身份）就只能靠用户手抄指纹。
-  if (observed_peer_pin != nullptr) {
-    observed_peer_pin->assign(tls->peer_pin());
-  }
-  *out = tls.release();
-  return Status::Ok;
+  return last_status;
 }
 
 }  // namespace transport

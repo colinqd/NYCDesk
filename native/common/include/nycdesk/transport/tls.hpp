@@ -4,11 +4,12 @@
 // Windows/Linux 头。返回的 Socket 是"已握手完成、只搬运明文字节"的流——
 // 上层（信令客户端）完全不知道底下是 TLS，也不需要知道。
 //
-// 版本策略（D-026/D-027）：
-//   1. **TLS 1.3 优先**：Win10 1903+ / Server 2022 的 Schannel 直接协商 1.3。
-//   2. **1.2-legacy 回退**：仅当本机 Schannel 没有 TLS 1.3（Win10 1809/Server 2019，
-//      AcquireCredentialsHandle 返回 0x80090331/0x8009030E）时，用 SCHANNEL_CRED +
-//      SP_PROT_TLS1_2_CLIENT + SCH_USE_STRONG_CRYPTO 建 1.2 连接。
+// 版本策略（D-026/D-027，NYCD-427）：
+//   1. **TLS 1.3 优先**：Win11（build >= 22000）先走 1.3-only 凭据。
+//   2. **1.2-legacy 回退**：Win10 及更早（build < 22000；含 1809/22H2 与 Server 2019）
+//      的 Schannel 没有可用的 TLS 1.3，直接走 1.2-legacy；Win11 上 1.3 握手失败
+//      （对端只支持 1.2，如 Win10 宿主）时，DialTls 换一条新 TCP 用 1.2-legacy 重试一次。
+//      两条路径都用 SCHANNEL_CRED + SP_PROT_TLS1_2_CLIENT + SCH_USE_STRONG_CRYPTO，
 //      握手后按模式复核协商版本，`negotiated_version` 返回 "1.3" 或 "1.2-legacy"。
 //   3. **禁止明文**：没有可用的 TLS 版本就失败；不存在回落到明文的开关。
 //   4. **钉身份时必须有 SPKI pin**：`kLeaf` / `kIssuerCA` 配空 pin 直接拒绝连接。没有 pin 的

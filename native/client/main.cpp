@@ -142,7 +142,7 @@ void PrintUsage() {
       "  --on-focus-lost        P1 CLI 无窗口：手动发送一条 ReleaseAll 消息\n"
       "  --code <配对码>        直连时与 host --require-code 做 SRP-6a 配对（6–64 位，字符不限，不能用 @）；\n"
       "                         配合 --via-signaling 时改为向信令服务 lookup\n"
-      "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
+      "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 优先，Win10 回退 1.2 + SPKI pin）再连宿主\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --via-relay           **强制**走中继：向信令申请中继授权，完全不尝试直连\n"
       "                         不给这一位时按候选自动判定：候选是私网地址、而本机不在那个\n"
@@ -1133,7 +1133,7 @@ int main(int argc, char** argv) {
   bool relay_refused = false;
   if (signaling_host[0] != '\0') {
     if (tls_pin.empty()) {
-      std::fprintf(stderr, "client: --via-signaling 必须同时给 --tls-pin（TLS 1.3 SPKI pin）\n");
+      std::fprintf(stderr, "client: --via-signaling 必须同时给 --tls-pin（TLS SPKI pin）\n");
       return 2;
     }
     if (pair_code.empty()) {

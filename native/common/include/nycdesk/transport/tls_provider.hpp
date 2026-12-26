@@ -21,8 +21,10 @@
 //     签发，然后返回该中间 CA 的 SPKI；不比较预期 pin，由 UI 展示给用户确认后保存。
 //     正式连接仍必须用 `kIssuerCA` 对同一份 SPKI 严格比较。两种观察模式都必须配空 pin。
 //
-// 版本纪律（D-026/D-027）：TLS 1.3 优先；仅当本机 Schannel 无 1.3 时回退
-// 1.2-legacy；禁止明文。`NegotiatedVersion()` 返回 "1.3" / "1.2-legacy" 供日志留证。
+// 版本纪律（D-026/D-027，NYCD-427）：TLS 1.3 优先（Win11 build >= 22000）；
+// Win10 及更早走 1.2-legacy（强套件 + pin）；Win11 上 1.3 握手失败时由 DialTls
+// 换新 TCP 用 1.2-legacy 重试一次；禁止明文。
+// `NegotiatedVersion()` 返回 "1.3" / "1.2-legacy" 供日志留证。
 
 #ifndef NYCDESK_TRANSPORT_TLS_PROVIDER_HPP_
 #define NYCDESK_TRANSPORT_TLS_PROVIDER_HPP_
