@@ -1,11 +1,13 @@
-// FindIssuerInStore 的单测（NYCD-431）：1809 降级取链的可测核心。
+// FindIssuerInStore / FindIssuerInBytes 的单测（NYCD-431 及其随包 CA 增量）。
 //
 // 触发点（0x5F/0x75 都拿不到数据）只在 1809 真机出现，Win11 上没有可复现的强制手段，
 // 所以降级路径的验收锚在函数契约上，用 CERT_STORE_PROV_MEMORY 注入内存库：
 //   1) 库里有「真签发了叶子」的候选 → Ok + duplicate context；
 //   2) 库里只有「名字匹配但没签叶子」的候选 → ChainIncomplete；
 //   3) 空库 → ChainIncomplete；
-//   4) 混合库（坏候选在前）→ 跳过验不过的、找到真签发者。
+//   4) 混合库（坏候选在前）→ 跳过验不过的、找到真签发者；
+//   5) 随包字节：真签发者 / 错钥 / 两张拼接 / 垃圾字节 / 参数检查；
+//   6) 降级顺序端到端（随包未命中 + 真系统库没有测试 CA）→ ChainIncomplete。
 // 测试证书现造：临时 CAPI 容器（进程号后缀，析构即删，不留持久状态）+
 // CertCreateSelfSignCertificate。同一容器连造两张（有效期不同）= 同钥同名的两张不同
 // 证书：一张当「叶子」、一张当库里的「签发者」——后者钥匙真的签了前者，验签关系与
@@ -18,12 +20,15 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "win_test_support.hpp"
 
 namespace {
 
 using nycdesk::Status;
+using nycdesk::transport::FindIssuerFromFallbackSources;
+using nycdesk::transport::FindIssuerInBytes;
 using nycdesk::transport::FindIssuerInStore;
 
 // 临时 CAPI 签名密钥：容器名带进程号，析构删除容器（tls_loopback_test 同口径）。
@@ -188,6 +193,48 @@ int main() {
   {
     PCCERT_CONTEXT issuer = nullptr;
     CHECK(FindIssuerInStore(nullptr, leaf, &issuer) == Status::InvalidArgument);
+  }
+
+  // 6) 随包字节（NYCD-431 增量）：DER 拼接里挑出真签发者；垃圾字节与错钥都 fail-closed。
+  {
+    const std::vector<BYTE> good_der(good->pbCertEncoded, good->pbCertEncoded + good->cbCertEncoded);
+    const std::vector<BYTE> bad_der(bad->pbCertEncoded, bad->pbCertEncoded + bad->cbCertEncoded);
+    PCCERT_CONTEXT issuer = nullptr;
+    CHECK(FindIssuerInBytes(leaf, good_der.data(), good_der.size(), &issuer) == Status::Ok);
+    CHECK(issuer != nullptr && issuer->cbCertEncoded == good->cbCertEncoded &&
+          std::memcmp(issuer->pbCertEncoded, good->pbCertEncoded, good->cbCertEncoded) == 0);
+    CHECK(VerifyLeafSignedBy(leaf, issuer));
+    if (issuer != nullptr) {
+      (void)::CertFreeCertificateContext(issuer);
+    }
+    // 错钥（名字同、签不同）：ChainIncomplete，不交 context。
+    issuer = nullptr;
+    CHECK(FindIssuerInBytes(leaf, bad_der.data(), bad_der.size(), &issuer) == Status::ChainIncomplete);
+    CHECK(issuer == nullptr);
+    // 两张拼接（先坏后好）：跳过坏的找到好的。
+    std::vector<BYTE> both = bad_der;
+    both.insert(both.end(), good_der.begin(), good_der.end());
+    CHECK(FindIssuerInBytes(leaf, both.data(), both.size(), &issuer) == Status::Ok);
+    CHECK(issuer != nullptr && issuer->cbCertEncoded == good->cbCertEncoded &&
+          std::memcmp(issuer->pbCertEncoded, good->pbCertEncoded, good->cbCertEncoded) == 0);
+    if (issuer != nullptr) {
+      (void)::CertFreeCertificateContext(issuer);
+    }
+    // 垃圾字节：解析不出任何证书 → ChainIncomplete。
+    const BYTE garbage[64] = {0xAB};
+    issuer = nullptr;
+    CHECK(FindIssuerInBytes(leaf, garbage, sizeof(garbage), &issuer) == Status::ChainIncomplete);
+    CHECK(issuer == nullptr);
+    // 参数检查。
+    CHECK(FindIssuerInBytes(nullptr, good_der.data(), good_der.size(), &issuer) == Status::InvalidArgument);
+  }
+
+  // 7) 降级顺序端到端（测试进程旁没有 signaling-ca.pem，真系统库也没有这张测试 CA）：
+  //    随包未命中 → 本机库兜底 → 都没有 → ChainIncomplete（fail-closed 全链路）。
+  {
+    PCCERT_CONTEXT issuer = nullptr;
+    CHECK(FindIssuerFromFallbackSources(leaf, &issuer) == Status::ChainIncomplete);
+    CHECK(issuer == nullptr);
   }
 
   (void)::CertFreeCertificateContext(leaf);
