@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "tls_schannel_issuer.hpp"
 #include "tls_schannel_policy.hpp"
 #include "tls_schannel_stream.hpp"
 
@@ -116,6 +117,12 @@ void CollectCertificates(const BYTE* data, std::size_t size, std::vector<PCCERT_
   }
 }
 
+// 两张证书的字节是否完全相同（候选可能就是叶子本身，见 FindPresentedIssuer 的跳过规则）。
+bool SameCertificateBytes(PCCERT_CONTEXT a, PCCERT_CONTEXT b) {
+  return a->cbCertEncoded == b->cbCertEncoded &&
+         std::memcmp(a->pbCertEncoded, b->pbCertEncoded, b->cbCertEncoded) == 0;
+}
+
 // 取对端**出示**的证书（含叶子与中间证书）。
 //
 // 两个属性都试，谁给数据就用谁 —— 这不是"两种方案并存"，而是实测出来的平台事实：
@@ -123,9 +130,13 @@ void CollectCertificates(const BYTE* data, std::size_t size, std::vector<PCCERT_
 //     实测在 Win11 24H2 + SCH_CRED_MANUAL_CRED_VALIDATION 凭据下不可用（返回非 SEC_E_OK）。
 //   * 0x75 `SECPKG_ATTR_SERIALIZED_REMOTE_CERT_CONTEXT`：串行化链（带私有头），实测可用。
 // 只认这两个里实际拿到的数据，**不**去查本机证书库补全（见 FindPresentedIssuer 的注释）。
-Status CollectPresentedCertificates(PCtxtHandle context, std::vector<PCCERT_CONTEXT>* out) {
+// 两个属性的原始返回码经出参带出：1809 上两者都不可用（NYCD-431 现场），降级路径
+// 需要拿它们做诊断证据。
+Status CollectPresentedCertificates(PCtxtHandle context, std::vector<PCCERT_CONTEXT>* out,
+                                    SECURITY_STATUS* rc_presented, SECURITY_STATUS* rc_serialized) {
   SecPkgContext_Certificates presented{};
-  if (::QueryContextAttributesW(context, SECPKG_ATTR_REMOTE_CERTIFICATES, &presented) == SEC_E_OK &&
+  *rc_presented = ::QueryContextAttributesW(context, SECPKG_ATTR_REMOTE_CERTIFICATES, &presented);
+  if (*rc_presented == SEC_E_OK &&
       presented.pbCertificateChain != nullptr && presented.cbCertificateChain != 0) {
     CollectCertificates(presented.pbCertificateChain, presented.cbCertificateChain, out);
     (void)::FreeContextBuffer(presented.pbCertificateChain);
@@ -135,13 +146,13 @@ Status CollectPresentedCertificates(PCtxtHandle context, std::vector<PCCERT_CONT
   }
 
   SECPKG_ATTR_SERIALIZED_REMOTE_CERT_CONTEXT_BLOB serialized{};
-  if (::QueryContextAttributesW(context, kSerializedRemoteCertContext, &serialized) == SEC_E_OK &&
+  *rc_serialized = ::QueryContextAttributesW(context, kSerializedRemoteCertContext, &serialized);
+  if (*rc_serialized == SEC_E_OK &&
       serialized.pbData != nullptr && serialized.cbData != 0) {
     CollectCertificates(serialized.pbData, serialized.cbData, out);
     (void)::FreeContextBuffer(serialized.pbData);
   }
   if (out->empty()) {
-    std::fprintf(stderr, "tls: 取不到对端出示的证书链（0x5F / 0x75 都不可用）\n");
     return Status::IoError;
   }
   return Status::Ok;
@@ -153,19 +164,24 @@ Status CollectPresentedCertificates(PCtxtHandle context, std::vector<PCCERT_CONT
 // 客户端钉中间 CA，根只存在于服务器与签发机上。若让 CertGetCertificateChain 在本机
 // 补全，那么"服务端没配链"在恰好装有中间 CA 的机器上会通过、在别的机器上又失败——
 // 这种依赖本机证书库的通过是假绿，也正是把 pin 从叶子切到中间 CA 之后最常见的失效。
+//
+// 例外（NYCD-431）：1809 的 1.2-legacy 凭据下 0x5F/0x75 都拿不到出示链（服务端侧已
+// 实证发了完整链，是旧 Schannel 不给出口）。此时降级为在本机证书库里找签发者——
+// Windows 会把握手时对端出示的中间证书缓存进 CurrentUser\CA，所以"本机有"是常态；
+// 找不到仍是 ChainIncomplete（fail-closed，绝不退回比对叶子）。Win11 正常路径不动。
 Status FindPresentedIssuer(PCtxtHandle context, PCCERT_CONTEXT leaf, PCCERT_CONTEXT* issuer) {
   std::vector<PCCERT_CONTEXT> presented;
-  const Status collected = CollectPresentedCertificates(context, &presented);
+  SECURITY_STATUS rc_presented = 0;
+  SECURITY_STATUS rc_serialized = 0;
+  const Status collected =
+      CollectPresentedCertificates(context, &presented, &rc_presented, &rc_serialized);
   Status result = collected;
   if (IsOk(collected)) {
     result = Status::ChainIncomplete;
     for (PCCERT_CONTEXT candidate : presented) {
-      const bool same_as_leaf = candidate->cbCertEncoded == leaf->cbCertEncoded &&
-                                std::memcmp(candidate->pbCertEncoded, leaf->pbCertEncoded,
-                                            leaf->cbCertEncoded) == 0;
       // 第 1 个参数是 HCRYPTPROV_LEGACY（整数句柄），不是指针：传 0 = 用默认 CSP。
       const BOOL signed_by =
-          !same_as_leaf &&
+          !SameCertificateBytes(candidate, leaf) &&
           ::CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
                                               const_cast<CERT_CONTEXT*>(leaf),
                                               CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT,
@@ -176,6 +192,10 @@ Status FindPresentedIssuer(PCtxtHandle context, PCCERT_CONTEXT leaf, PCCERT_CONT
         break;
       }
     }
+  } else {
+    std::fprintf(stderr, "tls: 0x5F/0x75 均不可用（0x%08lX/0x%08lX），降级：从本机 CA 库找签发者\n",
+                 static_cast<unsigned long>(rc_presented), static_cast<unsigned long>(rc_serialized));
+    result = FindIssuerFromLocalStores(leaf, issuer);
   }
   for (PCCERT_CONTEXT candidate : presented) {
     (void)::CertFreeCertificateContext(candidate);
@@ -404,7 +424,9 @@ class SchannelTlsProvider final : public TlsProvider {
         (void)::CertFreeCertificateContext(peer);
         stream_->CleanupLocked();
         if (chain == Status::ChainIncomplete) {
-          std::fprintf(stderr, "tls: 对端只发了叶子证书，没有随链发中间 CA（TLS_CHAIN_INCOMPLETE）\n");
+          // 两种来源都说成「对端只发了叶子」会对 1809 撒谎（NYCD-431）：出示链取不到且
+          // 本机库也没有签发者时，对端其实发了完整链。措辞只说事实，来源看上方的降级日志。
+          std::fprintf(stderr, "tls: 拿不到签发叶子的中间 CA，pin 无从校验（TLS_CHAIN_INCOMPLETE）\n");
         }
         return chain;
       }
@@ -463,6 +485,69 @@ class SchannelTlsProvider final : public TlsProvider {
 };
 
 }  // namespace
+
+// 在给定证书库里找「确实签发了 leaf」的签发者（NYCD-431 降级路径的可单测核心）。
+//
+// 用枚举而不是 CertFindCertificateInStore：实测后者在内存库上按 prev 链取第二个
+// 同名候选时直接 CRYPT_E_NOT_FOUND（0x80092004，scratch 验证），漏匹配会让"库里有
+// 两张同名 CA 证书"这类真实场景静默变 ChainIncomplete。枚举全库逐个筛，代价可忽略
+// （名字先筛，验签只对命中者做）。
+Status FindIssuerInStore(HCERTSTORE store, PCCERT_CONTEXT leaf, PCCERT_CONTEXT* issuer) {
+  if (store == nullptr || leaf == nullptr || issuer == nullptr) {
+    return Status::InvalidArgument;
+  }
+  PCCERT_CONTEXT enumerated = nullptr;
+  while ((enumerated = ::CertEnumCertificatesInStore(store, enumerated)) != nullptr) {
+    if (!::CertCompareCertificateName(X509_ASN_ENCODING, &enumerated->pCertInfo->Subject,
+                                      &leaf->pCertInfo->Issuer)) {
+      continue;
+    }
+    const BOOL signed_by =
+        !SameCertificateBytes(enumerated, leaf) &&
+        ::CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+                                            const_cast<CERT_CONTEXT*>(leaf),
+                                            CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT,
+                                            const_cast<CERT_CONTEXT*>(enumerated), 0, nullptr);
+    if (signed_by) {
+      *issuer = ::CertDuplicateCertificateContext(enumerated);
+      return Status::Ok;
+    }
+  }
+  return Status::ChainIncomplete;
+}
+
+// 降级路径入口：本机证书库里找签发者。库顺序按命中概率（CurrentUser\CA 是 Windows
+// 缓存对端出示中间证书的常态落点）；LocalMachine\ROOT 不查——生产链的根从不出示在
+// 握手里，pin 的对象是中间 CA，"叶子直接由根签发"不是本修针对的部署。
+Status FindIssuerFromLocalStores(PCCERT_CONTEXT leaf, PCCERT_CONTEXT* issuer) {
+  struct StoreProbe {
+    DWORD flags;
+    const wchar_t* name;
+  };
+  const StoreProbe stores[] = {
+      {CERT_SYSTEM_STORE_CURRENT_USER, L"CA"},
+      {CERT_SYSTEM_STORE_LOCAL_MACHINE, L"CA"},
+      {CERT_SYSTEM_STORE_CURRENT_USER, L"ROOT"},
+  };
+  for (const StoreProbe& probe : stores) {
+    HCERTSTORE store = ::CertOpenStore(CERT_STORE_PROV_SYSTEM, 0, 0,
+                                       probe.flags | CERT_STORE_READONLY_FLAG,
+                                       const_cast<wchar_t*>(probe.name));
+    if (store == nullptr) {
+      std::fprintf(stderr, "tls: 打不开证书库 %ls（GetLastError %lu），跳过\n",
+                   probe.name, ::GetLastError());
+      continue;
+    }
+    const Status found = FindIssuerInStore(store, leaf, issuer);
+    (void)::CertCloseStore(store, 0);
+    if (IsOk(found)) {
+      std::fprintf(stderr, "tls: 降级路径在本机证书库找到签发者（0x5F/0x75 不可用的替代来源）\n");
+      return Status::Ok;
+    }
+  }
+  std::fprintf(stderr, "tls: 1809 降级路径：本机 CA 库无签发者\n");
+  return Status::ChainIncomplete;
+}
 
 Status CreateTlsProvider(TlsProvider** out) {
   if (out == nullptr) {
