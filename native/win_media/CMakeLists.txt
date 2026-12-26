@@ -685,6 +685,15 @@ target_compile_options(tls_policy_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(tls_policy_test PRIVATE nycdesk_win_media)
 add_test(NAME tls_policy COMMAND tls_policy_test)
 
+# 1809 降级取链（NYCD-431）的可测核心：FindIssuerInStore 按「名字匹配 + 验签」找签发者。
+# 用例放 tests/native/：不占平台 LOC 预算。触发点（0x5F/0x75 不可用）只在 1809 真机
+# 出现，内存库注入是唯一可自动复现的验收。
+add_executable(tls_issuer_fallback_test ${NYCDESK_TEST_DIR}/tls_issuer_fallback_test.cpp)
+target_include_directories(tls_issuer_fallback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests ${NYCDESK_TEST_DIR})
+target_compile_options(tls_issuer_fallback_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(tls_issuer_fallback_test PRIVATE nycdesk_win_media crypt32 advapi32)
+add_test(NAME tls_issuer_fallback COMMAND tls_issuer_fallback_test)
+
 # 测试专用：在 Win11 上强制走 1.2-legacy（链接期覆盖 CurrentWindowsBuildNumber 返回 19045），
 # 对本地信令服务做真实握手 + register + lookup。产品代码里没有开关；不进 ctest（需要先起
 # signaling-windows.exe 与 devcert），由 tools/test/e2e/tls-legacy-e2e.sh 驱动。
