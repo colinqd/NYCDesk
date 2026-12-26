@@ -311,6 +311,8 @@ add_library(nycdesk_win_media STATIC
   audio_wasapi.cpp
   audio_encoder_mf.cpp
   tls_schannel.cpp
+  # TLS 版本策略（NYCD-427）：RtlGetVersion 取 OS build，Win10 走 1.2-legacy、Win11 走 1.3。
+  windows_version.cpp
   # 会话通道的服务端 TLS（Schannel INBOUND + 服务端身份）：被控端不再接受明文对端。
   tls_schannel_server.cpp
   # 服务端 TLS 机械层（自签身份/服务端凭据/握手循环）：产品与 W1.6b 回环用例共用一份。
@@ -673,6 +675,31 @@ target_include_directories(tls_identity_lifetime_test PRIVATE ${NYCDESK_COMMON_I
 target_compile_options(tls_identity_lifetime_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(tls_identity_lifetime_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME tls_identity_lifetime COMMAND tls_identity_lifetime_test)
+
+# TLS 版本策略（NYCD-427）：Win10 22H2 上 SCH_CREDENTIALS(v5) 的 AcquireCredentialsHandle
+# 会成功但 Schannel 只能谈 1.2 —— 凭据路径必须按 OS build 选。决策函数是纯函数，这里在
+# /W4 /WX 下钉住 Win10/Win11 边界值。用例放 tests/native/：不占平台 LOC 预算。
+add_executable(tls_policy_test ${NYCDESK_TEST_DIR}/tls_policy_test.cpp)
+target_include_directories(tls_policy_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests ${NYCDESK_TEST_DIR})
+target_compile_options(tls_policy_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(tls_policy_test PRIVATE nycdesk_win_media)
+add_test(NAME tls_policy COMMAND tls_policy_test)
+
+# 测试专用：在 Win11 上强制走 1.2-legacy（链接期覆盖 CurrentWindowsBuildNumber 返回 19045），
+# 对本地信令服务做真实握手 + register + lookup。产品代码里没有开关；不进 ctest（需要先起
+# signaling-windows.exe 与 devcert），由 tools/test/e2e/tls-legacy-e2e.sh 驱动。
+add_executable(tls_legacy_e2e_test ${NYCDESK_TEST_DIR}/tls_legacy_e2e_test.cpp)
+target_include_directories(tls_legacy_e2e_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests ${NYCDESK_TEST_DIR})
+target_compile_options(tls_legacy_e2e_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(tls_legacy_e2e_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+
+# 测试专用：不覆盖 OS build，走产品真实决策（Win11 先 1.3，握手失败再换新 TCP 用
+# 1.2-legacy 重试）。对只支持 1.2 的对端（如 Win10 宿主）应得到 1.2-legacy；对支持 1.3
+# 的对端仍应得到 1.3。不进 ctest（需要先起对端），由 tools/test/e2e/tls-legacy-e2e.sh 驱动。
+add_executable(tls_fallback_e2e_test ${NYCDESK_TEST_DIR}/tls_fallback_e2e_test.cpp)
+target_include_directories(tls_fallback_e2e_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests ${NYCDESK_TEST_DIR})
+target_compile_options(tls_fallback_e2e_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(tls_fallback_e2e_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 
 # 默认身份的**签名**能不能被独立实现验过（openssl 真验，不是"我们自己说它自签"）。
 # 为什么单独一条用例：这个缺陷只在"独立实现验一次"时可见 —— Schannel 客户端与带 pin 的

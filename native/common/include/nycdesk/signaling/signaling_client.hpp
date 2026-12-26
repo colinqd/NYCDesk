@@ -1,5 +1,5 @@
 // 原生信令客户端：把 Go 信令服务（server/signaling）的 register/lookup/connect/
-// candidate/ping 五条消息用**同一条 TLS NDJSON 连接**讲完（1.3 优先，旧 Schannel
+// candidate/ping 五条消息用**同一条 TLS NDJSON 连接**讲完（Win11 走 1.3，Win10 及更早
 // 回退 1.2-legacy，见 transport/tls.hpp 与 D-026）。
 //
 // 分层：

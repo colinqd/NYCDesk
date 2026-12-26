@@ -1,7 +1,7 @@
 # 信令服务器部署与运维 runbook（Ubuntu 22.04 / 24.04）
 
 面向一台**已有其它服务在跑**的 Ubuntu 22 服务器。目标：把 `server/signaling` 以
-systemd 服务形态装上去（非 root 专用用户、只读根文件系统、TLS 1.3 + pin），
+systemd 服务形态装上去（非 root 专用用户、只读根文件系统、TLS 1.3 优先 / Win10 回退 1.2（强套件 + pin）），
 可重复安装、可卸载、可回滚，并且**不碰 SSH、不关防火墙**。
 
 配套文档：
@@ -209,7 +209,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/deploy/aws-ubuntu22/sm
 ```
 
 预期通过项：`host register`、`会话通道 TLS 身份已建立（session_tls=on）`、`client lookup`、
-`signaling connect`、`信令通道记录 tls_version=1.3（客户端/宿主）`、`client 收到视频帧并解码`。
+`signaling connect`、`信令通道记录 tls_version=1.3（客户端/宿主；Win10 主控端为 tls_version=1.2-legacy）`、
+`client 收到视频帧并解码`。
 
 四个已知坑（都实测过，脚本已内置对应开关）：
 
@@ -250,6 +251,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/deploy/aws-ubuntu22/sm
 `ReadWritePaths=/opt/nycdesk/signaling/tls /var/lib/nycdesk/signaling`、
 `ProtectHome=yes`、`PrivateTmp=yes`、`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`。
 端口 < 1024 时额外授予 `CAP_NET_BIND_SERVICE`（只授绑定能力，不用 root 跑进程）。
+
+### TLS 版本策略（1.3 优先，Win10 回退 1.2）
+
+单元里的 `-tls-min 1.2` 不是「降到 1.2」，而是「允许 Win10 客户端用 1.2 连上」：
+
+- **服务端**：Go 信令服务同时支持 TLS 1.3 与 1.2，协商时优先 1.3；Win11 / Go `signtool`
+  照常走 1.3（启动日志 `min=1.2`，每条连接日志 `tls_session ... ver=1.3`）。1.0/1.1 仍被拒绝。
+- **Windows 客户端**：Win11（build >= 22000）走 1.3-only 凭据；Win10 及更早（build < 22000，
+  含 1809 与 22H2）的 Schannel 没有可用的 TLS 1.3，直接走 1.2-legacy 凭据
+  （`SCHANNEL_CRED` + `SP_PROT_TLS1_2_CLIENT` + `SCH_USE_STRONG_CRYPTO`）。
+- **两条路径共用同一套 SPKI pin 校验**（信令钉签发 CA、会话钉叶子），握手后都复核协商版本；
+  1.3 路径拒绝任何降级，不存在明文回退。Win10 客户端日志里的版本是 `tls=1.2-legacy`。
+- 为什么不能把单元写回 `-tls-min 1.3`：Win10 22H2 的 ClientHello 只报 1.2/1.1/1.0，服务端会回
+  `tls_handshake code=TLS_VERSION_REJECTED detail="tls: client offered only unsupported versions: [303 302 301]"`，
+  主控端表现为「连不上信令服务器」（NYCD-427）。
 
 ## 4. 升级（二进制或配置变化）
 
@@ -375,6 +391,7 @@ bash tools/deploy/aws-ubuntu22/gen-server-cert.sh --hosts "$HOST,127.0.0.1,local
 | 服务起来就退出，日志有 `read-only file system` | identity store 路径不可写 | `ls -ld /var/lib/nycdesk/signaling` | 重新跑安装脚本重建目录（`StateDirectory` + `ReadWritePaths`） |
 | 公网连不上、本机 `signtool ping` 正常 | 云安全组没放行 | 控制台看 SG 入站规则 | 只放行 `TCP 8443`，**不要**为了省事放开全部 |
 | `systemctl status` 显示 `code=exited, status=2` | 参数错误（证书路径/端口） | `journalctl -u nycdesk-signaling -n 50` | 按日志改参数后重跑安装脚本 |
+| Win10 主控端「连不上信令服务器」，服务端日志 `TLS_VERSION_REJECTED ... [303 302 301]` | 单元仍是 `-tls-min 1.3`（Win10 Schannel 最高只支持 1.2） | `systemctl show -p ExecStart --value nycdesk-signaling \| grep -o -- '-tls-min [0-9.]*'` | 用当前模板重装（`-tls-min 1.2`）并重启；Win11 客户端仍会协商 1.3 |
 
 排查顺序固定为：**单元状态 → journald → healthz → signtool ping → 端口 → 安全组**。
 先看服务端自证，再去客户端那边猜。
@@ -465,7 +482,7 @@ journalctl -u nycdesk-signaling --since '5 min ago' | grep code_source
 被控端侧的对应证据（宿主启动日志）：
 
 ```
-pair_code=<redacted> pair_code_len=6 device_id=… candidate=… signaling=… tls=1.3（码值不进日志，NYCD-351 N-01）
+pair_code=<redacted> pair_code_len=6 device_id=… candidate=… signaling=… tls=1.3（Win10 主控端为 tls=1.2-legacy；码值不进日志，NYCD-351 N-01）
 pair_code_source=preset expires=never
 ```
 
