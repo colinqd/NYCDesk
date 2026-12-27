@@ -1,7 +1,9 @@
 package com.nycdesk.app.net
 
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.GeneralSecurityException
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -45,6 +47,30 @@ object DirectProbe {
         connectTimeoutMs: Int = DIAL_TIMEOUT_MS,
         handshakeTimeoutMs: Int = HANDSHAKE_TIMEOUT_MS,
     ): String {
+        var lastError: Exception? = null
+        // 先只开 TLS 1.3；对端只支持 1.2（Win10 1809 宿主）时换一条新 TCP 用 1.2 重试一次。
+        // 身份类失败与超时不重试（见 TlsProtocolPolicy）。
+        for (legacy in listOf(false, true)) {
+            try {
+                return probeOnce(host, port, connectTimeoutMs, handshakeTimeoutMs, legacy)
+            } catch (e: IOException) {
+                lastError = e
+                if (legacy || !TlsProtocolPolicy.shouldRetryWithTls12(e)) throw e
+            } catch (e: GeneralSecurityException) {
+                lastError = e
+                if (legacy || !TlsProtocolPolicy.shouldRetryWithTls12(e)) throw e
+            }
+        }
+        throw lastError ?: IOException("TLS 握手失败")
+    }
+
+    private fun probeOnce(
+        host: String,
+        port: Int,
+        connectTimeoutMs: Int,
+        handshakeTimeoutMs: Int,
+        legacy: Boolean,
+    ): String {
         val pin = arrayOfNulls<String>(1)
         // 放行握手、记下叶子 pin、校验有效期：三件事都在 TlsPin 里（与 pin/tofu 两个 Manager 同一份）。
         val context = SSLContext.getInstance("TLS").apply {
@@ -56,9 +82,15 @@ object DirectProbe {
             raw.soTimeout = handshakeTimeoutMs
             val ssl = context.socketFactory.createSocket(raw, host, port, true) as SSLSocket
             try {
-                // 与被控端同一口径：只谈 TLS 1.3。开 1.2 只会让"降级成功"变成一个没人处理的状态。
-                ssl.enabledProtocols = arrayOf("TLSv1.3")
+                TlsProtocolPolicy.applyProtocols(ssl, legacy)
                 ssl.startHandshake()
+                val negotiated = ssl.session.protocol
+                if (!TlsProtocolPolicy.verifyNegotiated(legacy, negotiated)) {
+                    throw TlsProtocolPolicy.TlsVersionMismatchException(
+                        TlsProtocolPolicy.expectedProtocol(legacy),
+                        negotiated,
+                    )
+                }
                 return pin[0]
                     ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 握手成功但没取到证书")
             } finally {

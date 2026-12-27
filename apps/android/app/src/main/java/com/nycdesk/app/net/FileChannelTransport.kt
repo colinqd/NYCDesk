@@ -17,11 +17,14 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
+
+private const val TAG = "NYCD-FileChannel"
 
 /**
  * 独立文件通道（schema_rev 33）的客户端传输：**第二条 TCP 连接**，文件字节不再走画面那条。
@@ -84,6 +87,9 @@ class FileChannelTransport(
     @Volatile private var output: OutputStream? = null
     @Volatile private var linkBytesPerSecond: Long = 0
 
+    /** 本端主动 close() 过：握手失败后不许再换 1.2 重试（否则 close 打断不了拨号）。 */
+    @Volatile private var cancelled: Boolean = false
+
     @Volatile private var reader: Thread? = null
     @Volatile private var writer: Thread? = null
 
@@ -98,8 +104,8 @@ class FileChannelTransport(
     /**
      * 协商到的 TLS 版本（明文联调模式为空串）。
      *
-     * 为什么值得单独暴露：被控端只接受 TLS 1.3，而「连上了」不等于「协商到 1.3」——
-     * 降级到 1.2 时功能一切正常，只有版本号能说出来。与会话通道的
+     * 为什么值得单独暴露：被控端优先 TLS 1.3、对端只支持 1.2 时回退 1.2，而「连上了」
+     * 不等于「协商到 1.3」—— 版本号能如实说出来。与会话通道的
      * [SessionClient.negotiatedProtocol] 同一条口径。
      */
     @Volatile var negotiatedProtocol: String = ""
@@ -112,6 +118,7 @@ class FileChannelTransport(
      */
     fun connect(): Boolean {
         if (running.get()) return ready
+        cancelled = false
         failure = ""
         Log.i(TAG, "dial host=${config.host} port=${config.port} timeout_ms=${config.timeoutMs}")
         // 统一 deadline：TCP connect、TLS 握手、等 file_channel_ready 共用一份预算。
@@ -119,13 +126,7 @@ class FileChannelTransport(
         // 会永久阻塞，界面停在连接中且取消不了（F-04）。
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.timeoutMs.toLong())
         try {
-            val raw = Socket()
-            raw.tcpNoDelay = true
-            // 握手前就把 raw 存进可 close 字段：close() 才能打断还在握手的连接。
-            socket = raw
-            raw.connect(InetSocketAddress(config.host, config.port), config.timeoutMs)
-            raw.soTimeout = remainingMs(deadline)
-            val stream = TlsDial.wrap(raw, config, remainingMs(deadline))
+            val stream = TlsDial.dial(config, deadline, { cancelled }, { socket = it })
             negotiatedProtocol = (stream as? SSLSocket)?.session?.protocol ?: ""
             Log.i(TAG, "tls=${negotiatedProtocol.ifEmpty { "plaintext" }}")
             socket = stream
@@ -306,6 +307,7 @@ class FileChannelTransport(
 
     fun close() {
         Log.i(TAG, "close() called")
+        cancelled = true
         running.set(false)
         ready = false
         closeQuietly()
@@ -319,8 +321,6 @@ class FileChannelTransport(
     }
 
     private companion object {
-        const val TAG = "NYCD-FileChannel"
-
         /** 与 native 的发送队列同一量级：够吸收一次突发，又不至于把内存吃光。 */
         const val QUEUE_FRAMES = 64
 
@@ -405,10 +405,47 @@ private object FrameIo {
  * 加密后转发令牌。所以未钉住宿主的会话不拨这条连接，退回已被 SRP 认证的会话内文件族：
  * 选路由 [pinnedFileChannelPin] 把关，[FileChannelTransport.Config] 的构造期再兜底要求 pin 非空。
  *
- * 被控端只接受 TLS 1.3，这里也只开 1.3 —— 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
+ * 版本口径与会话通道一致（NYCD-441）：先只开 TLS 1.3，对端只支持 1.2 时换新 TCP 重试一次；
+ * 两条路径共用同一个 pin TrustManager，校验强度相同。
  */
 private object TlsDial {
-    fun wrap(raw: Socket, config: FileChannelTransport.Config, soTimeoutMs: Int): Socket {
+    /**
+     * 拨号 + TLS：先只开 1.3；对端只支持 1.2（Win10 1809 宿主）时换一条新 TCP 用 1.2 重试一次。
+     * 身份类失败与超时不重试（见 [TlsProtocolPolicy]）。
+     */
+    fun dial(
+        config: FileChannelTransport.Config,
+        deadline: Long,
+        isCancelled: () -> Boolean,
+        onRaw: (Socket) -> Unit,
+    ): Socket {
+        var lastError: Exception? = null
+        for (legacy in listOf(false, true)) {
+            if (isCancelled()) throw IOException("file channel closed")
+            val raw = Socket()
+            raw.tcpNoDelay = true
+            // 握手前就把 raw 存进可 close 字段：close() 才能打断还在握手的连接。
+            onRaw(raw)
+            try {
+                raw.connect(InetSocketAddress(config.host, config.port), remainingMs(deadline))
+                raw.soTimeout = remainingMs(deadline)
+                return wrap(raw, config, remainingMs(deadline), legacy)
+            } catch (e: IOException) {
+                runCatching { raw.close() }
+                lastError = e
+                if (isCancelled() || legacy || !TlsProtocolPolicy.shouldRetryWithTls12(e)) throw e
+                Log.w(TAG, "tls_fallback=1.2 stage=file_channel reason=${e.javaClass.simpleName}: ${e.message}")
+            } catch (e: GeneralSecurityException) {
+                runCatching { raw.close() }
+                lastError = e
+                if (isCancelled() || legacy || !TlsProtocolPolicy.shouldRetryWithTls12(e)) throw e
+                Log.w(TAG, "tls_fallback=1.2 stage=file_channel reason=${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+        throw lastError ?: IOException("file channel tls failed")
+    }
+
+    fun wrap(raw: Socket, config: FileChannelTransport.Config, soTimeoutMs: Int, legacy: Boolean): Socket {
         val trust = TlsPin.pinOnlyTrustManagers(config.pinHex)
         val context = SSLContext.getInstance("TLS").apply { init(null, trust, null) }
         val ssl = context.socketFactory.createSocket(raw, config.host, config.port, true) as SSLSocket
@@ -416,8 +453,15 @@ private object TlsDial {
             // 握手前就在 SSLSocket 上设读超时：只设 raw 的 soTimeout 不保证被包装后的
             // SSLSocket 继承（F-04：宿主接受 TCP 后不说话时握手会永久阻塞）。
             ssl.soTimeout = soTimeoutMs
-            ssl.enabledProtocols = arrayOf("TLSv1.3")
+            TlsProtocolPolicy.applyProtocols(ssl, legacy)
             ssl.startHandshake()
+            val negotiated = ssl.session.protocol
+            if (!TlsProtocolPolicy.verifyNegotiated(legacy, negotiated)) {
+                throw TlsProtocolPolicy.TlsVersionMismatchException(
+                    TlsProtocolPolicy.expectedProtocol(legacy),
+                    negotiated,
+                )
+            }
             return ssl
         } catch (e: IOException) {
             try { ssl.close() } catch (_: IOException) { }

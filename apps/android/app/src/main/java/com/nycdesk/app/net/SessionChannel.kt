@@ -319,7 +319,14 @@ object SessionChannel {
             punchFailure?.let { onProgress?.invoke(ConnectProgress.punchToDirect(directLabel, it)) }
             return try {
                 val raw = directClient.openLeg(PathRace.Leg.Direct)
-                finish(decision, pairingCode, target, directClient, raw)
+                finish(
+                    decision,
+                    pairingCode,
+                    target,
+                    directClient,
+                    raw,
+                    redial = { directClient.openLeg(PathRace.Leg.Direct) },
+                )
             } catch (e: Exception) {
                 // 交接刚用光本端预算、这条直连也没成：说出「这次是本端超时」，而不是一句普通连不上。
                 throw deadlineOrFinal(e, lastExpired)
@@ -372,7 +379,21 @@ object SessionChannel {
             null
         }
         try {
-            return finish(decision, pairingCode, target, client, won.value, fallback = fallback, raced = won.summary())
+            return finish(
+                decision,
+                pairingCode,
+                target,
+                client,
+                won.value,
+                fallback = fallback,
+                raced = won.summary(),
+                // 只有直连那条腿能换新 TCP 重试 1.2；中继票据一次性，重拨只会拿到 replay。
+                redial = if (won.leg == PathRace.Leg.Direct) {
+                    { directClient.openLeg(PathRace.Leg.Direct) }
+                } else {
+                    null
+                },
+            )
         } catch (e: Exception) {
             // 直连赢了传输、但会话 TLS 没成：只有连接类失败才换中继。中继那条腿若已经拨过
             // 又让位，票据是一次性的，**不重拨**（重拨只会拿到 bad_token，把真原因盖掉）。
@@ -535,6 +556,7 @@ object SessionChannel {
     }
 
     /** 在赢家那条原始流上完成 TLS + SRP，并组装 [Opened]。 */
+    @Suppress("LongParameterList") // 与既有 finish 参数同组；redial 是 1.2 重试的新 TCP 来源，拆对象只会多一层转发。
     private fun finish(
         decision: SessionTransport.Decision,
         pairingCode: String?,
@@ -544,9 +566,11 @@ object SessionChannel {
         raw: Socket? = null,
         fallback: String? = null,
         raced: String? = null,
+        /** TLS 1.3 握手失败后换一条新原始流重试 1.2；null = 这条路不能重拨（中继/打洞）。 */
+        redial: (() -> Socket)? = null,
     ): Opened {
         // 竞速只决定"哪条腿的传输先可用"，会话 TLS / pin / SRP 仍然只在赢家上跑一次。
-        if (raw != null) client.establishOn(raw)
+        if (raw != null) client.establishOn(raw, redial)
         val route = SessionRoute.classify(
             viaRelay = client.viaRelay,
             candidateKind = candidate.kind,

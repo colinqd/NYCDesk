@@ -10,6 +10,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
@@ -37,11 +38,22 @@ internal class TlsTestServer(
      * 这时客户端的 TCP 是通的（进内核 backlog），TLS 却要等到 accept 才有人应答。
      */
     private val acceptDelayMs: Long = 0,
+    /**
+     * 服务端允许的协议（null = JVM 默认，含 1.3 与 1.2）。
+     * 模拟只支持 TLS 1.2 的 Win10 1809 宿主时传 `arrayOf("TLSv1.2")`。
+     */
+    protocols: Array<String>? = null,
 ) : Closeable {
 
     private val server: SSLServerSocket
     private val accepted = ArrayList<SSLSocket>()
     private val thread: Thread
+
+    /** 已 accept 的连接数（含握手失败的）：用来断言「1.3 失败后只重试了一次 1.2」。 */
+    val acceptedConnections = AtomicInteger(0)
+
+    /** 握手成功的连接数。 */
+    val completedHandshakes = AtomicInteger(0)
 
     init {
         val leaf = certificate(certResource)
@@ -56,6 +68,9 @@ internal class TlsTestServer(
         val context = SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
         server = context.serverSocketFactory
             .createServerSocket(0, 16, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+        if (protocols != null) {
+            server.enabledProtocols = protocols
+        }
         thread = Thread({ acceptLoop() }, "tls-test-server").apply {
             isDaemon = true
             start()
@@ -75,8 +90,10 @@ internal class TlsTestServer(
             } catch (_: Exception) {
                 return
             }
+            acceptedConnections.incrementAndGet()
             try {
                 socket.startHandshake()
+                completedHandshakes.incrementAndGet()
                 afterHandshake?.invoke(socket)
             } catch (_: Exception) {
                 // 客户端拒绝握手的用例走的就是这条：服务端自己不需要断言什么。

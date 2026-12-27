@@ -31,7 +31,7 @@ class HostSessionException(message: String, cause: Throwable? = null) : Exceptio
  *
  * ```
  * 主控端                           被控端（本类）
- *   │ ── TCP/TLS 1.3 握手 ─────────► │  自签证书（Keystore），主控端 pin / SRP 认身份
+ *   │ ── TCP/TLS 1.3（或 1.2）握手 ► │  自签证书（Keystore），主控端 pin / SRP 认身份
  *   │ ── HELLO {srp_client_A,       │
  *   │          srp_nonce, ...} ────► │  校验 A 长度/范围、nonce 非零且未重放
  *   │ ◄── AUTH_CHALLENGE {salt,     │
@@ -160,7 +160,7 @@ class HostSession(
 
     /**
      * 绑定端口并开始接受连接。**同步绑定**：返回后端口要么已经在监听，要么抛
-     * [HostSessionException]（端口占用、TLS 1.3 不可用），不留"稍后才知道失败"的中间态。
+     * [HostSessionException]（端口占用、TLS 1.2/1.3 都不可用），不留"稍后才知道失败"的中间态。
      */
     fun start() {
         check(!running) { "HostSession 只能启动一次" }

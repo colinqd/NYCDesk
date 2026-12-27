@@ -18,7 +18,7 @@ import javax.net.ssl.TrustManager
  * 一条 **TCP → TLS → NDJSON（一行一条）** 连接的全部 IO。
  *
  * 为什么抽出来：信令服务器在两个角色下是同一个传输 —— 主控端走 `lookup/connect`（[SignalingClient]），
- * 被控端走 `register/ping`（[HostRegistration]）。两边各自建一次 socket、各自设一次 TLS 1.3、
+ * 被控端走 `register/ping`（[HostRegistration]）。两边各自建一次 socket、各自设一次 TLS 版本、
  * 各自包一层 BufferedReader，曾经是 73 个 token 的逐字重复；更贵的是**两边会各自慢慢漂移**
  * （一边改了超时/协议列表，另一边没改），而漂移的表现是"只有被控端/只有主控端连不上"。
  *
@@ -42,6 +42,9 @@ internal class TlsWire(
     private var reader: BufferedReader? = null
     private var writer: BufferedWriter? = null
 
+    /** 本端主动 close() 过：握手失败后不许再换 1.2 重试（否则 close 打断不了拨号）。 */
+    @Volatile private var cancelled: Boolean = false
+
     /** 实际协商到的 TLS 版本（如 TLSv1.3），仅握手成功后非空。 */
     var tlsVersion: String? = null
         private set
@@ -50,37 +53,63 @@ internal class TlsWire(
     var verifiedPin: String? = null
         private set
 
-    /** 建连 + 握手；任一步失败抛 IOException / CertificateException（原因已剥出）。 */
+    /**
+     * 建连 + 握手；任一步失败抛 IOException / CertificateException（原因已剥出）。
+     *
+     * 版本口径（NYCD-441，对齐桌面端 #217）：先只开 TLS 1.3；对端只支持 1.2 时换一条新 TCP
+     * 用 1.2 重试一次。身份类失败与超时不重试；协商后复核版本（1.3 路径拒绝降级）。
+     */
     fun connect() {
         close()
+        cancelled = false
         val context = SSLContext.getInstance("TLS").apply { init(null, trustManagers, null) }
-        val plain = Socket()
-        raw = plain
-        try {
-            plain.connect(InetSocketAddress(host, port), timeoutMs)
-        } catch (e: Exception) {
-            close()
-            throw e
+        var lastError: Exception? = null
+        for (legacy in listOf(false, true)) {
+            if (cancelled) throw IOException("信令连接已关闭")
+            val plain = Socket()
+            raw = plain
+            try {
+                plain.connect(InetSocketAddress(host, port), timeoutMs)
+                plain.soTimeout = timeoutMs
+                val ssl = handshake(plain, context, legacy)
+                tlsVersion = ssl.session.protocol
+                verifiedPin = TlsPin.identityPinOf(ssl.session.peerCertificates)
+                socket = ssl
+                raw = null
+                reader = BufferedReader(InputStreamReader(ssl.inputStream, StandardCharsets.UTF_8))
+                writer = BufferedWriter(OutputStreamWriter(ssl.outputStream, StandardCharsets.UTF_8))
+                return
+            } catch (e: Exception) {
+                runCatching { plain.close() }
+                raw = null
+                lastError = e
+                if (cancelled || legacy || !TlsProtocolPolicy.shouldRetryWithTls12(e)) throw unwrapTlsCause(e)
+                android.util.Log.w(
+                    "nycdesk",
+                    "tls_fallback=1.2 stage=signaling reason=${e.javaClass.simpleName}: ${e.message}",
+                )
+            }
         }
-        plain.soTimeout = timeoutMs
+        throw unwrapTlsCause(lastError ?: IOException("信令 TLS 握手失败"))
+    }
+
+    /** 在一条原始流上只开这一条路径的协议并握手；协商后再复核版本（1.3 路径拒绝降级）。 */
+    private fun handshake(plain: Socket, context: SSLContext, legacy: Boolean): SSLSocket {
         val ssl = context.socketFactory.createSocket(plain, host, port, true) as SSLSocket
         try {
-            // 服务端最低 TLS 1.3；显式优先 1.3，老设备不支持时保留默认集合（由服务端拒绝低版本）。
-            try {
-                ssl.enabledProtocols = arrayOf("TLSv1.3", "TLSv1.2")
-            } catch (_: IllegalArgumentException) {
-                // 该设备协议列表不含 TLSv1.3 字面量
-            }
+            TlsProtocolPolicy.applyProtocols(ssl, legacy)
             ssl.startHandshake()
-            tlsVersion = ssl.session.protocol
-            verifiedPin = TlsPin.identityPinOf(ssl.session.peerCertificates)
-            socket = ssl
-            raw = null
-            reader = BufferedReader(InputStreamReader(ssl.inputStream, StandardCharsets.UTF_8))
-            writer = BufferedWriter(OutputStreamWriter(ssl.outputStream, StandardCharsets.UTF_8))
+            val negotiated = ssl.session.protocol
+            if (!TlsProtocolPolicy.verifyNegotiated(legacy, negotiated)) {
+                throw TlsProtocolPolicy.TlsVersionMismatchException(
+                    TlsProtocolPolicy.expectedProtocol(legacy),
+                    negotiated,
+                )
+            }
+            return ssl
         } catch (e: Exception) {
             runCatching { ssl.close() }
-            throw unwrapTlsCause(e)
+            throw e
         }
     }
 
@@ -106,6 +135,7 @@ internal class TlsWire(
         socket?.localSocketAddress?.toString()?.substringBefore(':') ?: ""
 
     override fun close() {
+        cancelled = true
         runCatching { socket?.close() }
         // 还在 TCP 建连/握手阶段的 socket 也要关：调用方 stop() 时可能正阻塞在 connect 上。
         runCatching { raw?.close() }
