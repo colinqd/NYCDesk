@@ -4,7 +4,8 @@
 // → luma 均值 11.25、标准差 6.495、min 0 / max 15（与 445 的 RGB32 探针一致）。
 // 正常暗场景用「均值 15、标准差 10」构造：它必须**不**触发（误报防线）。
 // 硬件信号用 NoteHardware(available, occluded) 模拟：available=false 就是 Win10 1809
-// 没有 WinRT/MF 遮挡 API 的那条路，像素回退必须照常工作。
+// 没有 WinRT/MF 遮挡 API 的那条路，像素回退必须照常工作；available=true 时以硬件为准，
+// 像素结果不参与（暗房间不能误报）。硬件状态变化连续 2 次轮询一致才生效（去抖）。
 
 #include <cmath>
 #include <cstdint>
@@ -120,25 +121,49 @@ TEST(camera_occlusion_requires_consecutive_frames) {
 
 TEST(camera_occlusion_hardware_signal_mock) {
   CameraOcclusionTracker tracker(CameraOcclusionConfig{});
-  // 硬件信号可用且遮挡：不需要等像素帧。
+  // 首次可用且遮挡：初始状态立即生效，不需要等像素帧。
   tracker.NoteHardware(true, true);
   CHECK(tracker.hardware_available());
   CHECK(tracker.hardware_occluded());
   CHECK(tracker.occluded());
 
-  // 硬件解除：自动消失。
+  // 硬件解除需要连续 2 次轮询一致（去抖）。
   tracker.NoteHardware(true, false);
-  CHECK(!tracker.occluded());
+  CHECK(tracker.occluded());  // 第 1 次仍保持遮挡
+  tracker.NoteHardware(true, false);
+  CHECK(!tracker.occluded());  // 第 2 次才解除
 
-  // 硬件可用但未遮挡时，像素回退仍能独立触发（OR 语义）。
+  // 硬件可用时以硬件为准：暗房间/黑帧的像素判据不参与，不能误报。
   std::vector<std::uint8_t> storage;
   const FrameBuffer occluded = MakeOccludedFrame(&storage);
   for (int i = 0; i < 8; ++i) {
     tracker.NoteFrame(occluded);
   }
+  CHECK(tracker.pixel_occluded());
+  CHECK(!tracker.occluded());  // 硬件说未遮挡 → 不报
+}
+
+TEST(camera_occlusion_hardware_signal_debounce) {
+  CameraOcclusionTracker tracker(CameraOcclusionConfig{});
+  tracker.NoteHardware(true, false);
+  CHECK(!tracker.occluded());
+  // 快速推拉：每次轮询都翻转，不应改变稳定状态。
+  for (int i = 0; i < 6; ++i) {
+    tracker.NoteHardware(true, true);
+    CHECK(!tracker.occluded());
+    tracker.NoteHardware(true, false);
+    CHECK(!tracker.occluded());
+  }
+  // 连续 2 次 true 才生效。
+  tracker.NoteHardware(true, true);
+  CHECK(!tracker.occluded());
+  tracker.NoteHardware(true, true);
+  CHECK(tracker.occluded());
+  // 连续 2 次 false 才解除。
+  tracker.NoteHardware(true, false);
   CHECK(tracker.occluded());
   tracker.NoteHardware(true, false);
-  CHECK(tracker.occluded());  // 像素判据仍成立
+  CHECK(!tracker.occluded());
 }
 
 TEST(camera_occlusion_falls_back_to_pixels_without_hardware_signal) {

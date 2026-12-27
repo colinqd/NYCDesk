@@ -70,6 +70,8 @@ void CameraOcclusionTracker::Reset() {
   synthetic_ = false;
   hardware_available_ = false;
   hardware_occluded_ = false;
+  hardware_candidate_occluded_ = false;
+  hardware_candidate_count_ = 0;
   pixel_occluded_ = false;
   consecutive_black_ = 0;
   last_stats_ = CameraOcclusionStats{};
@@ -80,6 +82,8 @@ void CameraOcclusionTracker::SetSynthetic(bool synthetic) {
   if (synthetic) {
     hardware_available_ = false;
     hardware_occluded_ = false;
+    hardware_candidate_occluded_ = false;
+    hardware_candidate_count_ = 0;
     pixel_occluded_ = false;
     consecutive_black_ = 0;
   }
@@ -106,8 +110,37 @@ void CameraOcclusionTracker::NoteHardware(bool available, bool occluded) {
   if (synthetic_) {
     return;
   }
-  hardware_available_ = available;
-  hardware_occluded_ = available && occluded;
+  if (!available) {
+    hardware_available_ = false;
+    hardware_occluded_ = false;
+    hardware_candidate_occluded_ = false;
+    hardware_candidate_count_ = 0;
+    return;
+  }
+  const bool next = occluded;
+  if (!hardware_available_) {
+    // 首次可用：初始状态立即生效，不让用户多等一个去抖窗口。
+    hardware_available_ = true;
+    hardware_occluded_ = next;
+    hardware_candidate_occluded_ = next;
+    hardware_candidate_count_ = 0;
+    return;
+  }
+  if (next == hardware_occluded_) {
+    hardware_candidate_occluded_ = next;
+    hardware_candidate_count_ = 0;
+    return;
+  }
+  if (hardware_candidate_count_ > 0 && next == hardware_candidate_occluded_) {
+    ++hardware_candidate_count_;
+  } else {
+    hardware_candidate_occluded_ = next;
+    hardware_candidate_count_ = 1;
+  }
+  if (hardware_candidate_count_ >= 2) {
+    hardware_occluded_ = next;
+    hardware_candidate_count_ = 0;
+  }
 }
 
 }  // namespace media

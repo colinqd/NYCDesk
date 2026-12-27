@@ -167,13 +167,19 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
   为什么不用 WinRT `CameraOcclusionInfo`：它只能经 `MediaCapture` 拿到，而摄像头已被
   MF SourceReader 占用时 `MediaCapture` 只能以 `SharedReadOnly` 初始化，实测该模式下
   `GetState()` 恒返回 `IsOccluded=false`；MF 监视器没有这个问题。
-* **像素回退**：BGRA 帧 luma 均值 ≤ 16 且标准差 ≤ 8（NYCD-445 实测遮挡帧 mean 11.25 /
-  sd 6.5；正常室内通常 sd > 8），连续 8 帧才触发；任一帧不满足立即清除。合成摄像头
-  （`camera_id` 以 `synthetic:` 开头）显式豁免，永不报遮挡。
+  **硬件可用时以硬件为准**（硬件接口就是事实源），像素结果不参与；硬件状态变化需要
+  连续 2 次 250ms 轮询一致才生效（去抖，避免快速推拉闪烁/刷日志），首次可用时的初始
+  状态立即生效。
+* **像素回退**：仅在硬件信号不可用（如 Win10 1809）时作为判据。BGRA 帧 luma 均值 ≤ 16
+  且标准差 ≤ 8（NYCD-445 实测遮挡帧 mean 11.25 / sd 6.5；正常室内通常 sd > 8），
+  连续 8 帧才触发；任一帧不满足立即清除。合成摄像头（`camera_id` 以 `synthetic:` 开头）
+  显式豁免，永不报遮挡。
 
 遮挡状态变化时宿主发一条 `state=Streaming` 的 `camera_state`（`occluded=true/false`），
 与起流响应同一条通道；主控端在摄像头窗口显示覆盖层「摄像头画面被遮挡：请打开被控端
 机身的摄像头隐私开关/挡板」，解除后自动消失。老被控端不带 `occluded` 时按未遮挡解释。
+起流/停流/失败都重置遮挡状态；已 streaming 且同设备的幂等 `camera_start` 保留当前遮挡
+状态（响应带当前 `occluded`，不清覆盖层）；失败态不携带旧遮挡状态。
 
 ## 6. 视频画质的可观测面
 

@@ -112,6 +112,7 @@ class OcclusionMonitor final : public IMFCameraOcclusionStateReportCallback {
       ::FreeLibrary(module_);
       module_ = nullptr;
     }
+    state_.store(0);
     available_.store(false);
   }
   bool available() const { return available_.load(); }

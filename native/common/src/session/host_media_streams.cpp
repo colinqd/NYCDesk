@@ -297,15 +297,26 @@ void HostMediaStreams::WireHandlers(PeerSession& session) {
                     static_cast<unsigned>(request.height), static_cast<unsigned>(request.fps),
                     static_cast<unsigned>(request.kbps), config.allow_camera ? 1 : 0);
         std::fflush(stdout);
+        const bool was_streaming = camera.streaming();
+        const std::string previous_camera_id = camera.active_camera_id();
         *response = camera.Start(request);
-        if (camera.streaming()) {
-          // 每次起流都重置遮挡检测：上一场的遮挡状态不能带进新会话。合成摄像头
-          // （测试源）显式豁免，永不报遮挡。
+        const bool idempotent_start =
+            was_streaming && camera.streaming() &&
+            camera.active_camera_id() == previous_camera_id &&
+            (request.camera_id.empty() || request.camera_id == previous_camera_id);
+        if (!idempotent_start) {
+          // 每次真正起流/停流/失败都重置遮挡检测：上一场的遮挡状态不能带进新会话。
+          // 幂等 camera_start（已 streaming 且同设备）保留当前遮挡状态，避免响应把
+          // 覆盖层清掉、像素计数重来。合成摄像头（测试源）显式豁免，永不报遮挡。
           camera_occlusion.Reset();
-          camera_occlusion.SetSynthetic(camera.active_camera_id().rfind("synthetic:", 0) == 0);
           camera_occlusion_reported = false;
           camera_occlusion_hw_logged = false;
           camera_occlusion_poll_us = 0;
+        }
+        if (camera.streaming()) {
+          if (!idempotent_start) {
+            camera_occlusion.SetSynthetic(camera.active_camera_id().rfind("synthetic:", 0) == 0);
+          }
           // 每次起流都重建编码器：分辨率的参考链上一段已经不存在了，复用旧实例只会
           // 让客户端先花屏一段再自愈（而且 IDR 未必紧接着出现）。
           ReleaseCameraEncoder();
@@ -325,6 +336,11 @@ void HostMediaStreams::WireHandlers(PeerSession& session) {
             camera_tx_keyframes = 0;
             camera_congested = false;
           }
+        }
+        if (idempotent_start) {
+          // 幂等 start 的响应必须带上当前遮挡状态，否则主控端会把覆盖层清掉。
+          camera_occlusion_reported = camera_occlusion.occluded();
+          response->occluded = camera_occlusion_reported;
         }
         // 只记账，不发：响应由 PeerSession 在处理器返回后统一发出（发两次 = 线上两条同样的状态）。
         ReportCameraState(*response);

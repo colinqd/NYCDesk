@@ -7,9 +7,14 @@
 // 用像素统计回退。
 //
 // 判据（保守，避免把暗房间误报）：
-//   * 近黑：luma 均值 <= max_luma_mean（默认 16，445 实测 11.25）；
-//   * 均匀：luma 标准差 <= max_luma_stddev（默认 8.0，445 实测 6.5；正常室内通常 >8）；
-//   * 连续 N 帧（默认 8）都满足才触发；任一帧不满足立即清除像素判据。
+//   * 硬件信号可用时以硬件为准（硬件接口就是事实源）；像素结果不参与，避免暗房间
+//     被像素判据误报成「请打开隐私开关」。
+//   * 硬件信号不可用时（如 Win10 1809）才用像素回退：
+//     - 近黑：luma 均值 <= max_luma_mean（默认 16，445 实测 11.25）；
+//     - 均匀：luma 标准差 <= max_luma_stddev（默认 8.0，445 实测 6.5；正常室内通常 >8）；
+//     - 连续 N 帧（默认 8）都满足才触发；任一帧不满足立即清除像素判据。
+//   * 硬件状态变化需要连续 2 次轮询一致才生效（去抖，避免快速推拉闪烁/刷日志）；
+//     首次可用时的初始状态立即生效。
 // 合成摄像头（camera_id 以 "synthetic:" 开头）不参与检测：它的画面是测试图案，且没有
 // 真实硬件遮挡；显式跳过避免测试源误报。
 //
@@ -56,13 +61,17 @@ class CameraOcclusionTracker {
   bool NoteFrame(const FrameBuffer& frame);
 
   // 硬件信号（available=false 表示本平台/本系统没有该信号，例如 Win10 1809）。
+  // 硬件可用时以硬件为准；不可用时才用像素回退。硬件状态变化连续 2 次轮询一致才生效。
   void NoteHardware(bool available, bool occluded);
 
   bool hardware_available() const noexcept { return hardware_available_; }
   bool hardware_occluded() const noexcept { return hardware_occluded_; }
   bool pixel_occluded() const noexcept { return pixel_occluded_; }
   bool occluded() const noexcept {
-    return !synthetic_ && (hardware_occluded_ || pixel_occluded_);
+    if (synthetic_) {
+      return false;
+    }
+    return hardware_available_ ? hardware_occluded_ : pixel_occluded_;
   }
   bool synthetic() const noexcept { return synthetic_; }
   int consecutive_black_frames() const noexcept { return consecutive_black_; }
@@ -73,6 +82,8 @@ class CameraOcclusionTracker {
   bool synthetic_{false};
   bool hardware_available_{false};
   bool hardware_occluded_{false};
+  bool hardware_candidate_occluded_{false};
+  int hardware_candidate_count_{0};
   bool pixel_occluded_{false};
   int consecutive_black_{0};
   CameraOcclusionStats last_stats_{};
