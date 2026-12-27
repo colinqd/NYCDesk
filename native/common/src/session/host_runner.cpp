@@ -1206,9 +1206,13 @@ Status RunHost(const HostConfig& config) {
         forced_keyframe_pending = true;
       }
     } else if (!video_enabled) {
-      // 画面开关关着（433 任务 B）：共享停了就停在停 —— 桌面采集不拉起来，
-      // 否则用户明明关了画面，解锁一次它又回来了。
+      // 画面开关关着（433 任务 B / 443 拍板）：共享停了就停在停 —— 桌面采集不拉起来，
+      // 还要把切回来之前就在 Init 的桌面后端收掉（off = 全链路无采屏，
+      // 解锁一次不能让它又回来）。
       reinit = Status::Ok;
+      if (capture != nullptr) {
+        capture->Shutdown();
+      }
     }
     std::printf("lock_screen share=off why=%s capture_reinit=%s\n", why, StatusName(reinit));
     std::fflush(stdout);
@@ -1224,7 +1228,11 @@ Status RunHost(const HostConfig& config) {
   });
 
   const auto start_lock_screen_share = [&]() {
-    if (lock_capture_active || !config.video || capture == nullptr) {
+    // 拍板（2026-12-27，NYCD-443）：video off = 全链路无采屏 —— 画面关着期间**不启动**
+    // SYSTEM 共享助手、不 Init 共享段采集（泵门不发帧，但采集在跑也算采）。机器锁着
+    // 而画面关着时：输入仍钉「拒绝本地」，共享等 video on 后由本看门狗的下一次重试拉起
+    // （判据 watchdog_locked && !lock_capture_active 的退避重试不因这里早退而失效）。
+    if (lock_capture_active || !config.video || capture == nullptr || !video_enabled) {
       return;
     }
     // 失败回报的唯一出口：分类 + 一句人话一起推给主控端，控制台那一行保持既有格式
@@ -1526,6 +1534,15 @@ Status RunHost(const HostConfig& config) {
                    static_cast<unsigned>(requested));
       return;
     }
+    if (!video_enabled) {
+      // 画面关着（443 ⑤）：切屏只登记目标，不 Init —— off = 全链路无采屏，
+      // 恢复由 video_enable on 的 re-Init 按新 display_id 拉起。
+      capture_display_id = requested;
+      std::printf("display_switch display_id=%u level=deferred reason=video_off\n",
+                  static_cast<unsigned>(requested));
+      std::fflush(stdout);
+      return;
+    }
     media::CaptureRequest request;
     request.display_id = requested;
     request.max_fps = config.video_fps;
@@ -1575,17 +1592,31 @@ Status RunHost(const HostConfig& config) {
     }
     video_enabled = request.enabled;
     if (!video_enabled) {
-      if (!lock_capture_active && capture != nullptr) {
+      // 拍板（2026-12-27，NYCD-443）：video off = **全链路无采屏**。锁屏共享活着时
+      // 连共享段采集与 SYSTEM 助手一起收（输入钉在「拒绝本地」不变，共享路由解除）；
+      // 视频恢复时锁屏看门狗照常重起共享（start 侧同样看 video_enabled）。
+      if (lock_capture_active) {
+        stop_lock_screen_share("video_off", false);
+      } else if (capture != nullptr) {
         capture->Shutdown();
       }
+      // 几何缓存一并清：恢复后的第一拍必须重发 SetFrameGeometry，否则 GPU 裁剪/缩放
+      // 快路因 same_as_applied 被跳过，退回 CPU 缩放（443 ⑫）。
+      reset_capture_state();
       std::printf("video_enable off detail=%s lock_share=%d\n", request.detail.c_str(),
                   lock_capture_active ? 1 : 0);
       std::fflush(stdout);
       return;
     }
+    // 恢复必须补关键帧（443 ⑬）：stimulus/降级（capture == nullptr）时编码器还在，
+    // IDR 与采集无关 —— 提前到早退之前请求，别靠客户端 gap 请求兜底（会先花屏半个 GOP）。
+    if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
+      forced_keyframe_pending = true;
+    }
     if (lock_capture_active || capture == nullptr) {
-      std::printf("video_enable on capture_reinit=deferred detail=%s lock_share=%d\n",
-                  request.detail.c_str(), lock_capture_active ? 1 : 0);
+      std::printf("video_enable on capture_reinit=%s detail=%s lock_share=%d\n",
+                  capture == nullptr ? "none" : "deferred", request.detail.c_str(),
+                  lock_capture_active ? 1 : 0);
       std::fflush(stdout);
       return;
     }
@@ -1595,11 +1626,8 @@ Status RunHost(const HostConfig& config) {
     reinit_request.allow_cursor = !cursor_channel_active;
     reinit_request.preferred = capture->level();
     const Status reinit = capture->Init(reinit_request);
-    if (IsOk(reinit) && video_encoder.encoder != nullptr &&
-        IsOk(video_encoder.encoder->RequestKeyframe())) {
-      forced_keyframe_pending = true;
-    }
-    std::printf("video_enable on capture_reinit=%s detail=%s\n", StatusName(reinit),
+    reset_capture_state();
+    std::printf("video_enable on capture_reinit=%s detail=%s lock_share=0\n", StatusName(reinit),
                 request.detail.c_str());
     std::fflush(stdout);
   });
