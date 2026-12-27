@@ -25,8 +25,11 @@ namespace session {
 // 起停请求（主控端按钮 → 会话线程）。
 struct AudioRequest {
   bool start{false};
-  std::string audio_id;  // 空 = 让被控端用系统默认设备
+  std::string audio_id;  // 空 = 让被控端用系统默认设备（按 source 的类型）
   std::uint32_t kbps{0};  // 0 = 用协议默认（被控端夹到 32..128）
+  // 采哪类源（schema_rev 36，PR-2）：0 = 麦克风（既有）；1 = 扬声器 loopback。
+  // 与 protocol::AudioSource 的 wire 值一致——UI 传 0/1，会话层翻译成枚举。
+  int source{0};
 };
 
 // 被控端麦克风这一路的开关（audio_start / audio_stop）。

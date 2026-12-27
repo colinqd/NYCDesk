@@ -275,6 +275,11 @@ void HostMediaStreams::AnnounceAudioList(PeerSession& session) {
       item.audio_id = device.audio_id;
       item.name = device.name;
       item.is_default = device.is_default;
+      // 端点类型（PR-2，NYCD-433）：主控端据此把「听麦克风」与「听扬声器」分开，
+      // 也据此校验 audio_start.source 与设备类型一致。
+      item.endpoint = device.endpoint == media::AudioEndpoint::Render
+                          ? protocol::AudioEndpoint::Render
+                          : protocol::AudioEndpoint::Capture;
       list.devices.push_back(std::move(item));
     }
     (void)session.SendAudioList(list);
@@ -330,8 +335,9 @@ void HostMediaStreams::WireHandlers(PeerSession& session) {
   // ---- 麦克风消息接线（schema_rev 24）----
   session.SetAudioStartHandler(
       [this](const protocol::AudioStart& request, protocol::AudioState* response) {
-        std::printf("audio_request audio_id=%s kbps=%u allow=%d\n", request.audio_id.c_str(),
-                    static_cast<unsigned>(request.kbps), config.allow_audio ? 1 : 0);
+        std::printf("audio_request audio_id=%s kbps=%u allow=%d source=%s\n", request.audio_id.c_str(),
+                    static_cast<unsigned>(request.kbps), config.allow_audio ? 1 : 0,
+                    protocol::AudioSourceName(request.source).data());
         std::fflush(stdout);
         *response = audio.Start(request);
         if (audio.streaming()) {

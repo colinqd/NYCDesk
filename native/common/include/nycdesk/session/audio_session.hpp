@@ -92,6 +92,9 @@ class AudioSession {
   AudioSessionConfig config_;
   protocol::AudioStreamState state_{protocol::AudioStreamState::Stopped};
   std::string active_audio_id_;
+  // 在推的设备属于哪类端点（PR-2，NYCD-433）：「听麦克风 ↔ 听扬声器」的切换判据，
+  // 只比 id 不够——空 id 表示"该类型默认"，类型变了必须先停再开。
+  media::AudioEndpoint active_endpoint_{media::AudioEndpoint::Capture};
   // 上一次失败的错误码（枚举，不是字符串）：字符串只在生成 AudioState 时拼一次。
   protocol::ErrorCode last_error_{protocol::ErrorCode::Internal};
   std::uint16_t sample_rate_{media::kAudioSampleRate};

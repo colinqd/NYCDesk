@@ -48,10 +48,18 @@ protocol::AudioState AudioSession::MakeState(protocol::AudioStreamState state,
 void AudioSession::ResetToStopped() {
   state_ = protocol::AudioStreamState::Stopped;
   active_audio_id_.clear();
+  active_endpoint_ = media::AudioEndpoint::Capture;
   last_error_ = protocol::ErrorCode::Internal;
 }
 
 protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
+  // source（schema_rev 36，NYCD-433 任务 B PR-2）：Mic = 麦克风（既有语义）；
+  // Loopback = 扬声器 loopback（采被控端正在播放的声音转发）。两类设备在同一个
+  // 后端的设备表里，靠 endpoint 字段区分——解析设备时必须按类型过滤，否则
+  // 「听扬声器」可能悄悄开成一台麦克风。
+  const bool loopback = request.source == protocol::AudioSource::Loopback;
+  const media::AudioEndpoint wanted_endpoint =
+      loopback ? media::AudioEndpoint::Render : media::AudioEndpoint::Capture;
   // 1) 同意：这是被控端的显式授权，与系统隐私开关、设备占用都不是一件事。
   if (!config_.allowed) {
     active_audio_id_ = request.audio_id;
@@ -68,17 +76,19 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
                      "this platform build has no audio capture backend");
   }
 
-  // 2) 已在推流：同一台设备就是幂等回当前状态；另一台则先停旧的（不隐式并存两路）。
+  // 2) 已在推流：同一台设备且同类型就是幂等回当前状态；另一台或另一类型则先停旧的
+  //    （不隐式并存两路）。类型也算「另一台」：麦克风推流中收到听扬声器，先停再开新类型。
   if (streaming()) {
-    if (request.audio_id.empty() || request.audio_id == active_audio_id_) {
+    const bool same_device = request.audio_id.empty() || request.audio_id == active_audio_id_;
+    if (same_device && active_endpoint_ == wanted_endpoint) {
       return MakeState(protocol::AudioStreamState::Streaming, protocol::ErrorCode::Internal, "");
     }
     (void)config_.backend->Stop();
     state_ = protocol::AudioStreamState::Stopped;
   }
 
-  // 3) 设备解析。空 id = 系统默认设备；显式 id 必须存在 —— 猜一台别的设备比报错更坏
-  //    （用户会以为自己在传另一支麦克风的声音）。
+  // 3) 设备解析。空 id = 该类型的系统默认设备；显式 id 必须存在且**类型一致** ——
+  //    猜一台别的设备比报错更坏（用户会以为自己在传另一支麦克风的声音）。
   std::vector<AudioDeviceInfo> devices;
   const Status listed = config_.backend->Enumerate(&devices);
   if (!IsOk(listed)) {
@@ -88,27 +98,30 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
     return MakeState(protocol::AudioStreamState::Error, protocol::ErrorCode::AudioNoDevice,
                      "microphone enumeration failed");
   }
-  if (devices.empty()) {
-    state_ = protocol::AudioStreamState::Error;
-    active_audio_id_ = request.audio_id;
-    last_error_ = protocol::ErrorCode::AudioNoDevice;
-    return MakeState(protocol::AudioStreamState::Error, protocol::ErrorCode::AudioNoDevice,
-                     "no microphone on this host");
-  }
   const AudioDeviceInfo* device = nullptr;
   if (request.audio_id.empty()) {
-    // 默认设备优先；没有标默认的（部分驱动不报）就退回第一台。
-    device = &devices.front();
+    // 该类型的默认设备优先；没有标默认的（部分驱动不报）就退回该类型第一台。
     for (const AudioDeviceInfo& item : devices) {
+      if (item.endpoint != wanted_endpoint) {
+        continue;
+      }
+      device = &item;
       if (item.is_default) {
-        device = &item;
         break;
       }
     }
+    if (device == nullptr) {
+      state_ = protocol::AudioStreamState::Error;
+      active_audio_id_ = request.audio_id;
+      last_error_ = protocol::ErrorCode::AudioNoDevice;
+      return MakeState(protocol::AudioStreamState::Error, protocol::ErrorCode::AudioNoDevice,
+                       loopback ? "no speaker on this host" : "no microphone on this host");
+    }
   } else {
     const auto match = std::find_if(devices.begin(), devices.end(),
-                                    [&request](const AudioDeviceInfo& item) {
-                                      return item.audio_id == request.audio_id;
+                                    [&request, wanted_endpoint](const AudioDeviceInfo& item) {
+                                      return item.audio_id == request.audio_id &&
+                                             item.endpoint == wanted_endpoint;
                                     });
     if (match == devices.end()) {
       state_ = protocol::AudioStreamState::Error;
@@ -129,10 +142,12 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
   StopIfRunning(config_.backend);
   state_ = protocol::AudioStreamState::Starting;
   active_audio_id_ = device->audio_id;
+  active_endpoint_ = wanted_endpoint;
   media::AudioCaptureRequest capture{};
   capture.audio_id = device->audio_id;
   capture.sample_rate = media::kAudioSampleRate;
   capture.channels = media::kAudioChannels;
+  capture.endpoint = wanted_endpoint;
   std::uint16_t actual_rate = capture.sample_rate;
   std::uint8_t actual_channels = capture.channels;
   AudioStartOutcome outcome = AudioStartOutcome::Failed;
