@@ -136,9 +136,14 @@ ctest -R '^render_fallback$' → 1/1 Passed
 ## PR
 
 - **PR #220**：https://github.com/colinqd/NYCDesk/pull/220（base `main`，分支
-  `fix/NYCD-435-render-health-veto`，head `573925ff8e4580186dde254386f8ecd5b03ade79`）。
+  `fix/NYCD-435-render-health-veto`，head `5a71126cb381e1288f50c5813ac401ba15f8376a`）。
 - 改动：8 个文件（+364/−39），含 `reports/NYCD-435.md`、三例夹具与 5 条新用例；
   `tools/ci/dup_baseline.json` / `rules.lock.json` / `reports/stage-b-metrics.md` 按门禁要求刷新。
+- GitHub CI：**19/19 checks 绿**（`analyze (c-cpp/go/python)`、`android-unit`、`Android debug APK`、
+  `flutter-desktop`、`flutter-build`、`go`、`native-mingw`、`native-msvc`、`native-common-linux`、
+  `linux-media-transport`、`linux-media-tls`、`Windows native runtime + local signaling`、
+  `Windows GUI portable package`、`CodeQL`、`checks`、`Kotlin detekt + ktlint`、`Python ruff`）。
+- 自动评审：组织额度耗尽未跑成（`insufficient_credits`，无 findings）。
 
 ## Needs
 
