@@ -858,8 +858,8 @@ internal fun MainActivity.syncHostRegistration(snapshot: HostUiController.Snapsh
                 pairCode = code,
                 listenPort = port,
                 sessionPin = snapshot.fingerprintHex.takeIf { it.isNotEmpty() },
-                // 192 报 camera=0、音频无 AAC，所以只报真的交付了的两条。
-                capabilities = listOf("input", "video"),
+                // 192 报 camera=0、音频无 AAC，所以只报真的交付了的；剪贴板默认开启。
+                capabilities = listOf("input", "video", "clipboard"),
             ),
         )
     }.onFailure {

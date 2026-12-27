@@ -63,7 +63,7 @@ HostFileSession::HostFileSession(const HostConfig& config_in, SteadyClock& clock
       file_browser(config_in.file_browse_root, config_in.allow_file_transfer),
       file_server(config_in.file_channel_server),
       file_manager(config_in.file_browse_root, config_in.allow_file_transfer),
-      clipboard_channel(config_in.allow_clipboard ? config_in.clipboard_backend : nullptr) {
+      clipboard_channel(config_in.clipboard_backend) {
   if (file_send_requested) {
     const std::size_t slash = config_in.send_file.find_last_of("/\\");
     send_file_name =
@@ -284,62 +284,58 @@ void HostFileSession::Wire(PeerSession& session) {
   // 后端为空（Linux 本版）时仍然接线：收到对端通知照常记下（界面能显示"远端有内容"），
   // 但本端读不出内容时如实回 CLIPBOARD_UNAVAILABLE。**不**因为后端缺失就把整族消息关掉 ——
   // 那会让主控端看到"对端不支持剪贴板"，而事实是"对端能看不能给"。
-  if (config.allow_clipboard) {
-    clipboard_channel.set_notice_sink([&session](const protocol::Clipboard& notice) {
-      (void)session.SendClipboard(notice);
-    });
-    clipboard_channel.set_send_sink([&session](const protocol::ClipboardData& data) {
-      (void)session.SendClipboardData(data);
-    });
-    // 收到主控端发来的内容 = 主控端用户点了"粘贴到被控端"。写本机剪贴板并打一行证据：
-    // "点了没反应"与"写了但用户没找到"必须能从日志区分开。
-    clipboard_channel.set_data_sink([this](const protocol::ClipboardData& data) {
-      const Status applied = clipboard_channel.ApplyRemote(data);
-      std::printf("clipboard_data format=%.*s total=%u err=%s\n",
-                  static_cast<int>(protocol::ClipboardFormatName(data.format).size()),
-                  protocol::ClipboardFormatName(data.format).data(),
-                  static_cast<unsigned>(data.total), data.error_code.c_str());
-      std::printf("clipboard_apply format=%s ok=%d detail=%s\n",
-                  std::string(protocol::ClipboardFormatName(data.format)).c_str(),
-                  IsOk(applied) ? 1 : 0,
-                  data.error_code.empty() ? StatusName(applied) : data.error_code.c_str());
-      std::fflush(stdout);
-      clipboard_pull_finished = true;
-      clipboard_pull_ok = IsOk(applied);
-    });
-    // 剪贴板里的文件走浏览根相对路径：越界判定只有 FileBrowser 一份。
-    clipboard_channel.set_path_mapper(
-        [this](const std::string& absolute, std::string* relative) {
-          return BrowseRelativeOf(file_browser.root(), absolute, relative);
-        });
-    session.SetClipboardHandler([this](const protocol::Clipboard& notice) {
-      clipboard_channel.OnNotice(notice);
-      std::string formats;
-      for (const protocol::ClipboardFormat format : notice.formats) {
-        if (!formats.empty()) {
-          formats += ",";
-        }
-        formats.append(protocol::ClipboardFormatName(format));
+  // 剪贴板默认开启（用户 2026-12-27），不设启用闸门。
+  clipboard_channel.set_notice_sink([&session](const protocol::Clipboard& notice) {
+    (void)session.SendClipboard(notice);
+  });
+  clipboard_channel.set_send_sink([&session](const protocol::ClipboardData& data) {
+    (void)session.SendClipboardData(data);
+  });
+  // 收到主控端发来的内容 = 主控端用户点了"粘贴到被控端"。写本机剪贴板并打一行证据：
+  // "点了没反应"与"写了但用户没找到"必须能从日志区分开。
+  clipboard_channel.set_data_sink([this](const protocol::ClipboardData& data) {
+    const Status applied = clipboard_channel.ApplyRemote(data);
+    std::printf("clipboard_data format=%.*s total=%u err=%s\n",
+                static_cast<int>(protocol::ClipboardFormatName(data.format).size()),
+                protocol::ClipboardFormatName(data.format).data(),
+                static_cast<unsigned>(data.total), data.error_code.c_str());
+    std::printf("clipboard_apply format=%s ok=%d detail=%s\n",
+                std::string(protocol::ClipboardFormatName(data.format)).c_str(),
+                IsOk(applied) ? 1 : 0,
+                data.error_code.empty() ? StatusName(applied) : data.error_code.c_str());
+    std::fflush(stdout);
+    clipboard_pull_finished = true;
+    clipboard_pull_ok = IsOk(applied);
+  });
+  // 剪贴板里的文件走浏览根相对路径：越界判定只有 FileBrowser 一份。
+  clipboard_channel.set_path_mapper(
+      [this](const std::string& absolute, std::string* relative) {
+        return BrowseRelativeOf(file_browser.root(), absolute, relative);
+      });
+  session.SetClipboardHandler([this](const protocol::Clipboard& notice) {
+    clipboard_channel.OnNotice(notice);
+    std::string formats;
+    for (const protocol::ClipboardFormat format : notice.formats) {
+      if (!formats.empty()) {
+        formats += ",";
       }
-      std::printf("clipboard_notice seq=%u formats=[%s]\n",
-                  static_cast<unsigned>(notice.seq), formats.c_str());
-      std::fflush(stdout);
-    });
-    session.SetClipboardGetHandler([this](const protocol::ClipboardGet& request) {
-      clipboard_channel.OnGet(request);
-    });
-    session.SetClipboardDataHandler([this](const protocol::ClipboardData& data) {
-      clipboard_channel.OnData(data);
-    });
-    // 证据行：剪贴板到底开没开、后端在不在。**不**打内容（剪贴板里可能是密码）。
-    std::printf("clipboard=%s backend=%s\n",
-                config.clipboard_backend != nullptr ? "enabled" : "enabled_no_backend",
-                config.clipboard_backend != nullptr ? "native" : "none");
+      formats.append(protocol::ClipboardFormatName(format));
+    }
+    std::printf("clipboard_notice seq=%u formats=[%s]\n",
+                static_cast<unsigned>(notice.seq), formats.c_str());
     std::fflush(stdout);
-  } else {
-    std::printf("clipboard=disabled\n");
-    std::fflush(stdout);
-  }
+  });
+  session.SetClipboardGetHandler([this](const protocol::ClipboardGet& request) {
+    clipboard_channel.OnGet(request);
+  });
+  session.SetClipboardDataHandler([this](const protocol::ClipboardData& data) {
+    clipboard_channel.OnData(data);
+  });
+  // 证据行：剪贴板到底开没开、后端在不在。**不**打内容（剪贴板里可能是密码）。
+  std::printf("clipboard=%s backend=%s\n",
+              config.clipboard_backend != nullptr ? "enabled" : "enabled_no_backend",
+              config.clipboard_backend != nullptr ? "native" : "none");
+  std::fflush(stdout);
 
   // 证据行：宿主对文件通道的态度必须是可查的，而不是"看代码才知道默认拒绝"。
   // browse_root 一并打出来：越界被拒时，第一个要回答的问题就是"根到底在哪"。
@@ -392,36 +388,34 @@ void HostFileSession::Pump(PeerSession& session, transport::Channel& channel) {
     }
     (void)file_sender.Pump();
     // 剪贴板：本端序号变了就推一条通知（节流在 Poll 里，250ms 一次纯读）。
-    if (config.allow_clipboard) {
-      (void)clipboard_channel.Poll(NowMs(clock));
-      // --pull-clipboard：收到对端通知后拉一次内容写进本机剪贴板（与 --send-file 同一条
-      // CLI 口径：做完就收工）。放在会话线程的循环里，与 OnNotice 同一线程访问 channel。
-      if (config.pull_clipboard && !clipboard_pull_requested && clipboard_channel.has_remote()) {
-        protocol::ClipboardGet request{};
-        if (clipboard_channel.BuildPasteRequest(&request)) {
-          const Status sent = session.SendClipboardGet(request);
-          clipboard_pull_requested = true;
-          if (IsOk(sent)) {
-            std::printf("clipboard_get sent seq=%u format=%.*s\n",
-                        static_cast<unsigned>(request.seq),
-                        static_cast<int>(protocol::ClipboardFormatName(request.format).size()),
-                        protocol::ClipboardFormatName(request.format).data());
-          } else {
-            std::printf("clipboard_get failed seq=%u format=%.*s status=%s\n",
-                        static_cast<unsigned>(request.seq),
-                        static_cast<int>(protocol::ClipboardFormatName(request.format).size()),
-                        protocol::ClipboardFormatName(request.format).data(),
-                        StatusName(sent));
-            clipboard_pull_finished = true;
-            clipboard_pull_ok = false;
-          }
-          std::fflush(stdout);
-        } else if (clipboard_pull_skipped_seq != clipboard_channel.remote().seq) {
-          clipboard_pull_skipped_seq = clipboard_channel.remote().seq;
-          std::printf("clipboard_pull skipped reason=no_supported_format seq=%u\n",
-                      static_cast<unsigned>(clipboard_channel.remote().seq));
-          std::fflush(stdout);
+    (void)clipboard_channel.Poll(NowMs(clock));
+    // --pull-clipboard：收到对端通知后拉一次内容写进本机剪贴板（与 --send-file 同一条
+    // CLI 口径：做完就收工）。放在会话线程的循环里，与 OnNotice 同一线程访问 channel。
+    if (config.pull_clipboard && !clipboard_pull_requested && clipboard_channel.has_remote()) {
+      protocol::ClipboardGet request{};
+      if (clipboard_channel.BuildPasteRequest(&request)) {
+        const Status sent = session.SendClipboardGet(request);
+        clipboard_pull_requested = true;
+        if (IsOk(sent)) {
+          std::printf("clipboard_get sent seq=%u format=%.*s\n",
+                      static_cast<unsigned>(request.seq),
+                      static_cast<int>(protocol::ClipboardFormatName(request.format).size()),
+                      protocol::ClipboardFormatName(request.format).data());
+        } else {
+          std::printf("clipboard_get failed seq=%u format=%.*s status=%s\n",
+                      static_cast<unsigned>(request.seq),
+                      static_cast<int>(protocol::ClipboardFormatName(request.format).size()),
+                      protocol::ClipboardFormatName(request.format).data(),
+                      StatusName(sent));
+          clipboard_pull_finished = true;
+          clipboard_pull_ok = false;
         }
+        std::fflush(stdout);
+      } else if (clipboard_pull_skipped_seq != clipboard_channel.remote().seq) {
+        clipboard_pull_skipped_seq = clipboard_channel.remote().seq;
+        std::printf("clipboard_pull skipped reason=no_supported_format seq=%u\n",
+                    static_cast<unsigned>(clipboard_channel.remote().seq));
+        std::fflush(stdout);
       }
     }
     // 复制按拍推进：每拍最多 2ms / 4MB（见 FileManager::PumpCopy 的两个上限）。

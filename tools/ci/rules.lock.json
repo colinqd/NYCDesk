@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "798c5a712ffd18db",
-          "value": 30577,
-          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
+          "digest": "966b0020e7a8d7a6",
+          "value": 30648,
+          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
         },
         "abs_headroom": {
-          "digest": "60f070e3393291d6",
-          "value": 591,
-          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
+          "digest": "cef5838d118dccd9",
+          "value": 838,
+          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "f9e0bca5f77d9183",
-          "value": 29986,
-          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
+          "digest": "53f37e58de7ab3a6",
+          "value": 29810,
+          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
         },
         "files": {
-          "digest": "a4ff3ad278c7b057",
-          "value": 1440,
-          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
+          "digest": "497e671df1de83a4",
+          "value": 1441,
+          "why": "NYCD-440 剪贴板默认开启：代码变更后刷新 dup 棘轮基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "0cb7fdca581ab98a",
-          "value": "96d94912270a0ce79155b5db2b0fd03a400c64ac03b59b766176d3c385152028",
-          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
+          "digest": "78e44e5a7ff2bfdd",
+          "value": "c10fb5d7351d9297f2031ce1e4236166f146fde58cda3c5d4b1254c9ae6851c5",
+          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "a778de6260506a43",
-          "value": 2038471,
-          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
+          "digest": "e0f8a5b5f6a388f7",
+          "value": 2043219,
+          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

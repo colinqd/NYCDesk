@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.nycdesk.app.clipboard.AndroidClipboardBackend
 import java.util.concurrent.Executors
 
 /**
@@ -146,14 +147,26 @@ class HostEngine private constructor(private val context: Context) {
                 .also { identityError = null }
             if (ticket != generation) return
             val source = frames.create(projection)
-            val created = HostSession(
-                config = config,
-                identity = id,
-                frames = source,
-                input = inputSink,
-                listener = listenerFor(ticket),
-            )
-            created.start()
+            val clipboardBackend = AndroidClipboardBackend(context)
+            val created = try {
+                HostSession(
+                    config = config,
+                    identity = id,
+                    frames = source,
+                    input = inputSink,
+                    listener = listenerFor(ticket),
+                    clipboardBackend = clipboardBackend,
+                )
+            } catch (e: Exception) {
+                clipboardBackend.close()
+                throw e
+            }
+            try {
+                created.start()
+            } catch (e: Exception) {
+                clipboardBackend.close()
+                throw e
+            }
             session = created
             if (ticket != generation) {
                 // 用户在这几十毫秒里点了断开：端口刚绑上就必须立刻关掉。

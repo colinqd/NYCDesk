@@ -207,6 +207,19 @@ class ClipboardChannelTest {
      * 漏掉任何一处都是「单测全绿、真机每场会话泄漏一个监听器 + 一条空转线程」。
      */
     @Test
+    fun `Android 客户端剪贴板默认开启：会话建立无条件挂载，无开关`() {
+        val clipboardFiles = MainActivitySource.textOf("MainActivityClipboardFiles.kt")
+        val attach = MainActivitySource.sectionIn(
+            clipboardFiles,
+            "internal fun MainActivity.attachFileTransfer(",
+            "internal fun MainActivity.attachClipboard(",
+        )
+        assertTrue("会话建立必须无条件挂载剪贴板", attach.contains("attachClipboard(client)"))
+        assertFalse("剪贴板不设启用开关", attach.contains("allowClipboard"))
+        assertFalse("剪贴板不设启用开关", attach.contains("clipboardEnabled"))
+    }
+
+    @Test
     fun `会话收尾会摘掉剪贴板监听器并停轮询线程`() {
         val clipboardFiles = MainActivitySource.textOf("MainActivityClipboardFiles.kt")
         val attach = MainActivitySource.sectionIn(

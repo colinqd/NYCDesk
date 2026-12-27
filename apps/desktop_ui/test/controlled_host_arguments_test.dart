@@ -109,6 +109,9 @@ void main() {
     expect(valueOf(args, '--tls-pin'), kTestServerPin);
     expect(valueOf(args, '--require-code'), '739214');
     expect(valueOf(args, '--pair-code'), '739214');
+    // 信令模式同样不传剪贴板开关：宿主默认开启，直连/信令一致（用户 2026-12-27）。
+    expect(args, isNot(contains('--allow-clipboard')));
+    expect(args, isNot(contains('--deny-clipboard')));
   });
 
   test('没有选中服务器：不加任何信令参数（列表为空 = 直连部署）', () {
@@ -210,13 +213,12 @@ void main() {
         .toSet();
 
     // 桌面壳**必须**传的授权位：产品默认开、界面上没有开关。
+    // 剪贴板（用户 2026-12-27）默认开启、不设启用闸门，因此不在参数表里。
     const Set<String> mustPass = <String>{
       '--allow-input',
       '--allow-camera',
       '--allow-audio',
       '--allow-file-transfer',
-      // 剪贴板（schema_rev 34）：产品默认开、界面上没有开关，与上面四位同一处置。
-      '--allow-clipboard',
     };
 
     // 宿主支持但产品路径**刻意不传**的位；每一条都要能说出为什么。
@@ -241,6 +243,20 @@ void main() {
       ).where((String argument) => argument.startsWith('--allow-')).toSet();
       expect(passed, mustPass);
       expect(passed.intersection(mustNotPass), isEmpty);
+    });
+
+    test('剪贴板默认开启：不传 --allow-clipboard，也不传 --deny-clipboard', () {
+      // 用户 2026-12-27：三端各模式剪贴板默认开启，不设启用闸门。
+      // 宿主不再接受 --allow-clipboard（传了会按未知选项 exit 2），桌面壳也不传任何剪贴板开关。
+      expect(hostAllowFlags, isNot(contains('--allow-clipboard')));
+      final List<String> args = controlledHostArguments(
+        pairCode: '310002',
+        settings: const ControlledSettings(),
+        environment: const <String, String>{'USERPROFILE': r'C:\Users\probe'},
+        isWindows: true,
+      );
+      expect(args, isNot(contains('--allow-clipboard')));
+      expect(args, isNot(contains('--deny-clipboard')));
     });
   });
 

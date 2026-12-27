@@ -187,12 +187,11 @@ void PrintUsage() {
       "                         独立连接，不再与画面/输入共用一条 TCP（schema_rev 33）\n"
       "  --no-file-channel      关掉独立文件通道，退回会话内文件族（排障用：\n"
       "                         \"是不是那条新连接的问题\"必须能用一个开关回答）\n"
-      "  --allow-file-transfer  显式授权文件互传（默认**拒绝**；与 --allow-clipboard 互不牵连）\n"
+      "  --allow-file-transfer  显式授权文件互传（默认**拒绝**）\n"
       "  --file-recv-dir <dir>  接收文件的落盘目录（默认 <下载目录>/NYCDesk；需 --allow-file-transfer）\n"
       "  --browse-root <dir>    远端文件浏览的根目录（默认用户主目录；需 --allow-file-transfer）\n"
       "  --send-file <path>     会话建立后主动把这份文件发给主控端，传完收工（需 --allow-file-transfer）\n"
-      "  --allow-clipboard      显式授权剪贴板同步（默认**拒绝**；与 --allow-file-transfer 互不牵连）\n"
-      "  --pull-clipboard       收到对端剪贴板通知后拉一次内容写进本机剪贴板并收工（需 --allow-clipboard）\n"
+      "  --pull-clipboard       收到对端剪贴板通知后拉一次内容写进本机剪贴板并收工\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
       "                         不受任何人收走。\n"
@@ -463,9 +462,8 @@ int RunMain(int argc, char** argv) {
   // 文件通道：默认关闭（与 --allow-input 同一哲学）。--send-file 也要求它，因为
   // "文件通道"是一条通道，不该出现"能发不能收"的半开状态。
   bool allow_file_transfer = false;
-  // 剪贴板（schema_rev 34）：默认关闭，与 --allow-file-transfer 同一哲学。
-  // 与文件传输**不是**同一个开关：剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
-  bool allow_clipboard = false;
+  // 剪贴板（schema_rev 34）：默认开启，与摄像头/麦克风/输入同一口径（用户 2026-12-27）。
+  // 不设启用闸门：三端各模式一致，界面不设开关；协议侧只保留观测日志。
   // 一次性拉取对端剪贴板（NYCD-332）：与 --send-file 同一条 CLI 口径，做完收工。
   bool pull_clipboard_flag = false;
   std::string file_recv_dir_flag;
@@ -895,10 +893,6 @@ int RunMain(int argc, char** argv) {
       allow_file_transfer = true;
       continue;
     }
-    if (is("--allow-clipboard")) {
-      allow_clipboard = true;
-      continue;
-    }
     if (is("--pull-clipboard")) {
       pull_clipboard_flag = true;
       continue;
@@ -1198,12 +1192,12 @@ int RunMain(int argc, char** argv) {
   // 文件通道（schema_rev 21）：默认关闭，--allow-file-transfer 是唯一的开关（连 --send-file
   // 也要它：一条通道不该出现"能发不能收"的半开状态）。
   config.allow_file_transfer = allow_file_transfer;
-  // 剪贴板（schema_rev 34）：后端由平台工厂给（Linux 本版返回 NotSupported → 如实降级）。
+  // 剪贴板（schema_rev 34）：默认开启，不设启用闸门（用户 2026-12-27）。
+  // 后端由平台工厂给（Linux 本版返回 NotSupported → 如实降级为 enabled_no_backend）。
   // 后端由本函数持有（跨会话复用）：建后端不碰用户剪贴板，读才碰。
   std::unique_ptr<nycdesk::session::ClipboardBackend> owned_clipboard;
-  config.allow_clipboard = allow_clipboard;
   config.pull_clipboard = pull_clipboard_flag;
-  if (allow_clipboard) {
+  {
     nycdesk::session::ClipboardBackend* raw_clipboard = nullptr;
     const nycdesk::Status created = nycdesk::session::CreateClipboardBackend(&raw_clipboard);
     if (nycdesk::IsOk(created) && raw_clipboard != nullptr) {
@@ -1215,6 +1209,9 @@ int RunMain(int argc, char** argv) {
       std::fflush(stdout);
     }
   }
+  // 授权观测：剪贴板默认开启，日志照打（观测不是界面）。
+  std::printf("clipboard_authorization=granted\n");
+  std::fflush(stdout);
   config.send_file = send_file_flag;
   config.file_recv_dir = file_recv_dir_flag;
   // 独立文件通道（schema_rev 33）：端口与开关。任务表只活在当前连接，跨会话自动续传
@@ -1244,10 +1241,6 @@ int RunMain(int argc, char** argv) {
   }
   if (!config.send_file.empty() && !config.allow_file_transfer) {
     std::fprintf(stderr, "host: --send-file 需要同时给 --allow-file-transfer（文件通道默认关闭）\n");
-    return 2;
-  }
-  if (pull_clipboard_flag && !allow_clipboard) {
-    std::fprintf(stderr, "host: --pull-clipboard 需要同时给 --allow-clipboard（剪贴板默认关闭）\n");
     return 2;
   }
 
@@ -1993,11 +1986,10 @@ int RunMain(int argc, char** argv) {
       request.candidates.push_back(wan_candidate);
     }
     // 能力声明必须与本次实际授权一致：没给 --allow-input 就不宣称 input，开了
-    // audio/file/clipboard 就如实宣称（NYCD-351 N-11）。
+    // audio/file 就如实宣称；剪贴板默认开启，始终宣称（NYCD-351 N-11）。
     const bool input_authorized = allow_input && !no_input && !config.echo_only;
     request.capabilities = nycdesk::host::HostCapabilities(
-        input_authorized, allow_camera, allow_audio, allow_file_transfer,
-        allow_clipboard && config.clipboard_backend != nullptr);
+        input_authorized, allow_camera, allow_audio, allow_file_transfer);
     request.profile = "office";
     // 屏表（schema_rev 6）：主控端要靠它决定「往哪块屏注入」，也是 display_id 的取值依据。
     // 枚举失败（无桌面）时留空表，协议里「缺省 = 单屏」的语义仍然成立。
@@ -2261,7 +2253,9 @@ int RunMain(int argc, char** argv) {
   // 只看到 port_map end 而没有这一行，就说明卡在信令那一段。
   std::fprintf(stderr, "host: 启动阶段 serve begin\n");
   std::fflush(stderr);
+#if defined(_WIN32)
   nycdesk::host::StartDesktopWatch();
+#endif
   // 监听与循环都在 RunHostServe 里：端口只开一次，会话结束后回到同一条 listener
   // （NYCD-202：会话之间关端口会让已信任地址的第二次连接被 RST）。
   status = nycdesk::session::RunHostServe(config, serve_forever, serve_backoff_max_ms);
@@ -2288,10 +2282,12 @@ int RunMain(int argc, char** argv) {
 int main(int argc, char** argv) {
   // 崩溃转储助手模式（2026-12-12）：必须在装崩溃处理器与任何初始化之前认出来。
   // 它由崩溃线程以 `--crash-dump-helper` 拉起，只做"把目标进程的 minidump 写出来"。
+#if defined(_WIN32)
   const int helper = nycdesk::platform::RunCrashDumpHelperIfRequested(argc, argv);
   if (helper >= 0) {
     return helper;
   }
+#endif
   const int code = RunMain(argc, argv);
   std::printf("host_exit code=%d reason=%s\n", code, code == 0 ? "ok" : "abnormal");
   std::fflush(stdout);

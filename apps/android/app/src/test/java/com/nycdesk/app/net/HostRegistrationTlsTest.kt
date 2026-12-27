@@ -177,7 +177,7 @@ class HostRegistrationTlsTest {
                 assertEquals(7812L, (candidate["port"] as Number).toLong())
                 assertEquals("tcp", candidate["proto"])
                 assertEquals("host", candidate["kind"])
-                assertEquals(listOf("input", "video"), body["capabilities"])
+                assertEquals(listOf("input", "video", "clipboard"), body["capabilities"])
                 assertEquals("office", body["profile"])
 
                 // 断线：关掉服务器这一侧的 socket，客户端心跳必然读到 EOF。

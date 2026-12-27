@@ -1,5 +1,6 @@
 package com.nycdesk.app.net.host
 
+import com.nycdesk.app.net.ClipboardBackend
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.util.concurrent.CopyOnWriteArrayList
@@ -209,14 +210,14 @@ internal fun sampleFrame(size: Int = 3_000, keyframe: Boolean = true): EncodedFr
  * 代码，测试只替换"画面从哪来"和"输入落到哪"。
  */
 internal class HostRig(
-    val code: String = "ABCD-2345",
     allowCamera: Boolean = false,
     allowMicrophone: Boolean = false,
     inputReady: Boolean = true,
     cameraSupported: Boolean = false,
-    audioSupported: Boolean = false,
     extraFrames: FrameSource? = null,
+    clipboardBackend: ClipboardBackend? = null,
 ) {
+    val code: String = "ABCD-2345"
     val frames = FakeFrameSource()
 
     /** 这次会话真正接上的帧源；[extraFrames] 为空时就是 [frames]（测试自己 emit/fail）。 */
@@ -230,7 +231,7 @@ internal class HostRig(
             allowCamera = allowCamera,
             allowMicrophone = allowMicrophone,
             cameraSupported = cameraSupported,
-            audioSupported = audioSupported,
+            audioSupported = false,
             displayWidth = 1080,
             displayHeight = 2400,
             displayDensity = 2.75f,
@@ -240,6 +241,7 @@ internal class HostRig(
         frames = frameSource,
         input = sink,
         listener = listener,
+        clipboardBackend = clipboardBackend,
     )
 
     fun start(): Int {

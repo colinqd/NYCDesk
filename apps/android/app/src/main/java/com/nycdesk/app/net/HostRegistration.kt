@@ -76,7 +76,7 @@ class HostRegistration(
         val sessionPin: String? = null,
         /** 对外公布的地址；null = 枚举本机局域网 IPv4。走隧道/端口映射时由 191 显式给。 */
         val advertise: String? = null,
-        val capabilities: List<String> = listOf("input", "video"),
+        val capabilities: List<String> = listOf("input", "video", "clipboard"),
         val profile: String = "office",
         /** 签名 manifest 为这个地址给出的 pin（由 191 从 [ServerIdentity]/manifest 取；null = 没有）。 */
         val manifestPin: String? = null,
