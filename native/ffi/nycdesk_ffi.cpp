@@ -63,7 +63,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.29.0";
+constexpr char kVersionString[] = "1.30.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -2858,6 +2858,44 @@ int32_t nycdesk_audio_start(NycdeskInstance* instance, const char* audio_id, int
     request.start = true;
     request.audio_id = audio_id != nullptr ? audio_id : "";
     request.kbps = kbps > 0 ? static_cast<std::uint32_t>(kbps) : 0u;
+    control->RequestStart(request);
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+/* v1.30（PR-2，NYCD-433）：带 source 的开声音。与 nycdesk_audio_start 同一条入队路径，
+   多带一个源类型（0 = 麦克风，1 = 扬声器 loopback）。 */
+int32_t nycdesk_audio_start_ex(NycdeskInstance* instance, const char* audio_id, int32_t kbps,
+                               int32_t source) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (kbps < 0 || (source != 0 && source != 1)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::AudioControl> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->audio_control;
+      if (control == nullptr) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有声音通道（需要常驻会话）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      // 只登记"正在启动"：真实结论要等对端回 audio_state（denied/no_device 都在那里）。
+      state->audio_state = NYCDESK_AUDIO_STATE_STARTING;
+      state->audio_error = NYCDESK_AUDIO_ERR_NONE;
+      state->audio_message.clear();
+    }
+    nycdesk::session::AudioRequest request{};
+    request.start = true;
+    request.audio_id = audio_id != nullptr ? audio_id : "";
+    request.kbps = kbps > 0 ? static_cast<std::uint32_t>(kbps) : 0u;
+    request.source = source;
     control->RequestStart(request);
     return NYCDESK_OK;
   } catch (...) {
