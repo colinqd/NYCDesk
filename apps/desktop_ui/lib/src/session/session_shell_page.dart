@@ -405,6 +405,11 @@ class _SessionShellPageState extends State<SessionShellPage>
   final GlobalKey<ImeTextForwarderState> _imeKey =
       GlobalKey<ImeTextForwarderState>();
 
+  /// 键盘转发器的焦点持有者：IME 关着时画面按下把焦点钉回这里（NYCD-433：
+  /// Tab 移出后点画面，键盘必须回到远端）。
+  final GlobalKey<KeyboardForwarderState> _kbdKey =
+      GlobalKey<KeyboardForwarderState>();
+
   /// 输入法组合状态：由 [ImeTextForwarder] 写，[KeyboardForwarder] 读。
   ///
   /// 组合期间键盘归输入法，物理按键一个都不能往远端发——否则远端先收到一串
@@ -807,26 +812,42 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 由画面上的**一次按下**触发（见 [SessionVideoDock.onCaptureRequest]）。那一下按下
   /// 同时照样转发成远端的一次点击——它落在用户看着的位置上，吞掉反而让人以为「点了没反应」。
   ///
-  /// 每一次按下（不只是捕获态的进出）都要把键盘归属重新钉回会话页：捕获态里用户
-  /// 点过面板的「键盘输入」框后，焦点会停在本地面板上——面板在转发器的焦点子树
-  /// 之外，物理键从此全被那个文本框吞掉，点画面也不会自己回去（NYCD-433 现场：
-  /// 「被键盘抢控制」）。点击画面的语义是「我要操作远端」，所以这一次按下必须
-  /// 同时把 IME 落点拿回焦点。
+  /// 每一次按下（不只是捕获态的进出）都要把键盘归属重新钉回会话页：捕获态里焦点
+  /// 会停在"最后被点到的东西"上——面板的「键盘输入」框（IME 开时）或 Tab 移出去的
+  /// 别的控件——它们都不在转发器的焦点子树里，物理键从此全被吞掉，点画面也不会
+  /// 自己回去（NYCD-433 现场：「被键盘抢控制」）。点击画面的语义是「我要操作远端」，
+  /// 所以这一次按下必须同时把键盘归属收回来。
   void _enterCapture() {
     if (!_inputReady) {
       return;
     }
     if (!_capturing) {
       setState(() => _capturing = true);
+      // 首次进入：落点/转发器这一帧才挂树，节点还没进焦点树，帧末再收
+      //（ImeTextForwarder.initState 自己也会收一次，这里兜的是 IME 关的路径）。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _capturing && _inputReady) {
+          _reclaimKeyboardOwner();
+        }
+      });
+      return;
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_capturing || !_inputReady) {
-        return;
-      }
-      if (widget.onText != null && _localImeEnabled) {
-        _imeKey.currentState?.claimFocus();
-      }
-    });
+    // 已在捕获态（点过面板又点回画面、或 Tab 移出后点回来）：立即收回，
+    // 不等下一帧——远端画面静止时下一帧最多 1 秒，那一段按键会丢。
+    _reclaimKeyboardOwner();
+  }
+
+  /// 把键盘归属按当前通道配置钉回唯一正确的焦点持有者。
+  ///
+  /// * 文本通道开着（IME 开）：落点是唯一焦点持有者，扫描码从它冒泡到转发器；
+  /// * 文本通道关着：转发器的焦点节点自己持有。两个 `claimFocus()` 都是同步
+  ///   requestFocus，见各自实现里「为什么不再排帧末回调」。
+  void _reclaimKeyboardOwner() {
+    if (widget.onText != null && _localImeEnabled) {
+      _imeKey.currentState?.claimFocus();
+    } else {
+      _kbdKey.currentState?.claimFocus();
+    }
   }
 
   /// 退出捕获并**无条件**发一条 `ReleaseAll`：远端可能正按着用户切窗口前按下的键。
@@ -1139,6 +1160,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     // 组合随之断掉。现在只有一个焦点持有者（落点），物理按键从它冒泡到转发器的
     // `onKeyEvent`，两条通道共用一个节点，不存在「谁抢谁」。
     final Widget body = KeyboardForwarder(
+      key: _kbdKey,
       enabled: capturing,
       takeFocus: !textEnabled,
       onInput: widget.onInput,
@@ -1333,10 +1355,10 @@ class KeyboardForwarder extends StatefulWidget {
   final void Function(int scanCode)? onTextEditingKey;
 
   @override
-  State<KeyboardForwarder> createState() => _KeyboardForwarderState();
+  State<KeyboardForwarder> createState() => KeyboardForwarderState();
 }
 
-class _KeyboardForwarderState extends State<KeyboardForwarder>
+class KeyboardForwarderState extends State<KeyboardForwarder>
     with WidgetsBindingObserver {
   final FocusNode _focusNode = FocusNode(debugLabel: 'nycdesk-keyboard');
 
@@ -1394,6 +1416,14 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
     if (!_focusNode.hasFocus) {
       _releaseHeld();
     }
+  }
+
+  /// 会话页把键盘归属钉回来用的入口（画面上每一次按下都调，见会话页 `_enterCapture`）。
+  ///
+  /// 同步 requestFocus：调用点已在事件回调或帧末、节点已挂树。再排一层帧末回调
+  /// 会让收回多等一帧——远端画面静止时帧 ticker 最长 1 秒，那一段就是丢键窗口。
+  void claimFocus() {
+    _focusNode.requestFocus();
   }
 
   @override

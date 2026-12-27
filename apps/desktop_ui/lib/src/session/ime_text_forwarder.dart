@@ -151,11 +151,17 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     });
   }
 
-  /// 让落点重新拿焦点：挂载与重连之外的场景（捕获态里用户点过面板文本框，
-  /// 或捕获退出又重进）由会话页在画面按下时驱动这一下，把键盘归属钉回落点。
-  /// 不主动抢：只有会话页在「用户点了画面」这条路径上调用。
+  /// 让落点重新拿焦点：挂载与重连之外的场景（捕获态里用户点过面板文本框、
+  /// 或 Tab 把焦点移走后点回画面）由会话页在画面按下时驱动这一下，把键盘
+  /// 归属钉回落点。不主动抢：只有会话页在「用户点了画面」这条路径上调用。
+  ///
+  /// 同步 requestFocus：调用点已在事件回调或帧末、节点已挂树。若沿用
+  /// [_claimFocusIfEnabled] 的帧末回调，收回会多等一帧——远端画面静止时
+  /// 帧 ticker 最长 1 秒，那一段按键会丢。
   void claimFocus() {
-    _claimFocusIfEnabled();
+    if (mounted && widget.enabled) {
+      _focusNode.requestFocus();
+    }
   }
 
   @override

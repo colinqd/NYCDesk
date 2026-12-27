@@ -110,6 +110,9 @@ void main() {
     await tester.pump();
     await tester.sendKeyUpEvent(LogicalKeyboardKey.keyZ);
     await tester.pump();
+    // 前置断言：焦点确实在面板文本框上——Z 不得外发（否则后面断言的不是这条路径）。
+    expect(kindOf(events, desktopInputKey), isEmpty,
+        reason: '前置：焦点在面板文本框时物理键必须留在本地，不得外发远端');
 
     // 点回画面：键盘归属必须跟着回去。这一下点击本身照样外发。
     await tester.tap(
@@ -131,6 +134,9 @@ void main() {
 
   testWidgets('退出捕获（Esc）再点画面后，物理键必须重新可达（IME 开）',
       (WidgetTester tester) async {
+    // 这是**回归护栏**，不是修复的复现：重进路径走落点重挂载的 initState
+    // 焦点回收，修复前它就是绿的（NYCD-434 复核过）。护栏保证以后改重挂载
+    // 逻辑时这条路径不悄悄断掉。
     final List<DesktopInputEvent> events = <DesktopInputEvent>[];
     await pumpSessionShellPage(
       tester,
@@ -161,6 +167,56 @@ void main() {
     await tester.pump();
     expect(kindOf(events, desktopInputKey), isNotEmpty,
         reason: '重新进入捕获后键盘必须立刻可用（IME 落点必须重新拿回焦点）');
+  });
+
+  testWidgets('IME 关：Tab 把焦点移出转发器后，点画面必须把键盘收回来',
+      (WidgetTester tester) async {
+    // IME 关（默认态）的抢焦点路径：Tab 会照常外发远端，但同时把本地焦点
+    // 移出转发器的焦点子树（落到页面上别的可聚焦控件）。此后物理键不再
+    // 外发，点画面是唯一自然的收回动作（NYCD-434 medium 1）。
+    final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(deviceName: '设备 A'),
+      onInput: (DesktopInputEvent event) {
+        events.add(event);
+        return 0;
+      },
+      pumps: 2,
+    );
+    events.clear();
+
+    // Tab：外发 + 本地焦点移出转发器。
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(kindOf(events, desktopInputKey), isNotEmpty,
+        reason: '前置：Tab 本身必须外发（证明此刻焦点还在转发器里）');
+
+    // 焦点已移出：再打键不得外发（被页面上的别的控件/焦点链吞掉）。
+    events.clear();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    await tester.pump();
+    expect(kindOf(events, desktopInputKey), isEmpty,
+        reason: '前置：焦点移出转发器后物理键不得外发');
+
+    // 点画面：键盘归属必须收回来。
+    await tester.tap(
+      find.byKey(const Key('sessionVideoSurface')),
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    await tester.pump();
+    events.clear();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    await tester.pump();
+    expect(kindOf(events, desktopInputKey), isNotEmpty,
+        reason: '点画面之后键盘必须回到远端（IME 关也要收焦点）');
   });
 
   testWidgets('按住修饰键的状态下点击，再抬起修饰键，第三次点击仍外发',
