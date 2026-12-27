@@ -53,6 +53,77 @@ std::uint64_t SteadyUs() {
       duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
+// 硬件遮挡信号（schema_rev 37，NYCD-446）：Media Foundation 的
+// MFCreateCameraOcclusionStateMonitor 直接挂在已激活的摄像头上，给出与 WinRT
+// CameraOcclusionInfo 同一份硬件状态（隐私开关/合盖）。为什么不用 WinRT
+// CameraOcclusionInfo：它只能经 MediaCapture 拿到，而 MediaCapture 在摄像头已被
+// MF SourceReader 占用时只能以 SharedReadOnly 初始化，实测该模式下 GetState()
+// 恒返回 IsOccluded=false（独占模式又拿不到设备）；MF 监视器没有这个问题。
+// 为什么动态加载：该导出在 mfsensorgroup.dll，Win10 1809 没有它；静态链接会让
+// 老系统直接起不来。找不到就返回不可用，由像素统计回退。
+class OcclusionMonitor final : public IMFCameraOcclusionStateReportCallback {
+ public:
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (ppv == nullptr) {
+      return E_POINTER;
+    }
+    if (riid == IID_IUnknown || riid == IID_IMFCameraOcclusionStateReportCallback) {
+      *ppv = this;
+      return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+  // 成员对象：生命周期由 MfCameraBackend 持有，Stop() 先停监视器再析构；不 delete this。
+  ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+  ULONG STDMETHODCALLTYPE Release() override { return 1; }
+  HRESULT STDMETHODCALLTYPE OnOcclusionStateReport(
+      IMFCameraOcclusionStateReport* report) override {
+    DWORD state = 0;
+    if (report != nullptr && SUCCEEDED(report->GetOcclusionState(&state))) {
+      state_.store(state);
+    }
+    return S_OK;
+  }
+  bool Start(const std::wstring& symbolic_link) {
+    module_ = ::LoadLibraryW(L"mfsensorgroup.dll");
+    if (module_ == nullptr) {
+      return false;
+    }
+    using CreateFn = HRESULT(WINAPI*)(LPCWSTR, IMFCameraOcclusionStateReportCallback*,
+                                      IMFCameraOcclusionStateMonitor**);
+    const auto create = reinterpret_cast<CreateFn>(
+        ::GetProcAddress(module_, "MFCreateCameraOcclusionStateMonitor"));
+    if (create == nullptr ||
+        FAILED(create(symbolic_link.c_str(), this, monitor_.GetAddressOf())) ||
+        monitor_ == nullptr || FAILED(monitor_->Start())) {
+      Stop();
+      return false;
+    }
+    available_.store(true);
+    return true;
+  }
+  void Stop() {
+    if (monitor_ != nullptr) {
+      (void)monitor_->Stop();
+      monitor_.Reset();
+    }
+    if (module_ != nullptr) {
+      ::FreeLibrary(module_);
+      module_ = nullptr;
+    }
+    available_.store(false);
+  }
+  bool available() const { return available_.load(); }
+  bool occluded() const { return state_.load() != 0; }
+
+ private:
+  std::atomic<bool> available_{false};
+  std::atomic<DWORD> state_{0};
+  HMODULE module_{nullptr};
+  ComPtr<IMFCameraOcclusionStateMonitor> monitor_;
+};
+
 class MfCameraBackend final : public CameraBackend {
  public:
   ~MfCameraBackend() override { Stop(); }
@@ -138,6 +209,7 @@ class MfCameraBackend final : public CameraBackend {
     if (thread_.joinable()) {
       thread_.join();  // 阻塞在 ReadSample 的线程最多再等一帧（15fps = 66ms）
     }
+    occlusion_.Stop();
     running_.store(false);
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -158,10 +230,24 @@ class MfCameraBackend final : public CameraBackend {
 
   bool running() const override { return running_.load(); }
 
+  bool HardwareOcclusion(bool* occluded) const override {
+    if (occluded != nullptr) {
+      *occluded = false;
+    }
+    if (!occlusion_.available()) {
+      return false;
+    }
+    if (occluded != nullptr) {
+      *occluded = occlusion_.occluded();
+    }
+    return true;
+  }
+
  private:
   struct DeviceEntry {
     ComPtr<IMFActivate> activate;
     CameraDeviceInfo info;
+    std::wstring symbolic_link;
   };
 
   Status RefreshDevicesLocked(bool probe_formats) {
@@ -195,6 +281,7 @@ class MfCameraBackend final : public CameraBackend {
               MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &link, &link_len)) &&
           link != nullptr) {
         entry.info.camera_id = win::HandleDigest(link);
+        entry.symbolic_link = link;
         ::CoTaskMemFree(link);
       }
       wchar_t* name = nullptr;
@@ -355,6 +442,8 @@ class MfCameraBackend final : public CameraBackend {
       *outcome = MapStartFailure(hr);
       return mf_detail::FromHr(hr);
     }
+    // 摄像头已激活：挂上硬件遮挡监视器（不可用则静默跳过，像素回退接管）。
+    (void)occlusion_.Start(chosen->symbolic_link);
 
     ComPtr<IMFMediaType> current;
     UINT32 width = request.width;
@@ -464,6 +553,7 @@ class MfCameraBackend final : public CameraBackend {
   }
 
   mutable std::mutex mutex_;  // devices_ / reader_ / MF 引用计数
+  OcclusionMonitor occlusion_;
   std::vector<DeviceEntry> devices_;
   ComPtr<IMFSourceReader> reader_;
   std::thread thread_;

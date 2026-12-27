@@ -40,6 +40,16 @@ inline void AttachBuffer(media::FrameBuffer* out, std::vector<std::uint8_t>& buf
   out->format = PixelFmt::BGRA8;
 }
 
+// 把 buffer 挂成一帧 BGRA8 并返回：测试里「FrameBuffer frame{} + AttachBuffer + return」
+// 这段尾巴在 viewer_contract_test 与 camera_occlusion_test 各写一遍就是 dup 门禁数的
+// 重复块（NYCD-446）。
+inline media::FrameBuffer MakeBgraFrame(std::vector<std::uint8_t>& buffer, std::uint16_t width,
+                                        std::uint16_t height) {
+  media::FrameBuffer frame{};
+  AttachBuffer(&frame, buffer, width, height, static_cast<std::uint32_t>(width) * 4u);
+  return frame;
+}
+
 // 8px 棋盘（一半像素 luma 0、一半 255）填进一块 BGRA8 buffer：两份假捕获后端都要一帧
 // "合法、有内容、不会被判黑"的画面，各写一份就是 dup 门禁数的重复块（NYCD-151：
 // dup 红只能抽公共段，不许抬 cap）。

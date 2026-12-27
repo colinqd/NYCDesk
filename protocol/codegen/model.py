@@ -89,6 +89,7 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 # 合并顺序（2026-12-01）：摄像头先合入占 32..35，本族的 32/33 随之平移到 36/37 ——
 # 会话 id 必须从 1 连续（validate 硬约束），所以"谁先合谁占号"是唯一可行的规则。
 # schema_rev 36（NYCD-433 任务 B）起 68 条：画面开关 video_enable(68)。
+# schema_rev 37（NYCD-446）：不新增消息，只给 camera_state 加可选 occluded；条数不变。
 SESSION_COUNT = 68
 # 信令消息 id 101..114：8 条请求/推送（register/lookup/connect/candidate/relay/ping/error
 # + punch_offer）+ 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/

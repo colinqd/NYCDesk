@@ -16,6 +16,7 @@
 #include "nycdesk/media/audio.hpp"
 #include "nycdesk/media/audio_level.hpp"
 #include "nycdesk/media/audio_encoder.hpp"
+#include "nycdesk/media/camera_occlusion.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/audio_session.hpp"
@@ -58,6 +59,7 @@ class HostMediaStreams {
   bool EnsureCameraEncoder(std::uint16_t width, std::uint16_t height);
   void DrainCameraEncoded(PeerSession& session);
   void PumpCamera(PeerSession& session);
+  void UpdateCameraOcclusion(PeerSession& session, const media::FrameBuffer* frame);
   void DrainAudioEncoded();
   void PumpAudio(PeerSession& session);
 
@@ -101,6 +103,13 @@ class HostMediaStreams {
   std::uint64_t camera_live_last_ms = 0;
   std::uint64_t camera_live_last_frames = 0;
   std::uint64_t camera_live_last_bytes = 0;
+  // 摄像头遮挡检测（schema_rev 37，NYCD-446）：硬件信号 + 像素回退。状态机在
+  // common/media/camera_occlusion.cpp；这里只喂帧/硬件状态，并在变化时发一条
+  // state=Streaming 的 camera_state（occluded=true/false）。
+  media::CameraOcclusionTracker camera_occlusion;
+  bool camera_occlusion_reported{false};
+  bool camera_occlusion_hw_logged{false};
+  std::uint64_t camera_occlusion_poll_us = 0;
 
   // ---- 麦克风（schema_rev 24）----
   //

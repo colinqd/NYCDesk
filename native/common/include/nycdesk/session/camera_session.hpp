@@ -97,6 +97,10 @@ class CameraSession {
   Status Acquire(media::FrameBuffer* frame);
   void Release(media::FrameBuffer* frame);
 
+  // 硬件遮挡信号（schema_rev 37，NYCD-446）：透传后端；返回 false = 本平台/本系统
+  // 没有该信号（Win10 1809），调用方退回像素统计。
+  bool HardwareOcclusion(bool* occluded) const;
+
   // 发送侧报告背压：按「帧率 → 分辨率」顺序降一档。返回这一档动了什么。
   // 分辨率降档会先停掉旧设备再按新高度重开（同一台设备），并返回 ResolutionChanged，
   // 调用方必须据此重建摄像头编码器：旧的参考链尺寸已经不存在了。

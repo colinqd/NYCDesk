@@ -165,6 +165,7 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // schema_rev 34 起 82 = 67 会话 + 15 信令：65..67 = clipboard / clipboard_get /
   // clipboard_data（剪贴板延迟渲染：通知只带格式，内容在对端要粘贴时才拉）。
   // schema_rev 36 起 83 = 68 会话 + 15 信令：68 = video_enable（NYCD-433 任务 B 画面开关）。
+  // schema_rev 37（NYCD-446）不新增消息，只给 camera_state 加可选 occluded；条数不变。
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 83);
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）

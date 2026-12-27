@@ -63,7 +63,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.30.0";
+constexpr char kVersionString[] = "1.31.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -229,6 +229,7 @@ struct State {
   std::uint32_t camera_stream_height{0};
   std::uint32_t camera_stream_fps{0};
   std::uint64_t camera_frames{0};
+  bool camera_occluded{false};
   // 事件 payload 缓冲：回调是异步派发的，指针必须指向活到下一次派发的地方。
   std::array<std::uint8_t, 4> camera_state_payload{{0, 0, 0, 0}};
   std::array<std::uint8_t, 8> camera_frame_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
@@ -677,6 +678,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->camera_stream_width = 0;
     state->camera_stream_height = 0;
     state->camera_stream_fps = 0;
+    state->camera_occluded = false;
     state->audio_control = std::move(audio_control);
     state->host_audio_control = std::move(host_audio_control);
     state->video_enable_control = std::move(video_enable_control);
@@ -769,6 +771,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
       std::lock_guard<std::mutex> lock(owner->mutex);
       owner->camera_state = ffi_state;
       owner->camera_message = camera.message;
+      owner->camera_occluded = camera.occluded;
       if (ffi_state == NYCDESK_CAMERA_STATE_STREAMING) {
         owner->camera_stream_width = camera.width;
         owner->camera_stream_height = camera.height;
@@ -2749,6 +2752,7 @@ int32_t nycdesk_camera_start(NycdeskInstance* instance, const char* camera_id, i
       }
       state->camera_state = NYCDESK_CAMERA_STATE_STARTING;
       state->camera_message.clear();
+      state->camera_occluded = false;
     }
     nycdesk::session::CameraRequest request{};
     request.start = true;
@@ -2807,6 +2811,10 @@ int32_t nycdesk_camera_status(NycdeskInstance* instance, NycdeskCameraStatus* ou
     out->width = state->camera_stream_width;
     out->height = state->camera_stream_height;
     out->fps = state->camera_stream_fps;
+    constexpr std::size_t kOccludedOffset = offsetof(NycdeskCameraStatus, occluded);
+    if (reported >= kOccludedOffset + sizeof(out->occluded)) {
+      out->occluded = state->camera_occluded ? 1 : 0;
+    }
     return NYCDESK_OK;
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;

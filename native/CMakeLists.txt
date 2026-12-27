@@ -174,6 +174,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/video_wire_test.cpp
   # 摄像头会话状态机（schema_rev 21）：拒绝/无设备/被占用三条失败路径 + 降档顺序。
   ${NYCDESK_TEST_DIR}/camera_session_test.cpp
+  # 摄像头遮挡检测（schema_rev 37，NYCD-446）：像素判据 + 硬件信号 mock + 合成源豁免。
+  ${NYCDESK_TEST_DIR}/camera_occlusion_test.cpp
   # 麦克风会话状态机（schema_rev 24）：默认拒绝且不碰后端、设备消失必须报 AUDIO_NO_DEVICE、
   # 起停与换设备先停旧的。后半段的判别用例同时钉住 audio_* 与 camera_* 的线上互斥。
   ${NYCDESK_TEST_DIR}/audio_session_test.cpp
@@ -475,6 +477,8 @@ set(NYCDESK_TEST_SUITES
     # 打洞在真会话里生效的证据（NYCD-164）：用例名前缀即过滤词。
     p2p_host_link
     host_punch_relay_race
+    # 摄像头遮挡检测（schema_rev 37，NYCD-446）：用例名前缀即过滤词。
+    camera_occlusion
     # 麦克风会话状态机（schema_rev 24）：用例名前缀即过滤词。
     audio_session
     # 宿主文件复制吞吐（PR-2 复核 medium 3）：用例名前缀即过滤词，拼错 = 一条都没跑。

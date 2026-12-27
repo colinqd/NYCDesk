@@ -204,6 +204,16 @@ void CameraSession::Release(media::FrameBuffer* frame) {
   }
 }
 
+bool CameraSession::HardwareOcclusion(bool* occluded) const {
+  if (occluded != nullptr) {
+    *occluded = false;
+  }
+  if (!streaming() || config_.backend == nullptr) {
+    return false;
+  }
+  return config_.backend->HardwareOcclusion(occluded);
+}
+
 CameraAdjustment CameraSession::NoteCongestion() {
   if (!streaming()) {
     return CameraAdjustment::None;

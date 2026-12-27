@@ -215,4 +215,39 @@ void main() {
     await expectLater(gateway.start(), throwsA(isA<StateError>()));
     expect(channel.starts, 0);
   });
+
+  test('遮挡状态随 streaming 事件更新，解除后自动消失', () async {
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateStreaming, occluded: true);
+    await started;
+    await Future<void>.delayed(Duration.zero);
+    expect(gateway.occluded.value, isTrue, reason: '对端报 occluded=true 时界面要显示遮挡提示');
+
+    channel.emitState(nycdeskCameraStateStreaming, occluded: false);
+    await Future<void>.delayed(Duration.zero);
+    expect(gateway.occluded.value, isFalse, reason: '遮挡解除后提示必须自动消失');
+  });
+
+  test('非 streaming 状态清掉遮挡提示', () async {
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateStreaming, occluded: true);
+    await started;
+    await Future<void>.delayed(Duration.zero);
+    expect(gateway.occluded.value, isTrue);
+
+    channel.emitState(nycdeskCameraStateError, message: 'camera enumeration failed');
+    await Future<void>.delayed(Duration.zero);
+    expect(gateway.occluded.value, isFalse, reason: '停流/出错后旧提示不能留在窗口上');
+  });
+
+  test('stop 清掉遮挡状态', () async {
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateStreaming, occluded: true);
+    await started;
+    await Future<void>.delayed(Duration.zero);
+    expect(gateway.occluded.value, isTrue);
+
+    await gateway.stop();
+    expect(gateway.occluded.value, isFalse);
+  });
 }

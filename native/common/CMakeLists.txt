@@ -130,6 +130,9 @@ add_library(nycdesk_common STATIC
   src/media/audio_encoder.cpp
   # 合成摄像头：没有镜头的机器也能跑第二路流的端到端验证（宿主 --camera-synthetic 显式选择）。
   src/media/camera_synthetic.cpp
+  # 摄像头遮挡检测（schema_rev 37，NYCD-446）：像素判据 + 硬件信号状态机。纯逻辑，
+  # 平台层只把硬件遮挡状态喂进来；MinGW 单测用夹具帧与 mock 信号钉住。
+  src/media/camera_occlusion.cpp
   src/media/bgra_to_nv12.cpp
   # NV12 → RGBA8：Linux 主控端的 CPU 渲染路径用（Flutter 的图像管线只吃 RGBA8888）。
   # 放 common 是因为它是跨平台的颜色口径，平台层不许各写一份。

@@ -37,6 +37,15 @@ abstract class CameraTextureSource {
   ValueListenable<int?> get textureId;
 }
 
+/// 能报告「对端画面被遮挡」的网关（FFI v1.30 的 occluded 状态）。
+///
+/// 为什么单列一条接口而不是塞进 [CameraGateway]：与 [CameraTextureSource] 同一条理由——
+/// 只关心状态的假网关不必补一行空实现；小窗自己判断网关有没有这条能力，没有就不画覆盖层。
+abstract class CameraOcclusionSource {
+  /// 对端画面是否被遮挡（硬件隐私开关/挡板/合盖）；遮挡解除后自动变 false。
+  ValueListenable<bool> get occluded;
+}
+
 
 
 class UnavailableCameraGateway implements CameraGateway {
@@ -307,25 +316,60 @@ class _CameraWindowState extends State<CameraWindow> {
             style: theme.textTheme.bodySmall,
           ),
         );
-        if (gateway is! CameraTextureSource) {
-          return placeholder;
+        Widget body = placeholder;
+        if (gateway is CameraTextureSource) {
+          body = ValueListenableBuilder<int?>(
+            valueListenable: (gateway as CameraTextureSource).textureId,
+            builder: (BuildContext context, int? textureId, Widget? _) {
+              if (textureId == null || textureId <= 0) {
+                return placeholder;
+              }
+              return ClipRRect(
+                key: const Key('cameraWindowTexture'),
+                borderRadius: BorderRadius.circular(4),
+                child: Texture(textureId: textureId),
+              );
+            },
+          );
         }
-        return ValueListenableBuilder<int?>(
-          valueListenable: (gateway as CameraTextureSource).textureId,
-          builder: (BuildContext context, int? textureId, Widget? _) {
-            if (textureId == null || textureId <= 0) {
-              return placeholder;
-            }
-            return ClipRRect(
-              key: const Key('cameraWindowTexture'),
-              borderRadius: BorderRadius.circular(4),
-              child: Texture(textureId: textureId),
-            );
-          },
-        );
+        return _withOcclusion(theme, gateway, body);
       case CameraState.off:
         return const SizedBox.shrink();
     }
+  }
+
+  /// 遮挡覆盖层：只在网关报告 occluded=true 时出现，解除后自动消失。
+  /// 文案必须给出用户能做的动作（打开被控端机身的隐私开关/挡板），而不是只说"黑屏"。
+  Widget _withOcclusion(ThemeData theme, CameraGateway gateway, Widget child) {
+    if (gateway is! CameraOcclusionSource) {
+      return child;
+    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: (gateway as CameraOcclusionSource).occluded,
+      builder: (BuildContext context, bool occluded, Widget? _) {
+        if (!occluded) {
+          return child;
+        }
+        return Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            child,
+            Container(
+              key: const Key('cameraOcclusionOverlay'),
+              color: Colors.black.withValues(alpha: 0.72),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                '摄像头画面被遮挡：请打开被控端机身的摄像头隐私开关/挡板',
+                key: const Key('cameraOcclusionText'),
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(color: Colors.white),
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Widget _banner(ThemeData theme, String text, {required bool isError}) {

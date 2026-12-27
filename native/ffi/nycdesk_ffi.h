@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 30
+#define NYCDESK_FFI_VERSION_MINOR 31
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -75,8 +75,10 @@ extern "C" {
    v1.30：新增 nycdesk_audio_start_ex(instance, audio_id, kbps, source)（PR-2，NYCD-433）——
    source=1 走被控端扬声器 loopback（采被控端正在播放的声音）。**新增导出而不给
    nycdesk_audio_start 加参数**：老 DLL 有同名导出，加参数没法用符号缺失探测能力，
-   调用方会以为「能选设备」却悄悄开成麦克风；_ex 缺符号时绑定只显示麦克风设备。 */
-#define NYCDESK_FFI_ABI 0x0001001E
+   调用方会以为「能选设备」却悄悄开成麦克风；_ex 缺符号时绑定只显示麦克风设备。
+   v1.31：摄像头遮挡（schema_rev 37，NYCD-446）。NycdeskCameraStatus 末尾追加 occluded
+   字段（struct_size 校验拒绝旧布局，不会越界写）；老 DLL 没有该字段时按未遮挡解释。 */
+#define NYCDESK_FFI_ABI 0x0001001F
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -687,6 +689,7 @@ typedef struct NycdeskCameraStatus {
   uint32_t width;       /* 对端回报的流尺寸；0 = 还没收到状态 */
   uint32_t height;
   uint32_t fps;
+  int32_t occluded;     /* v1.31：画面是否被遮挡（硬件隐私开关/挡板/合盖）；0/1 */
 } NycdeskCameraStatus;
 
 /* 摄像头通道是否可用：常驻会话在跑 + 本构建有摄像头控制。

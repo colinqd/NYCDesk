@@ -10,7 +10,7 @@ scope: 一条 TLS 会话上的发送档位、媒体流与光标通道；协议�
 本文按 **2026-12-10 的代码**重写，只写能在代码里核对的东西。协议字段与消息号以
 `protocol/schema/protocol.toml` 为唯一事实源，生成物由 `python protocol/codegen/gen.py` 产出；
 本文不复制 schema 的完整字段表（那份表由 `protocol/gen/manifest.json` 与三语言生成物共同校验）。
-当前 `schema_rev=36`、`protocol_version=2`，会话消息 68 条（id 1–68）、信令消息 15 条（101–115）。
+当前 `schema_rev=37`、`protocol_version=2`，会话消息 68 条（id 1–68）、信令消息 15 条（101–115）。
 
 ## 1. 为什么需要「档位」而不是多条 TCP 连接
 
@@ -137,7 +137,7 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 不排期；续传只靠同名 `file_offer` 与接收端磁盘上的 `.part`（见
 `native/common/include/nycdesk/session/file_channel.hpp`）。
 
-## 5.5 画面开关 video_enable（schema_rev 36，NYCD-433 任务 B）
+## 5.5 画面开关 video_enable（schema_rev 36（历史），NYCD-433 任务 B）
 
 `session.video_enable`(68，双向声明，PR-1 只实现主控端→被控端) 是画面这一路的总闸：
 
@@ -155,6 +155,25 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
   `audio_start.source` / `AudioDevice.endpoint` 会多写缺省字段，老对端忽略未知键。
 * 主控端侧没有 handler/泵门：收到（被控端方向，阶段 2 之前不会发生）按"没有处理器的
   已注册消息"静默忽略。
+
+## 5.6 摄像头遮挡检测（schema_rev 37，NYCD-446）
+
+`session.camera_state` 增加可选 `occluded`（bool，缺省 false）。宿主在摄像头会话内
+周期检测遮挡，双信号：
+
+* **硬件信号**：Windows 上经 Media Foundation 的 `MFCreateCameraOcclusionStateMonitor`
+  （`mfsensorgroup.dll`，动态加载；Win10 1809 没有该导出 → 跳过）。它挂在已激活的
+  摄像头上，给出与 WinRT `CameraOcclusionInfo` 同一份硬件状态（隐私开关/合盖）。
+  为什么不用 WinRT `CameraOcclusionInfo`：它只能经 `MediaCapture` 拿到，而摄像头已被
+  MF SourceReader 占用时 `MediaCapture` 只能以 `SharedReadOnly` 初始化，实测该模式下
+  `GetState()` 恒返回 `IsOccluded=false`；MF 监视器没有这个问题。
+* **像素回退**：BGRA 帧 luma 均值 ≤ 16 且标准差 ≤ 8（NYCD-445 实测遮挡帧 mean 11.25 /
+  sd 6.5；正常室内通常 sd > 8），连续 8 帧才触发；任一帧不满足立即清除。合成摄像头
+  （`camera_id` 以 `synthetic:` 开头）显式豁免，永不报遮挡。
+
+遮挡状态变化时宿主发一条 `state=Streaming` 的 `camera_state`（`occluded=true/false`），
+与起流响应同一条通道；主控端在摄像头窗口显示覆盖层「摄像头画面被遮挡：请打开被控端
+机身的摄像头隐私开关/挡板」，解除后自动消失。老被控端不带 `occluded` 时按未遮挡解释。
 
 ## 6. 视频画质的可观测面
 

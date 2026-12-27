@@ -329,7 +329,10 @@ manifest = "protocol/gen/manifest.json"
 #   字段，老对端忽略未知键——兼容但不是逐字节不变；老对端收到 video_enable 回
 #   VERSION_UNSUPPORTED（非致命），会话继续。
 #   上限随 schema 走，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
-schema_rev_max = 36
+# 37（NYCD-446，2026-12-27）：session.camera_state 增加可选 bool occluded（摄像头遮挡）。
+#   不新增消息/枚举，纯新增可选字段；老被控端不带该字段时按未遮挡解释，老主控端忽略
+#   未知键。上限随 schema 走，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
+schema_rev_max = 37
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。
