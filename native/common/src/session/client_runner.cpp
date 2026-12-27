@@ -640,6 +640,8 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   PixelFmt last_format{PixelFmt::NV12};
   std::uint64_t frames_done = 0;
   std::uint64_t decode_errors = 0;
+  // 解码出的音频帧计数（--audio-loopback 判据用）：只在这一路排空时累加。
+  std::uint64_t audio_rx_frames = 0;
   // 真实帧到帧间隔（毫秒），采样点是"解码完成、这一帧被取出"的那一刻。
   // 为什么不用 fps 反算：fps 是窗口平均值，一段 200 ms 的停顿会被平均掉，
   // 而那正是用户能看见的卡顿。上限 10 万条（30 fps 约 55 分钟）防止长稳跑爆内存。
@@ -831,6 +833,18 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   std::uint64_t idle_accum_us = 0;
   std::uint64_t last_feedback_idle_us = 0;
   std::uint64_t idle_seen_frames = 0;
+  if (config.audio_loopback) {
+    // 听被控端扬声器（PR-2，NYCD-433）：空 id = 该类型默认设备。结论（denied /
+    // no_device / streaming）经 audio_state 事件回来；CLI 这里只负责发出与计数。
+    protocol::AudioStart start{};
+    start.source = protocol::AudioSource::Loopback;
+    if (IsOk(session.SendAudioStart(start))) {
+      std::printf("audio_start_sent source=Loopback\n");
+      std::fflush(stdout);
+    } else {
+      std::fprintf(stderr, "client: audio_start(source=Loopback) 发送失败\n");
+    }
+  }
   if (config.request_camera && camera_decoder_owner.decoder != nullptr) {
     protocol::CameraStart request{};
     request.camera_id = config.camera_id;
@@ -1017,6 +1031,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           static_cast<unsigned long long>(live.assemble_errors),
           static_cast<unsigned long long>(live_channel.reconnects));
       std::fflush(stdout);
+      if (config.audio_loopback) {
+        std::printf("audio_rx frames=%llu\n",
+                    static_cast<unsigned long long>(audio_rx_frames));
+        std::fflush(stdout);
+      }
       log::Event progress("video.progress");
       progress.Role("client")
           .Number("elapsed_s", static_cast<double>(elapsed_ms) / 1000.0)
@@ -1239,10 +1258,13 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           protocol::AudioStart start{};
           start.audio_id = audio_request.audio_id;
           start.kbps = audio_request.kbps;
+          // source（PR-2，NYCD-433）：UI 传 0/1（与 wire 值一致），非 0 一律按 Loopback。
+          start.source =
+              audio_request.source != 0 ? protocol::AudioSource::Loopback : protocol::AudioSource::Mic;
           audio_sent = session.SendAudioStart(start);
           if (IsOk(audio_sent)) {
-            std::printf("audio_start_sent audio_id=%s kbps=%u\n", start.audio_id.c_str(),
-                        static_cast<unsigned>(start.kbps));
+            std::printf("audio_start_sent audio_id=%s kbps=%u source=%s\n", start.audio_id.c_str(),
+                        static_cast<unsigned>(start.kbps), protocol::AudioSourceName(start.source).data());
             std::fflush(stdout);
           }
         } else if (!audio_active_id.empty()) {
@@ -1464,6 +1486,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     while (session.TakeFrame(kDirectionHostAudio, &assembled, &header)) {
       audio_client.OnFrame(header.frame_id, assembled.data(), assembled.size(),
                            header.duration_ms);
+      if (config.audio_loopback) {
+        // CLI 判据（PR-2，NYCD-433）：--audio-loopback 时统计收到的解码音频帧，
+        // 「synthetic loopback → wire → 解码」的端到端证据（没有播放后端也计数）。
+        ++audio_rx_frames;
+      }
     }
     // 播放设备在播的中途被拔掉/切走：渲染线程已经停了，但会话层只有这一拍能知道。
     // 不查这一步的表现是「界面一直显示正在播放」，而且再点一次也起不来（playing_ 还是 true）。

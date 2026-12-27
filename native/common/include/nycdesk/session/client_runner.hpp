@@ -476,6 +476,10 @@ struct ClientConfig {
   // 客户端用**独立的**解码器实例：H.264 解码器的参考链是每路一份，混用一个实例会让两路
   // 互相顶掉参考帧（现象是两边同时花屏，而不是只坏一路）。
   bool request_camera{false};
+  // CLI 判据（PR-2，NYCD-433）：会话开始即发 audio_start{source=Loopback}（听被控端
+  // 扬声器），并统计收到的解码音频帧（audio_rx 行）。没有播放后端也计数——
+  // 「synthetic loopback → wire → 解码」的端到端证据不依赖本机能不能出声。
+  bool audio_loopback{false};
   std::string camera_id;  // 空 = 让被控端任选第一台
   std::uint16_t camera_width{640};
   std::uint16_t camera_height{480};
