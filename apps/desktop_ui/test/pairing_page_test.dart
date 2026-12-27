@@ -183,7 +183,8 @@ void main() {
     await openDesktop(tester);
 
     expectKey('sessionShellPage');
-    expect(find.text('127.0.0.1:3389'), findsOneWidget);
+    // D1（NYCD-433 批 1）：meta 卡退役，地址随设备名并进面板「连接详情」同一行。
+    expect(find.textContaining('127.0.0.1:3389'), findsOneWidget);
     expectKey('videoPlaceholder');
     expect(find.textContaining('原生纹理'), findsOneWidget);
     expectNoKey('pairingConnectField');
@@ -244,7 +245,9 @@ void main() {
       expect(texture, findsOneWidget);
       final Size textureSize = tester.getSize(texture);
       expect(textureSize.width, lessThanOrEqualTo(size.width));
-      expect(textureSize.height, lessThanOrEqualTo(480));
+      // D1 舞台化：背板吃满视口，画面不再有 480 上限；不溢出的口径跟着改成
+      // 「内容不超出客户区」（防黄黑条纹的本意）。
+      expect(textureSize.height, lessThanOrEqualTo(size.height));
       expect(textureSize.width, greaterThan(0));
     }
   });
@@ -280,6 +283,14 @@ void main() {
 
     expectKey('sessionFrameError');
     expect(find.textContaining('显卡设备已丢失'), findsOneWidget);
+    // 439 评审 4：横幅必须整体在常驻工具条上方（800x600 实测贴底被盖）。
+    final Rect banner = tester.getRect(find.byKey(const Key('sessionFrameError')));
+    final Rect toolbar = tester.getRect(find.byKey(const Key('sessionToolbar')));
+    expect(
+      banner.bottom,
+      lessThanOrEqualTo(toolbar.top + 0.5),
+      reason: '帧错误横幅不被工具条盖住（工具条常驻底部中央后）',
+    );
   });
 
   // Q2：延迟是真数据，但「还没样本」和「快到 0」必须能分开看 —— 0 显示破折号。

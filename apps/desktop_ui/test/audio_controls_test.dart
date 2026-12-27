@@ -12,6 +12,7 @@ import 'package:nycdesk_desktop_ui/src/media/audio_player_win.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
 
 import 'support/audio_fakes.dart';
+import 'support/session_page.dart';
 import 'support/session_summary.dart';
 import 'support/window.dart';
 
@@ -172,42 +173,70 @@ void main() {
     expect(busy, isNot(noDevice));
   });
 
-  testWidgets('面板上的静音按钮：点一下只进入等待，回包后才改状态', (WidgetTester tester) async {
+  testWidgets('工具条静音入口：点一下只进入等待，回包后才改状态', (WidgetTester tester) async {
     final FakeHostAudioChannel channel = FakeHostAudioChannel();
-    final HostAudioController controller = HostAudioController(channel: channel);
-    addTearDown(controller.dispose);
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      hostAudioChannel: channel,
+      enterCapture: false,
+      openDesktop: false,
+    );
+    // 控制器随页面创建，进页面后才订阅；广播流的事件要 idle 冲一次微任务才落
+    // （只 pump 不 flush，状态会停在「还没收到」）。
     channel.emitMute(haveState: true, ok: true, muted: false);
-
-    await pumpPanel(tester, hostAudio: controller);
+    await tester.idle();
     await tester.pump();
 
     expect(find.byKey(const Key('controlPanelHostAudioStatus')), findsOneWidget);
     expect(find.text('被控端扬声器未静音'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('controlPanelHostAudio')));
+    await tester.tap(find.byKey(const Key('sessionToolbarMute')));
     await tester.pump();
     expect(channel.requests, 1);
-    // 等待中：状态行仍然是"未静音"（不回显请求），按钮写"等待被控端…"。
+    // 等待中：状态行仍然是"未静音"（不回显请求），入口提示写"等待被控端…"。
     expect(find.text('被控端扬声器未静音'), findsOneWidget);
-    expect(find.text('等待被控端…'), findsOneWidget);
+    final HostAudioController controller = tester
+        .widget<ListenableBuilder>(
+          find.ancestor(
+            of: find.byKey(const Key('sessionToolbarMute')),
+            matching: find.byType(ListenableBuilder),
+          ).first,
+        )
+        .listenable as HostAudioController;
+    expect(
+      controller.actionLabel,
+      '等待被控端…',
+      reason: '等待期提示挂在工具条气泡上（D-11：等待不回显成状态）',
+    );
 
+    // 回包同样 idle 冲一次微任务再 pump（与上面的留存事件同一条纪律，
+    // 不赌 pump 恰好把它 flush 了）。
     channel.emitMute(haveState: true, ok: true, muted: true);
+    await tester.idle();
     await tester.pump();
     expect(find.text('被控端扬声器已静音'), findsOneWidget);
   });
 
-  testWidgets('面板上的声音按钮：没有播放能力时不显示可点的入口', (WidgetTester tester) async {
+  testWidgets('工具条声音入口：没有播放能力时置灰，面板读数说清为什么', (WidgetTester tester) async {
     final FakeAudioChannel channel =
         FakeAudioChannel(audioSupported: false, audioAvailable: false);
-    final AudioController controller = AudioController(channel: channel);
-    addTearDown(controller.dispose);
-
-    await pumpPanel(tester, audio: controller);
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      audioChannel: channel,
+      enterCapture: false,
+      openDesktop: false,
+    );
     await tester.pump();
 
-    final Finder button = find.byKey(const Key('controlPanelAudio'));
+    final Finder button = find.byKey(const Key('sessionToolbarMic'));
+    // 入口在（点不了没有惊讶），灰 = 没能力；为什么，读数在面板里写着。
     expect(button, findsOneWidget);
-    expect(tester.widget<TextButton>(button).onPressed, isNull);
+    final Icon icon = tester.widget<Icon>(
+      find.descendant(of: button, matching: find.byType(Icon)).first,
+    );
+    expect(icon.color, Colors.white38, reason: '没能力 = 灰（工具条状态语言）');
     expect(find.text('本版本不支持在本机播放声音'), findsOneWidget);
   });
 }

@@ -52,8 +52,6 @@ Future<void> pumpPanel(
   void Function(String text, int replaceLen)? onText,
   bool textEnabled = false,
   String textDisabledHint = '文本通道不可用',
-  bool localImeEnabled = false,
-  ValueChanged<bool>? onLocalImeChanged,
   SessionSummary session = kSession,
   Size size = const Size(1000, 700),
 }) async {
@@ -76,8 +74,6 @@ Future<void> pumpPanel(
                 onText: onText,
                 textEnabled: textEnabled,
                 textDisabledHint: textDisabledHint,
-                localImeEnabled: localImeEnabled,
-                onLocalImeChanged: onLocalImeChanged,
                 media: media,
                 onToggleLane: onToggleLane,
                 mediaEnabled: mediaEnabled,
@@ -252,16 +248,12 @@ void main() {
 
   testWidgets('断开入口只有一处：面板里没有第二枚「断开连接」',
       (WidgetTester tester) async {
-    // 用户 2026-12-19 04:31 拍板：面板里那枚删掉，只留页面上常驻的红主入口。
+    // 用户 2026-12-19 04:31 拍板：面板里那枚删掉，只留页面常驻的红主入口。
     // 同一个动作两处入口，用户要在面板收起/拖动之后重新找一遍——而面板本来是可收起的，
     // 它不该是唯一出口，也不该是第二个出口。
+    // NYCD-433 批 1：常驻红主入口随 D2 搬进了工具条，这里仍然守「面板里没有」。
     await pumpPanel(tester);
     expect(find.byKey(const Key('controlPanelDisconnect')), findsNothing);
-    expect(find.text('断开连接'), findsNothing);
-    // 面板里其它开关不受影响（删的是那一个按钮，不是整块设置）：
-    // 带输入法回调的面板里，那枚开关照旧在。
-    await pumpPanel(tester, localImeEnabled: true, onLocalImeChanged: (bool _) {});
-    expectKey('controlPanelLocalIme');
     expect(find.text('断开连接'), findsNothing);
   });
 

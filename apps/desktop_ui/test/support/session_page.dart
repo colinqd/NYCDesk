@@ -29,6 +29,8 @@ SessionSummary sessionSummaryForTests({
   int? textureId = 42,
   bool textureRegistered = true,
   String? pinSourceLabel = '本地配置',
+  bool persistent = false,
+  SignalingInfo? signaling,
 }) =>
     SessionSummary(
       host: host,
@@ -40,6 +42,8 @@ SessionSummary sessionSummaryForTests({
       textureId: textureId,
       textureRegistered: textureRegistered,
       sessionRunning: running,
+      persistent: persistent,
+      signaling: signaling,
     );
 
 /// 挂载会话页。

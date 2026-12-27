@@ -270,7 +270,7 @@ void main() {
     });
   });
 
-  testWidgets('工具栏不画声音/静音假入口；真入口只在控制面板（一套真相）',
+  testWidgets('声音/静音真入口搬进工具条；工具条不画假的 lane 按钮',
       (WidgetTester tester) async {
     final MediaLanes lanes = MediaLanes();
     final FakeAudioChannel audio = FakeAudioChannel();
@@ -289,8 +289,12 @@ void main() {
     expectNoKey('sessionLaneMute');
     expectKey('sessionLaneCamera');
     expectKey('sessionLaneDesktop');
-    // 反方向：真入口确实在控制面板里（否则上面两条可以被「整页没渲染音频」满足）。
-    expectKey('controlPanelAudio');
-    expectKey('controlPanelHostAudio');
+    // D2（NYCD-433 批 1，Captain 2026-12-27 拍板）：真入口搬进常驻工具条——
+    // 搬家不是消失，判据跟着走。
+    expectKey('sessionToolbarMic');
+    expectKey('sessionToolbarMute');
+    // 一套真相（D-03 不变，家搬了）：面板不再留第二枚动作按钮。
+    expectNoKey('controlPanelAudio');
+    expectNoKey('controlPanelHostAudio');
   });
 }
