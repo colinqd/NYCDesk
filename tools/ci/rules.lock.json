@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "16fad437f6bf4534",
-          "value": "4c01af4c585e5f244083bb3a840a28d64a7312d6a5cfb0e945330de0ebdaf000",
-          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "a0a57576d803211b",
+          "value": "ca4eb10ad35cc73e74354fd84d09d7af82a914234e70c4cec9aed3188c9cf6ed",
+          "why": "合并前基线收口（443 建议）：在 head 9618f8b88 上重签 dup 基线与 rules.lock——上一个测试提交改了 input_digest；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "6dc994773b003600",
-          "value": 2053094,
-          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "55dc3a1917ef0c04",
+          "value": 2053090,
+          "why": "合并前基线收口（443 建议）：在 head 9618f8b88 上重签 dup 基线与 rules.lock——上一个测试提交改了 input_digest；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
