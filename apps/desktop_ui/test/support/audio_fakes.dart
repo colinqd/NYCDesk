@@ -20,6 +20,7 @@ class FakeAudioChannel implements AudioChannel {
   int stops = 0;
   String lastAudioId = '';
   int lastKbps = 0;
+  int lastSource = 0;
   int startResult = nycdeskOk;
 
   final StreamController<AudioStateEvent> _states =
@@ -30,10 +31,11 @@ class FakeAudioChannel implements AudioChannel {
   }
 
   @override
-  int audioStart({String audioId = '', int kbps = 0}) {
+  int audioStart({String audioId = '', int kbps = 0, int source = 0}) {
     starts += 1;
     lastAudioId = audioId;
     lastKbps = kbps;
+    lastSource = source;
     return startResult;
   }
 

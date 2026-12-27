@@ -603,6 +603,8 @@ typedef _VideoEnableNative = Int32 Function(Pointer<Void>, Int32, Pointer<Utf8>)
 typedef _VideoEnableDart = int Function(Pointer<Void>, int, Pointer<Utf8>);
 typedef _AudioStartNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32);
 typedef _AudioStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int);
+typedef _AudioStartExNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32, Int32);
+typedef _AudioStartExDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
 
 typedef _AudioStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskAudioStatus>);
 typedef _AudioStatusDart = int Function(Pointer<Void>, Pointer<NycdeskAudioStatus>);
@@ -914,6 +916,7 @@ class NycdeskFfi {
   // v1.22 声音与静音；老 DLL 没有这些导出 → null（界面不显示入口）。
   _Int32InstanceDart? _audioAvailable;
   _AudioStartDart? _audioStart;
+  _AudioStartExDart? _audioStartEx;
   _VideoEnableDart? _videoEnable;
   _Int32InstanceDart? _audioStop;
   _AudioStatusDart? _audioStatus;
@@ -1178,6 +1181,15 @@ class NycdeskFfi {
       _hostAudioSetMute = null;
       _hostAudioStatus = null;
       _hostAudioMessage = null;
+    }
+    // v1.30 扬声器 loopback（PR-2，NYCD-433）：**单独一组 try**（同一条教训）。
+    // _ex 缺符号 = 老 DLL：绑定只显示麦克风设备，不显示「听扬声器」入口。
+    _audioStartEx = null;
+    try {
+      _audioStartEx = _library
+          .lookupFunction<_AudioStartExNative, _AudioStartExDart>('nycdesk_audio_start_ex');
+    } on Object {
+      _audioStartEx = null;
     }
     // v1.29 画面开关（schema_rev 36，NYCD-433 任务 B）：**单独一组 try** —— v1.28 的
     // 教训（本文件 transfer v1.28 组的注释）：同一个 try 里缺一个符号会整组作废。
@@ -1841,7 +1853,22 @@ class NycdeskFfi {
     return bind == null ? 0 : bind(instance);
   }
 
-  int audioStart(Pointer<Void> instance, {required String audioId, required int kbps}) {
+  bool get supportsAudioSource => _audioStartEx != null;
+
+  int audioStart(Pointer<Void> instance,
+      {required String audioId, required int kbps, int source = 0}) {
+    // source != 0（听扬声器）必须走 _ex：老 DLL 没有 _ex 时不能退回普通 audio_start——
+    // 那会把「听扬声器」悄悄开成默认麦克风（用户以为在听对方房间，实际在听对方说话）。
+    if (source != 0) {
+      final _AudioStartExDart? bindEx = _audioStartEx;
+      if (bindEx == null) {
+        return nycdeskErrUnsupported;
+      }
+      return using((Arena arena) {
+        final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
+        return bindEx(instance, id, kbps, source);
+      });
+    }
     final _AudioStartDart? bind = _audioStart;
     if (bind == null) {
       return nycdeskErrUnsupported;
