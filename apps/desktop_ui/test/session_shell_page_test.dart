@@ -455,6 +455,56 @@ void main() {
 
       expect(sent, <String>['你好'], reason: '组合串不上屏，选中的字必须送达');
     });
+
+    // NYCD-437：Windows 引擎选字上屏的真实时序是两条更新——先「结果串 + composing
+    // 仍覆盖它」，再「文本不变、composing 收起」。第二条 EditableText 不调 onChanged，
+    // 只靠 onChanged 的转发器会漏掉整段上屏，直到切英文再打字才补发。
+    testWidgets('引擎时序：结果串带 composing 到达、随后 composing 收起 → 必须外发', (
+      WidgetTester tester,
+    ) async {
+      final List<String> sent = <String>[];
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await pumpTextChannelPage(
+        tester,
+        events: events,
+        onText: (String text, int _, int __) {
+          sent.add(text);
+          return 0;
+        },
+      );
+
+      await imeUpdate(tester, 'nihao', composing: true);
+      // GCS_RESULTSTR：结果串到达，composing 仍覆盖它。
+      tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: '你好',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      ));
+      await tester.pump();
+      expect(sent, isEmpty, reason: '结果串仍被 composing 覆盖时不能上屏');
+
+      // 组合中物理键仍归输入法。
+      events.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyN);
+      await tester.pump();
+      expect(events, isEmpty, reason: 'composing 未收起前物理键不能灌到远端');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyN);
+      await tester.pump();
+
+      // WM_IME_ENDCOMPOSITION：文本不变、composing 收起。
+      tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: '你好',
+        selection: TextSelection.collapsed(offset: 2),
+      ));
+      await tester.pump();
+      expect(sent, <String>['你好'], reason: '选字上屏必须立即外发，不能等切英文');
+
+      // 组合结束后物理键恢复转发。
+      events.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+      expect(events, isNotEmpty, reason: '上屏后键盘必须恢复转发');
+    });
   });
 
   group('BUSY 重试：页面帧回调驱动，且有退避上限', () {

@@ -65,8 +65,6 @@ Future<void> commit(WidgetTester tester, String text) async {
     text: text,
     selection: TextSelection.collapsed(offset: text.length),
   );
-  // 触发 onChanged（controller 变更不会自动调它）。
-  field.onChanged!(text);
   await tester.pump();
 }
 
@@ -80,7 +78,26 @@ Future<void> composing(WidgetTester tester, String text) async {
     selection: TextSelection.collapsed(offset: text.length),
     composing: TextRange(start: 0, end: text.length),
   );
-  field.onChanged!(text);
+  await tester.pump();
+}
+
+/// 走真实平台文本通道（`testTextInput` → `EditableText.updateEditingValue`）
+/// 投递一次 IME 状态更新。
+///
+/// 为什么不直接改 controller：Windows 引擎在选字上屏时先发一条「结果串 + 仍带
+/// composing」的更新，再发一条「composing 收起、文本不变」的结束更新；后者
+/// `EditableText` 不会调 `onChanged`（只有文本变了才调）。直接改 controller 会
+/// 绕过这条真实链路，把「onChanged 到底会不会被调」这个假设短路掉。
+Future<void> imeUpdate(
+  WidgetTester tester,
+  String text, {
+  TextRange composing = TextRange.empty,
+}) async {
+  tester.testTextInput.updateEditingValue(TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: text.length),
+    composing: composing,
+  ));
   await tester.pump();
 }
 
@@ -377,6 +394,70 @@ void main() {
         0x1E,
         reason: '重试丢了 coveredKey 会让被控端再插一遍，远端出现「aa」',
       );
+    });
+  });
+
+  // ---- IME 选字上屏：composing 收起但文本不变（NYCD-437）----
+  //
+  // Windows 引擎的时序（flutter_window.cc OnImeComposition + text_input_plugin.cc）：
+  //   1. GCS_RESULTSTR → ComposeChangeHook(结果串) → 发一条「结果串 + composing 仍覆盖它」；
+  //   2. ComposeCommitHook 不发状态更新；
+  //   3. WM_IME_ENDCOMPOSITION → ComposeEndHook → 发一条「文本不变、composing 收起」。
+  // 第 3 条里文本没变，EditableText 不会调 onChanged；只靠 onChanged 的转发器
+  // 永远收不到这次上屏，直到用户切英文再打字、文本再次变化时把整段补发出去。
+  group('IME 上屏：composing 收起但文本不变也必须外发', () {
+    testWidgets('结果串先带 composing 到达、随后 composing 收起：必须外发「你好」', (
+      WidgetTester tester,
+    ) async {
+      final Sent sent = Sent();
+      await pumpForwarder(tester, sent: sent);
+
+      await imeUpdate(tester, 'nihao', composing: const TextRange(start: 0, end: 5));
+      await imeUpdate(tester, '你好', composing: const TextRange(start: 0, end: 2));
+      expect(sent.items, isEmpty, reason: '组合态（含结果串仍被 composing 覆盖）不能上屏');
+
+      // 引擎的结束更新：文本仍是「你好」，composing 收起。
+      await imeUpdate(tester, '你好');
+
+      expect(sent.items.length, 1);
+      expect(sent.items.single.text, '你好');
+      expect(sent.items.single.replaceLen, 0);
+    });
+
+    testWidgets('上屏后切英文再打字：只补发英文，不把已上屏的中文整段重发', (
+      WidgetTester tester,
+    ) async {
+      final Sent sent = Sent();
+      await pumpForwarder(tester, sent: sent);
+
+      await imeUpdate(tester, 'nihao', composing: const TextRange(start: 0, end: 5));
+      await imeUpdate(tester, '你好', composing: const TextRange(start: 0, end: 2));
+      await imeUpdate(tester, '你好');
+      // 切英文后打一个 a：文本变成「你好a」。
+      await imeUpdate(tester, '你好a');
+
+      expect(sent.items.map((e) => e.text).toList(), <String>['你好', 'a']);
+      expect(sent.joined, '你好a');
+    });
+
+    testWidgets('连续输入：下一段拼音开始时，已上屏前缀立即外发', (
+      WidgetTester tester,
+    ) async {
+      final Sent sent = Sent();
+      await pumpForwarder(tester, sent: sent);
+
+      await imeUpdate(tester, 'nihao', composing: const TextRange(start: 0, end: 5));
+      await imeUpdate(tester, '你好', composing: const TextRange(start: 0, end: 2));
+      // 第二段拼音开始：composing 只覆盖新拼音，前缀「你好」已经上屏。
+      await imeUpdate(tester, '你好s', composing: const TextRange(start: 2, end: 3));
+
+      expect(sent.items.map((e) => e.text).toList(), <String>['你好']);
+
+      await imeUpdate(tester, '你好是', composing: const TextRange(start: 2, end: 3));
+      await imeUpdate(tester, '你好是');
+
+      expect(sent.items.map((e) => e.text).toList(), <String>['你好', '是']);
+      expect(sent.joined, '你好是');
     });
   });
 }

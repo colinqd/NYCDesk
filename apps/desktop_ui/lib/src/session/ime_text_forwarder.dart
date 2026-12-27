@@ -96,8 +96,17 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
   @override
   void initState() {
     super.initState();
+    _controller.addListener(_onControllerChanged);
     _claimFocusIfEnabled();
   }
+
+  /// 上一次看到的落点值（文本 + 组合区间）。
+  ///
+  /// 监听 controller 而不是 `TextField.onChanged`：IME 选字上屏时，引擎先发一条
+  /// 「结果串 + composing 仍覆盖它」，再发一条「文本不变、composing 收起」；
+  /// 后一条 `EditableText` 不会调 `onChanged`（只有文本变了才调），只靠 onChanged
+  /// 会永远收不到这次上屏，直到切英文再打字时把整段补发出去（NYCD-437）。
+  TextEditingValue _lastValue = TextEditingValue.empty;
 
   /// 已经成功发给远端的文本前缀。
   ///
@@ -166,9 +175,37 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
 
   @override
   void dispose() {
+    _controller.removeListener(_onControllerChanged);
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  /// controller 变化入口：只在文本或组合区间真的变了时才处理。
+  ///
+  /// 光标/选区单独变化也会触发 controller 监听，但那不是上屏，跳过以免在
+  /// BUSY 退避期间被选区变化提前重试。
+  void _onControllerChanged() {
+    final TextEditingValue value = _controller.value;
+    final bool changed = value.text != _lastValue.text ||
+        value.composing != _lastValue.composing;
+    _lastValue = value;
+    if (changed) {
+      _onChanged();
+    }
+  }
+
+  /// 把落点值里「已经上屏」的部分取出来：composing 区间是还在本地预编辑的拼音，
+  /// 不属于远端文本。
+  String _committedText(TextEditingValue value) {
+    final TextRange composing = value.composing;
+    if (composing.isCollapsed) {
+      return value.text;
+    }
+    if (!composing.isValid || composing.end > value.text.length) {
+      return value.text;
+    }
+    return value.text.replaceRange(composing.start, composing.end, '');
   }
 
   /// IME 内容变化时调用：算出该发给远端的增量，并处理回改。
@@ -177,16 +214,17 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
       return;
     }
     final TextEditingValue value = _controller.value;
-    // 组合中（拼音串还没选字）：一个字符都不发。此时 value.text 里是 "nihao"，
-    // 发出去远端就会看到拼音串，用户选了字之后还得再删——非常难看。
+    // 组合中（拼音串还没选字）：拼音串本身留在本地预编辑，不能发出去。
+    // 但 composing 区间之外已经上屏的前缀（连续输入时上一段已选字）必须外发。
     final bool composingNow = !value.composing.isCollapsed;
     widget.composing?.value = composingNow;
-    if (composingNow) {
-      return;
-    }
-    final String current = value.text;
-    if (current == _sent) {
+    final String committed = _committedText(value);
+    if (committed == _sent) {
       return; // 无变化（例如只移动了光标）
+    }
+    if (composingNow) {
+      _dispatch(committed);
+      return;
     }
     final int? keyEcho = widget.takePhysicalKeyMark?.call();
     if (keyEcho != null) {
@@ -194,16 +232,21 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
       // 能交给被控端去重时（且形态是「正好多出一个字符」）带凭据照发：即使那条 Key 帧
       // 丢了，这一份也补得上，一个字都不少。其余情况退回「自己丢」。
       if (widget.dedupKeyEchoOnHost &&
-          current.length == _sent.length + 1 &&
-          current.startsWith(_sent)) {
-        _send(current.substring(_sent.length), 0, coveredKey: keyEcho);
+          committed.length == _sent.length + 1 &&
+          committed.startsWith(_sent)) {
+        _send(
+          committed.substring(_sent.length),
+          0,
+          target: committed,
+          coveredKey: keyEcho,
+        );
         return;
       }
       // 回退到远端基准，否则下一拍差分会把副本补发出去。
       _revertToSent();
       return;
     }
-    _dispatch(current);
+    _dispatch(committed);
   }
 
   /// 把落点内容回退到「远端已有内容」，同时不动远端基准。
@@ -217,37 +260,43 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     );
   }
 
-  /// 把 controller 的当前内容与 [_sent] 做差分并发送。
+  /// 把已上屏内容 [target] 与 [_sent] 做差分并发送。
   ///
   /// [notifyPending] 只在「用户又输入了」这条路径上为 true：重试失败不能反过来
   /// 通知页面「又出现待发了」，否则页面每次重试都会重置退避计数，上限就形同虚设。
-  void _dispatch(String current, {bool notifyPending = true, int coveredKey = 0}) {
-    if (current.startsWith(_sent)) {
+  void _dispatch(String target, {bool notifyPending = true, int coveredKey = 0}) {
+    if (target.startsWith(_sent)) {
       // 纯追加：最常见路径（正常打字、选字上屏）。
-      final String added = current.substring(_sent.length);
+      final String added = target.substring(_sent.length);
       if (added.isEmpty) {
         return;
       }
-      _send(added, 0, coveredKey: coveredKey, notifyPending: notifyPending);
+      _send(added, 0, target: target, coveredKey: coveredKey, notifyPending: notifyPending);
       return;
     }
     // 不是前缀 → IME 回改了已上屏内容。找公共前缀，把后面不同的部分替换掉。
-    final int common = _commonPrefix(_sent, current);
+    final int common = _commonPrefix(_sent, target);
     final int removed = _sent.length - common; // 要删的 UTF-16 码元数
-    final String added = current.substring(common);
+    final String added = target.substring(common);
     if (removed == 0 && added.isEmpty) {
       return;
     }
-    _send(added, removed, coveredKey: coveredKey, notifyPending: notifyPending);
+    _send(added, removed, target: target, coveredKey: coveredKey, notifyPending: notifyPending);
   }
 
   /// 发送并更新基准；遇 BUSY 记下来等下一拍重试。
-  void _send(String text, int replaceLen, {int coveredKey = 0, bool notifyPending = true}) {
+  void _send(
+    String text,
+    int replaceLen, {
+    required String target,
+    int coveredKey = 0,
+    bool notifyPending = true,
+  }) {
     final int code = widget.onText(text, replaceLen, coveredKey);
     if (code == 0) {
-      // 成功：基准推进到「新内容」。用 controller 的当前值作为新基准，
-      // 而不是 _sent + text —— 回改时 _sent + text 不等于新内容。
-      _sent = _controller.text;
+      // 成功：基准推进到「已上屏目标」。不能用 controller 的当前值——组合中
+      // 它包含还没上屏的拼音，会把预编辑内容误当成已发。
+      _sent = target;
       if (_pending != null) {
         _pending = null;
         _pendingCoveredKey = 0;
@@ -258,7 +307,7 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     // 失败（含 BUSY 队满）：基准**不推进**，把目标内容记下来重试。
     // 这样下一次 _onChanged 的差分仍然相对「远端真实已有的内容」计算，不会漏字。
     final bool hadPending = _pending != null;
-    _pending = _controller.text;
+    _pending = target;
     _pendingCoveredKey = coveredKey;
     if (notifyPending && !hadPending) {
       widget.onPendingChanged?.call(true);
@@ -319,7 +368,6 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
             isCollapsed: true,
             contentPadding: EdgeInsets.zero,
           ),
-          onChanged: (String _) => _onChanged(),
         ),
       ),
     );
