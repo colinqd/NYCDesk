@@ -1515,7 +1515,11 @@ Status RunHost(const HostConfig& config) {
       report.role = protocol::Role::Host;
       report.profile = protocol::ProfileId::Office;
       report.display_id = capture_display_id;
-      report.cursor_baked = capture != nullptr && capture->cursor_baked();
+      // 画面关着（443 R3 low 3）时 capture 已 Shutdown，cursor_baked() 不代表恢复后
+      // 的状态——按意图报：恢复后烘不烘光标由 !cursor_channel_active 决定。
+      report.cursor_baked = !video_enabled
+                                ? !cursor_channel_active
+                                : (capture != nullptr && capture->cursor_baked());
       report.displays = host_displays;
       if (IsOk(session.SendStart(report))) {
         // 证据行：主控端能不能给出选屏入口，取决于这一行有没有真的发出去。
@@ -1577,15 +1581,29 @@ Status RunHost(const HostConfig& config) {
   };
   session.SetStartHandler(switch_capture_display);
 
+  // 锁状态观察与其共享助手看门狗的重试节奏：声明在 video_enable handler **之前**，
+  // 因为 on 恢复路径要读 lock_monitor.locked() 决定「起共享还是 Init 桌面」，
+  // 并把看门狗退避清零（443 R3 medium 1）。Start() 仍在原处（listener 接线）。
+  SessionLockMonitor lock_monitor(config.session_control);
+  std::atomic<int> pending_lock_state{-1};
+  std::uint32_t lock_state_seq = 0;
+  // 3s 起翻倍、30s 封顶。3s → 1s：真机日志里成功的那几次都在锁屏后 3–13 秒内完成，
+  // 而 `service_busy` 一次退避 3 秒就把重试推到窗口边上。1s 起、翻倍到 30s，
+  // 13 秒内能试到 3 次（1+2+4），原来只有 1 次。
+  constexpr std::uint64_t kLockShareRetryMinMs = 1000;
+  constexpr std::uint64_t kLockShareRetryMaxMs = 30000;
+  std::uint64_t lock_share_retry_ms = kLockShareRetryMinMs;
+  std::uint64_t lock_share_retry_at_ms = 0;
+  std::uint64_t lock_share_watchdog_log_ms = 0;
+
   // 画面开关（schema_rev 36，NYCD-433 任务 B）：video_enable → 停采/恢复。
   //
-  // 组合语义（锁屏共享开着时）：
-  //   * off —— 只翻泵门（pipeline 那边整拍跳过），**不动共享段的指针与通道**：
-  //     锁屏共享的生命周期归锁屏功能（看门狗照常起停），画面开关不替它做主；
-  //   * on  —— 锁屏共享活着时不重 Init（capture 现在指向共享段读取器，桌面后端
-  //     没在被用）；共享停掉的那条路（stop_lock_screen_share）会看 video_enabled
-  //     决定要不要把桌面采集拉起来。
-  // 恢复必须补关键帧：对端解码器在断流期间丢了参考帧，从 P 帧接着解只会满屏马赛克。
+  // 组合语义（2026-12-27 拍板，443 R2/R3）：
+  //   * off = **全链路无采屏**——锁屏共享活着时连共享段采集与 SYSTEM 助手一起收
+  //     （stop_lock_screen_share("video_off")，输入钉在「拒绝本地」不变）；
+  //     画面关着期间看门狗不重试共享（退避冻结在最短窗口）。
+  //   * on  —— 若机器仍锁着：直接重起共享助手（桌面后端在锁屏态拿不到桌面画面）；
+  //     否则对桌面采集后端重走 Init。两条恢复路都补关键帧。
   session.SetVideoEnableHandler([&](const protocol::VideoEnable& request) {
     if (request.enabled == video_enabled) {
       return;  // 幂等：重复的开关不留半套状态，也不多发一次关键帧。
@@ -1617,6 +1635,15 @@ Status RunHost(const HostConfig& config) {
       std::printf("video_enable on capture_reinit=%s detail=%s lock_share=%d\n",
                   capture == nullptr ? "none" : "deferred", request.detail.c_str(),
                   lock_capture_active ? 1 : 0);
+      std::fflush(stdout);
+      return;
+    }
+    if (lock_monitor.known() && lock_monitor.locked()) {
+      // 机器仍锁着（443 R3 medium 1）：不要对桌面后端 Init（锁屏态拿不到桌面画面，
+      // 只会黑帧），直接重起共享助手——start 的 video_enabled 闸此时已开；万一
+      // 起失败，看门狗从最短窗口（off 期间退避已冻结复位）立刻重试。
+      start_lock_screen_share();
+      std::printf("video_enable on share_restart=locked detail=%s\n", request.detail.c_str());
       std::fflush(stdout);
       return;
     }
@@ -2131,17 +2158,7 @@ Status RunHost(const HostConfig& config) {
   // 为什么把「平台线程报变化」与「会话线程发消息」拆成两段：平台回调来自它自己的消息循环
   // 线程，在它上面直接发消息会跨线程动 channel（那是单线程对象，客户端与宿主都只有一条）。
   // 所以回调只落一个原子量，由会话主循环每拍取走 —— 与 input_stats 的节流推送同一条路。
-  SessionLockMonitor lock_monitor(config.session_control);
-  std::atomic<int> pending_lock_state{-1};
-  std::uint32_t lock_state_seq = 0;
-  // 共享助手看门狗的重试节奏（见主循环里那一段）。3s 起翻倍、30s 封顶。
-  // 3s → 1s：真机日志里成功的那几次都在锁屏后 3–13 秒内完成，而 `service_busy` 一次退避
-  // 3 秒就把重试推到窗口边上。1s 起、翻倍到 30s，13 秒内能试到 3 次（1+2+4），原来只有 1 次。
-  constexpr std::uint64_t kLockShareRetryMinMs = 1000;
-  constexpr std::uint64_t kLockShareRetryMaxMs = 30000;
-  std::uint64_t lock_share_retry_ms = kLockShareRetryMinMs;
-  std::uint64_t lock_share_retry_at_ms = 0;
-  std::uint64_t lock_share_watchdog_log_ms = 0;
+  // lock_monitor / pending_lock_state / 重试节奏的声明在 video_enable handler 之前（见那里）。
   // 解锁确认的时间戳（0 = 没有待确认的解锁）。见主循环里那一段的理由。
   std::uint64_t pending_unlock_ms = 0;
   const bool lock_watch = lock_monitor.Start(
@@ -2783,7 +2800,13 @@ Status RunHost(const HostConfig& config) {
       std::fflush(stdout);
       stop_lock_screen_share("helper_stale", false);
     }
-    if (watchdog_locked && !lock_capture_active) {
+    if (!video_enabled) {
+      // 画面关着（443 R3 medium 1）：看门狗既不重试也不退避——start 会因 !video_enabled
+      // 早退，被当成「失败」把退避翻到 30s 还每拍刷一行 helper_gone。退避复位到最短
+      // 窗口：video on 到达的那一刻，恢复从最短重试起步。
+      lock_share_retry_ms = kLockShareRetryMinMs;
+      lock_share_retry_at_ms = 0;
+    } else if (watchdog_locked && !lock_capture_active) {
       const std::uint64_t now_ms = watchdog_now_ms;
       if (lock_share_retry_at_ms == 0) {
         lock_share_retry_at_ms = now_ms + lock_share_retry_ms;
