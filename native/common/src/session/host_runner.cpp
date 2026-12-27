@@ -2830,6 +2830,14 @@ Status RunHost(const HostConfig& config) {
       lock_share_retry_at_ms = 0;
     }
 
+    // 空闲睡眠（NYCD-433 PR-2，2026-12-27 拍板）：会话循环原本没有任何 sleep，实测
+    // 空转 5.7-12.5 万拍/秒、常年烧掉约 1 个核——视频关掉（video_enable off）后用户
+    // 以为省电了，循环照样满转。名义 1ms 一拍；本机实测（2026-12-27）：
+    // 未开采集时 Windows 定时器粒度 ~15.6ms → 实际 ~64 拍/秒（省电超过 ~1000/秒的目标，
+    // 真 WGC 采集在跑时 capture_wgc 会 timeBeginPeriod(1)，粒度回到 ~1ms 量级）。
+    // 代价：输入/回声链路最多多等一拍（空闲 ~15.6ms、采集态 ~1-2ms），在 NYCD-132
+    // 回声 p99 ≤ 50ms 预算内；30fps 视频节拍（33ms）不受影响。
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
     // 单拍分布（60 秒窗口）：判据 p99 ≤ 100 ms、max ≤ 250 ms（TickSpanBudget）。
     // 为什么按窗口而不是全程：30 分钟长稳里几十万拍会把一次 2 秒的停顿稀释掉，
     // p99 再也看不见它 —— 而「偶尔卡两秒」正是用户能感觉到的那种故障。

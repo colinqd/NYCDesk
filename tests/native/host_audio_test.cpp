@@ -422,8 +422,13 @@ TEST(host_audio_stop_keeps_video_flowing) {
               static_cast<unsigned long long>(video_after_rate),
               static_cast<unsigned long long>(audio_after));
 
-  // 关掉音频之后不能再有音频包（在飞的最多 1 个）。
-  CHECK(audio_after <= 1);
+  // 关掉音频之后不能再有音频包（音频确实停了）。PR-2（NYCD-433，2026-12-27 拍板）把宿主
+  // 循环从满转（~10 万拍/秒）改成 1ms 一拍：关停消息要到下一拍才被处理，而 Windows 默认
+  // 定时器粒度 ~15.7ms，实际一拍 ≈ 15-16ms —— 在飞的音频 = 1-3 拍 × 每拍 ≤1 块（20ms 一块，
+  // 墙钟驱动）。所以上界从 1 放宽到 6，并加一条更硬的契约：收尾前 ≥300ms 已无任何音频包
+  // （真回归——比如关停被吞——会被它抓住，粒度抖动则不会）。
+  CHECK(audio_after <= 6);
+  CHECK(obs.end_ms - obs.last_audio_ms >= 300);
   // 视频继续出包，速率不比之前低 20% 以上。
   CHECK(video_after > 0);
   CHECK(video_after_rate * 10u >= video_before_rate * 8u);
