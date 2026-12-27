@@ -333,13 +333,8 @@ struct HostConfig {
   session::FileChannelServer* file_channel_server{nullptr};
   // ---- 剪贴板（schema_rev 34，NYCD-328 阶段二）----
   //
-  // 默认**关闭**，与 allow_file_transfer 同一条哲学：剪贴板里可能有密码、验证码、
-  // 私聊截图，而"协议里有这条消息"不等于用户同意把它同步出去。
-  //
-  // 与文件传输**不是**同一个开关：剪贴板是"小内容、高频、可能敏感"，文件是"大内容、
-  // 低频、用户显式选中的"。合成一个开关会让"我只想传文件，不想同步剪贴板"这种最常见的
-  // 组合变成"两个都要开"。
-  bool allow_clipboard{false};
+  // 默认**开启**（用户 2026-12-27：三端各模式一致，界面不设开关）。不设启用闸门：
+  // 协议侧始终接线，后端缺失时如实降级为 enabled_no_backend。
   // 平台后端（由壳注入）。空 = 本平台没有剪贴板实现（Linux 本版），宿主如实降级：
   // 收到对端通知照常记下，但本端读不出内容时回 CLIPBOARD_UNAVAILABLE。
   session::ClipboardBackend* clipboard_backend{nullptr};

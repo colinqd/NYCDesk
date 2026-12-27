@@ -2,8 +2,11 @@ package com.nycdesk.app.net.host
 
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.VideoFrameAssembler
+import com.nycdesk.app.net.ClipboardBackend
+import com.nycdesk.app.net.FakeClipboardBackend
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.protocol.AudioMsg
+import com.nycdesk.app.protocol.ClipboardMsg
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
 import org.junit.After
@@ -36,21 +39,15 @@ class HostSessionTest {
     }
 
     private fun rig(
-        code: String = "ABCD-2345",
         allowCamera: Boolean = false,
         allowMicrophone: Boolean = false,
         inputReady: Boolean = true,
-        cameraSupported: Boolean = false,
-        audioSupported: Boolean = false,
-        extraFrames: FrameSource? = null,
+        clipboardBackend: ClipboardBackend? = null,
     ): HostRig = HostRig(
-        code = code,
         allowCamera = allowCamera,
         allowMicrophone = allowMicrophone,
         inputReady = inputReady,
-        cameraSupported = cameraSupported,
-        audioSupported = audioSupported,
-        extraFrames = extraFrames,
+        clipboardBackend = clipboardBackend,
     ).also { rigs += it }
 
     private fun connect(host: HostRig, pairingCode: String = host.code): SessionClient =
@@ -376,7 +373,7 @@ class HostSessionTest {
 
     @Test
     fun `能力位为 true 时列表 allowed 跟随用户授权，不是恒 false`() {
-        val host = rig(allowCamera = true, cameraSupported = true)
+        val host = HostRig(allowCamera = true, cameraSupported = true).also { rigs += it }
         host.start()
         val client = connect(host)
         assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
@@ -387,8 +384,139 @@ class HostSessionTest {
     }
 
     @Test
+    fun `剪贴板默认开启：宿主本端变化推通知，客户端拉取拿到文本`() {
+        val clipboard = FakeClipboardBackend().apply {
+            seq = 1
+            text = "host-clip-1"
+        }
+        val host = rig(clipboardBackend = clipboard)
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+
+        val notices = CopyOnWriteArrayList<ClipboardMsg.Notice>()
+        val data = CopyOnWriteArrayList<ClipboardMsg.Data>()
+        client.onClipboardNotice = { notices += it }
+        client.onClipboardData = { data += it }
+        client.startEchoLoop({ }, { })
+
+        // 第一拍只建立基线；等宿主真的完成首轮 sequence() 后再改本机剪贴板。
+        assertTrue(
+            "宿主必须完成首轮剪贴板基线",
+            clipboard.awaitSequenceCalls(1, 2_000),
+        )
+        clipboard.setClipboard(2, "host-clip-2")
+        assertTrue(
+            "宿主本端剪贴板变化必须推 clipboard 通知",
+            waitUntil { notices.any { it.seq == 2L } },
+        )
+        val notice = notices.first { it.seq == 2L }
+        assertTrue(notice.formats.contains(ClipboardMsg.Format.TEXT))
+
+        client.sendClipboard(
+            ClipboardMsg.get(ClipboardMsg.Get(seq = notice.seq, format = ClipboardMsg.Format.TEXT)),
+        )
+        assertTrue(
+            "客户端 clipboard_get 必须拿到宿主内容",
+            waitUntil { data.any { it.seq == 2L && it.isFinal } },
+        )
+        val got = data.first { it.seq == 2L && it.isFinal }
+        assertEquals("host-clip-2", got.text)
+        assertEquals("", got.errorCode)
+    }
+
+    @Test
+    fun `第一条会话结束后第二条会话剪贴板仍可用`() {
+        val clipboard = FakeClipboardBackend().apply {
+            seq = 1
+            text = "host-1"
+        }
+        val host = rig(clipboardBackend = clipboard)
+        host.start()
+        val first = connect(host)
+        assertTrue(first.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+        first.startEchoLoop({ }, { })
+        assertTrue("第一条会话必须完成首轮剪贴板基线", clipboard.awaitSequenceCalls(1, 2_000))
+        first.close()
+        assertTrue("第一条会话必须收尾", await(host.listener.closed))
+
+        val before = clipboard.sequenceCalls
+        val second = connect(host)
+        assertTrue(second.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        val notices = CopyOnWriteArrayList<ClipboardMsg.Notice>()
+        val data = CopyOnWriteArrayList<ClipboardMsg.Data>()
+        second.onClipboardNotice = { notices += it }
+        second.onClipboardData = { data += it }
+        second.startEchoLoop({ }, { })
+        assertTrue(
+            "第二条会话必须重新轮询剪贴板",
+            clipboard.awaitSequenceCalls(before + 1, 2_000),
+        )
+        clipboard.setClipboard(2, "host-2")
+        assertTrue(
+            "第一条会话收尾不许关掉共享后端：第二条会话仍要能推通知",
+            waitUntil { notices.any { it.seq == 2L } },
+        )
+        val notice = notices.first { it.seq == 2L }
+        assertTrue("第二条会话通知必须带真实格式", notice.formats.contains(ClipboardMsg.Format.TEXT))
+        second.sendClipboard(
+            ClipboardMsg.get(ClipboardMsg.Get(seq = notice.seq, format = ClipboardMsg.Format.TEXT)),
+        )
+        assertTrue(
+            "第二条会话必须还能读出剪贴板内容",
+            waitUntil { data.any { it.seq == 2L && it.isFinal } },
+        )
+        val got = data.first { it.seq == 2L && it.isFinal }
+        assertEquals("host-2", got.text)
+        assertEquals("", got.errorCode)
+    }
+
+    @Test
+    fun `客户端推送的剪贴板内容写进宿主本机剪贴板且不误当输入`() {
+        val clipboard = FakeClipboardBackend().apply {
+            seq = 1
+            text = "host-old"
+        }
+        val host = rig(clipboardBackend = clipboard)
+        host.start()
+        val client = connect(host)
+        assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+        client.startEchoLoop({ }, { })
+
+        client.sendClipboard(
+            ClipboardMsg.notice(
+                ClipboardMsg.Notice(
+                    seq = 5,
+                    formats = listOf(ClipboardMsg.Format.TEXT),
+                    textBytes = 11,
+                ),
+            ),
+        )
+        client.sendClipboard(
+            ClipboardMsg.data(
+                ClipboardMsg.Data(
+                    seq = 5,
+                    format = ClipboardMsg.Format.TEXT,
+                    offset = 0,
+                    total = 11,
+                    isFinal = true,
+                    text = "from-client",
+                ),
+            ),
+        )
+        assertTrue(
+            "宿主必须把对端 clipboard_data 写进本机剪贴板",
+            waitUntil { clipboard.writes >= 1 },
+        )
+        assertTrue("剪贴板消息不许被误当成输入注入", host.sink.keys.isEmpty())
+    }
+
+    @Test
     fun `占位帧源接上后不崩、零帧、也不补黑帧`() {
-        val host = rig(extraFrames = NullFrameSource())
+        val host = HostRig(extraFrames = NullFrameSource()).also { rigs += it }
         host.start()
         val client = connect(host)
         assertTrue(client.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)

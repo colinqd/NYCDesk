@@ -1,10 +1,13 @@
 package com.nycdesk.app.net.host
 
 import com.nycdesk.app.media.MediaHeader
+import com.nycdesk.app.net.ClipboardBackend
+import com.nycdesk.app.net.ClipboardChannel
 import com.nycdesk.app.net.FrameReader
 import com.nycdesk.app.net.Framing
 import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.Base64
+import com.nycdesk.app.protocol.ClipboardMsg
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.long
 import com.nycdesk.app.protocol.str
@@ -55,6 +58,7 @@ class HostSession(
     private val frames: FrameSource,
     private val input: InputSink,
     private val listener: Listener,
+    private val clipboardBackend: ClipboardBackend? = null,
 ) {
 
     /**
@@ -191,6 +195,7 @@ class HostSession(
         }
         runCatching { frames.stop() }
         runCatching { input.releaseAll() }
+        runCatching { clipboardBackend?.close() }
     }
 
     /** 主控端要求降规格时转发给采集端；本层不缓存、不假装生效。 */
@@ -229,6 +234,29 @@ class HostSession(
         }
     }
 
+    private fun createClipboard(wire: Wire): ClipboardChannel {
+        var channelRef: ClipboardChannel? = null
+        val clipboard = ClipboardChannel(
+            backend = clipboardBackend,
+            onSend = { message -> wire.sendRawJson(message) },
+            onAssembled = { data ->
+                val applied = channelRef?.applyLocal(data) == true
+                android.util.Log.i(
+                    "nycdesk",
+                    "clipboard_apply format=${data.format.wire} ok=${if (applied) 1 else 0}",
+                )
+            },
+        )
+        channelRef = clipboard
+        // 剪贴板默认开启（用户 2026-12-27）：不设启用闸门，协议侧只保留观测日志。
+        android.util.Log.i("nycdesk", "clipboard_authorization=granted")
+        android.util.Log.i(
+            "nycdesk",
+            "clipboard=enabled backend=${if (clipboardBackend != null) "native" else "none"}",
+        )
+        return clipboard
+    }
+
     private fun serve(client: SSLSocket) {
         var claimed = false
         var connected = false
@@ -259,6 +287,7 @@ class HostSession(
                 deviceLabel = hello.deviceName.ifBlank { hello.deviceId.ifBlank { "一台设备" } },
                 platform = hello.platform,
             )
+            val clipboard = createClipboard(wire)
             writer = startWriter(wire, q)
             frames.start(
                 { frame -> if (sessionOpen) q.offer(frame) },
@@ -267,7 +296,7 @@ class HostSession(
                     closeClient()
                 },
             )
-            readLoop(wire)
+            readLoop(wire, clipboard)
             reason = sessionFailure ?: "对端断开了会话"
         } catch (e: Rejected) {
             reason = e.message ?: "连接被拒绝"
@@ -464,9 +493,12 @@ class HostSession(
 
     // ---------------- 会话控制消息 ----------------
 
-    private fun readLoop(wire: Wire) {
+    private enum class SessionMessageOutcome { Handled, EndSession, Unknown }
+
+    private fun readLoop(wire: Wire, clipboard: ClipboardChannel) {
         var unknownWarned = false
         while (sessionOpen && running) {
+            clipboard.poll(System.currentTimeMillis())
             val frame = try {
                 wire.read(READ_POLL_MS)
             } catch (e: EOFException) {
@@ -482,37 +514,74 @@ class HostSession(
             } catch (_: RuntimeException) {
                 continue
             }
-            val kind = root.str("kind")
-            if (kind != null) {
-                dispatchInput(frame, root)
-                continue
-            }
-            if (root["text"] != null && root["seq"] != null) {
-                dispatchInput(frame, root)
-                continue
-            }
-            if (isBye(root)) {
+            val outcome = dispatchSessionMessage(frame, root, wire, clipboard)
+            if (outcome == SessionMessageOutcome.EndSession) {
                 sessionFailure = null
                 return
             }
-            if (isCameraMessage(root)) {
-                handleCamera(root, wire)
-                continue
-            }
-            if (isAudioMessage(root)) {
-                handleAudio(root, wire)
-                continue
-            }
-            // 已知的"推送/请求但不改变被控状态"的消息：视频反馈、关键帧请求、可视区、
-            // 客户端 START。静默消费，不发错误——它们不是协议违规。
-            // session.grant 不在这张表里：输入租约整族已删除（2026-12-18，复审 R-14），
-            // 全仓没有生产者；真有老端发来就按「不认识的会话消息」回一条 VERSION_UNSUPPORTED，
-            // 那比假装认识它更诚实。
-            if (isIgnorableClientMessage(root)) continue
+            if (outcome == SessionMessageOutcome.Handled) continue
 
             if (!unknownWarned) {
                 unknownWarned = true
                 sendError(wire, "VERSION_UNSUPPORTED", "未知会话消息（已忽略）", fatal = false)
+            }
+        }
+    }
+
+    private fun dispatchSessionMessage(
+        frame: ByteArray,
+        root: Map<*, *>,
+        wire: Wire,
+        clipboard: ClipboardChannel,
+    ): SessionMessageOutcome {
+        val clipboardKind = ClipboardMsg.classify(root)
+        if (clipboardKind != null) {
+            handleClipboard(clipboardKind, root, clipboard)
+            return SessionMessageOutcome.Handled
+        }
+        if (root.str("kind") != null || (root["text"] != null && root["seq"] != null)) {
+            dispatchInput(frame, root)
+            return SessionMessageOutcome.Handled
+        }
+        if (isBye(root)) return SessionMessageOutcome.EndSession
+        if (isCameraMessage(root)) {
+            handleCamera(root, wire)
+            return SessionMessageOutcome.Handled
+        }
+        if (isAudioMessage(root)) {
+            handleAudio(root, wire)
+            return SessionMessageOutcome.Handled
+        }
+        // 已知的"推送/请求但不改变被控状态"的消息：视频反馈、关键帧请求、可视区、
+        // 客户端 START。静默消费，不发错误——它们不是协议违规。
+        // session.grant 不在这张表里：输入租约整族已删除（2026-12-18，复审 R-14），
+        // 全仓没有生产者；真有老端发来就按「不认识的会话消息」回一条 VERSION_UNSUPPORTED，
+        // 那比假装认识它更诚实。
+        if (isIgnorableClientMessage(root)) return SessionMessageOutcome.Handled
+        return SessionMessageOutcome.Unknown
+    }
+
+    private fun handleClipboard(kind: Int, root: Map<*, *>, channel: ClipboardChannel) {
+        when (kind) {
+            ClipboardMsg.CLIPBOARD -> {
+                val notice = ClipboardMsg.parseNotice(root) ?: return
+                channel.onNotice(notice)
+                android.util.Log.i(
+                    "nycdesk",
+                    "clipboard_notice seq=${notice.seq} formats=${notice.formats.map { it.wire }}",
+                )
+            }
+            ClipboardMsg.CLIPBOARD_GET -> {
+                val request = ClipboardMsg.parseGet(root) ?: return
+                channel.onGet(request)
+            }
+            ClipboardMsg.CLIPBOARD_DATA -> {
+                val data = ClipboardMsg.parseData(root) ?: return
+                android.util.Log.i(
+                    "nycdesk",
+                    "clipboard_data format=${data.format.wire} total=${data.total} err=${data.errorCode}",
+                )
+                channel.onData(data)
             }
         }
     }

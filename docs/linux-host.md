@@ -288,7 +288,7 @@ bash tools/test/e2e/linux_host_matrix_e2e.sh
 | 重连 | 主控端按住 Ctrl 时被 `kill -9`：宿主存活、第二会话收满 10 帧、`xev` 里那个 Ctrl 有按下也有抬起 |
 | 分辨率 | Xvfb 换成 1280x720：宿主存活、新会话帧是 1280x720、`x_norm=2500` 落在 (320,180)（注入也重开了） |
 | 音频 | WSL2 无 PulseAudio 且平台层返回 `pipewire_not_implemented` → 如实 `DEFERRED`，探测证据落盘 |
-| 剪贴板 | 协议里没有剪贴板消息（`protocol/schema` 命中 0 处）→ `DEFERRED` |
+| 剪贴板 | 协议已有 65–67（schema_rev 34）；Linux 后端为 `x11_not_implemented` 桩（`clipboard_stub_linux.cpp` 返回 NotSupported）→ 如实 `DEFERRED`；宿主默认开启（日志 `clipboard=enabled_no_backend backend=none`，2026-12-27 起无启用闸门） |
 
 **X server 重启不再带走宿主（2026-12-09，NYCD-194）**：Xvfb/显示服务消失时 Xlib 的默认
 IO 错误处理器是 `exit(1)`，宿主会当场退出（日志只有一行 `XIO: fatal IO error`），
