@@ -423,8 +423,7 @@ void main() {
       // remoteCursorBaked=true 是「画面里有光标所以藏本地」的前提；画面一关这个
       // 前提就不成立——再藏本地光标，盲控时屏幕上一个光标都没有。
       final MediaLanes lanes = MediaLanes();
-      final PageFixture page =
-          await pumpSessionPage(tester, media: lanes, remoteCursorBaked: true);
+      await pumpSessionPage(tester, media: lanes, remoteCursorBaked: true);
       await tester.tap(find.byKey(const Key('sessionMouseLock')));
       await tester.pump();
       final MouseRegion region = tester.widget<MouseRegion>(
