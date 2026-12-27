@@ -418,6 +418,26 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('关画面 + 锁定 + 远端已烘光标：本地光标仍可见（443 R3 medium 2）',
+        (WidgetTester tester) async {
+      // remoteCursorBaked=true 是「画面里有光标所以藏本地」的前提；画面一关这个
+      // 前提就不成立——再藏本地光标，盲控时屏幕上一个光标都没有。
+      final MediaLanes lanes = MediaLanes();
+      final PageFixture page =
+          await pumpSessionPage(tester, media: lanes, remoteCursorBaked: true);
+      await tester.tap(find.byKey(const Key('sessionMouseLock')));
+      await tester.pump();
+      final MouseRegion region = tester.widget<MouseRegion>(
+        find.descendant(
+          of: find.byKey(const Key('sessionVideoSurface')),
+          matching: find.byType(MouseRegion),
+        ),
+      );
+      expect(region.cursor, SystemMouseCursors.precise,
+          reason: '关画面后本地光标保持可见：盲控面不能一个光标都没有');
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('切走页签（visible=false）：退出捕获补 ReleaseAll 并解除鼠标锁定',
         (WidgetTester tester) async {
       final PageFixture page = await pumpSessionPage(tester);

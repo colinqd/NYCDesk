@@ -2251,7 +2251,13 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                         zoom: geometry.zoomFactor,
                         canPan: geometry.overflows,
                         locked: widget.mouseLocked,
-                        hideCursor: widget.mouseLocked && widget.remoteCursorBaked,
+                        // 关画面时本地光标必须可见（443 R3 medium 2）：画面没了，
+                        // 「远端把光标烘进了画面」的前提也不成立 —— 再藏本地光标，
+                        // 盲控时屏幕上一个光标都没有。
+                        hideCursor:
+                            widget.mouseLocked &&
+                            widget.remoteCursorBaked &&
+                            desktopOn,
                         onInput: emit,
                         onZoom:
                             (Offset at, double nextZoom) =>
