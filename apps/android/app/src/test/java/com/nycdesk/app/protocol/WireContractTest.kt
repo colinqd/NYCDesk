@@ -226,6 +226,9 @@ class WireContractTest {
         "session.lock_state.json" to "被控端上报的锁状态，Android 只解析",
         // schema_rev 32：起共享由被控端的锁屏事件触发，主控端从没发过请求 —— 只有解析方。
         "session.lock_share_state.json" to "被控端上报的锁屏画面共享状态，Android 只解析",
+        // schema_rev 36（NYCD-433 任务 B）：画面开关由 desktop_ui 的 lane 驱动（主控端→被控端），
+        // Android 主控端没有这个入口，只解析（双向消息里被控端方向是 PR-2 之后的事）。
+        "session.video_enable.json" to "画面开关，desktop_ui lane 驱动；Android 不发，只解析",
         // schema_rev 33（独立文件通道）：Android 已接入（NYCD-328 阶段三）。
         // hello / file_resume / file_task_control 三条已转成生产端（见 fileProducers）；
         // 剩下这三条是**被控端下发**，Android 只解析。

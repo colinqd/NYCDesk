@@ -94,11 +94,16 @@ void main() {
     await tester.pump();
 
     expectNoKey('sessionTexture');
-    expectNoKey('sessionVideoSurface');
     expectKey('sessionDesktopOff');
+    // 输入层不再跟着消失（NYCD-433 任务 B）：黑背板就是盲控面，
+    // 「点击会转发」在画面关着时依然是事实，不是 bug。
+    expectKey('sessionVideoSurface');
   });
 
-  testWidgets('关掉远程桌面后按键不再转发（键鼠转发跟随 lane）', (WidgetTester tester) async {
+  testWidgets('关掉远程桌面后按键照常转发（输入不跟随画面，NYCD-433 任务 B）', (
+    WidgetTester tester,
+  ) async {
+    final FakeVideoControlChannel video = FakeVideoControlChannel();
     final List<DesktopInputEvent> events = <DesktopInputEvent>[];
     await pumpSessionShellPage(
       tester,
@@ -107,30 +112,36 @@ void main() {
         events.add(event);
         return 0;
       },
+      videoChannel: video,
       pumps: 2,
     );
     // 夹具已经点过画面进入捕获态。
     await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
     await tester.pump();
     expect(events.where((DesktopInputEvent e) => e.kind == desktopInputKey), isNotEmpty,
-        reason: '前提：捕获态下按键确实会转发（否则下面的空集说明不了任何事）');
+        reason: '前提：捕获态下按键确实会转发（否则下面的非空集说明不了任何事）');
 
+    // 老语义（输入跟随 lane）在 2026-12-27 被任务 B 推翻：用户要的就是
+    // 「不开远程画面的前提下还能控制/传文件」。lane off 走 video_enable off，
+    // 键鼠与捕获态原样保留。
     await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
     await tester.pump();
-    await tester.pump();
+    expect(video.disables, 2,
+        reason: '关 lane 的真实动作是把开关走上通道（第一次是挂载时的初始同步 off，'
+            '这次是用户关 —— 443 medium 1：默认 lane off 也是路径）');
     events.clear();
 
     await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
     await tester.pump();
     expect(
       events.where((DesktopInputEvent e) => e.kind == desktopInputKey),
-      isEmpty,
-      reason: '远程桌面关了还往远端发按键，用户以为已经不看对面了',
+      isNotEmpty,
+      reason: '关画面不停键鼠：输入是会话的常驻能力（用户 12-10 默认开启原则）',
     );
     expect(
       find.byKey(const Key('sessionVideoSurface')),
-      findsNothing,
-      reason: '输入层不许留着：它的存在就意味着点击会转发',
+      findsOneWidget,
+      reason: '输入层常驻：黑背板就是盲控面',
     );
   });
 
@@ -296,5 +307,88 @@ void main() {
     // 一套真相（D-03 不变，家搬了）：面板不再留第二枚动作按钮。
     expectNoKey('controlPanelAudio');
     expectNoKey('controlPanelHostAudio');
+  });
+
+  // 任务 B（NYCD-433）的验收项：关画面 ≠ 停输入。lane off 的真实动作是
+  // video_enable off（被控端停采停编停发），本端的捕获态与键鼠转发照旧。
+  testWidgets('关画面不停键鼠：lane off 发 video_enable off，键照发、捕获不退', (
+    WidgetTester tester,
+  ) async {
+    final FakeVideoControlChannel video = FakeVideoControlChannel();
+    final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      onInput: (DesktopInputEvent event) {
+        events.add(event);
+        return 0;
+      },
+      videoChannel: video,
+      pumps: 2,
+    );
+    // 前置：lane 打开时已发过一次 on（幂等请求，被控端本来就开着）。
+    expect(video.enables, 1, reason: 'lane on 必须真的把开关走上通道（有判据的入口）');
+
+    await enterInputCapture(tester, events: events);
+    expectKey('sessionCaptureBadge');
+
+    // 用户点「远程桌面」关画面。
+    await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
+    await tester.pump();
+
+    expect(video.disables, 2,
+        reason: '关 lane = video_enable off（被控端停采停编停发）；'
+            '另一次是挂载时的初始同步 off（443 medium 1）');
+    expect(find.byKey(const Key('sessionDesktopOff')), findsOneWidget);
+
+    // 负对照：画面没了，键盘照发（捕获态没退）——这正是「不开画面也能控制」。
+    events.clear();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    await tester.pump();
+    expect(
+      events.where((DesktopInputEvent event) => event.kind == desktopInputKey),
+      isNotEmpty,
+      reason: '关画面之后物理键必须仍然外发（键鼠不归画面开关管）',
+    );
+    // 捕获态没有被连带退掉（批 1 之前这条路径会退捕获+解锁）。
+    expectKey('sessionCaptureBadge');
+  });
+
+  // 443 medium 1（任务 B 补判据）：默认 lane off 也是路径 —— 会话已在跑、用户没点
+  // 「远程桌面」时，被控端必须从第一拍就停（连接即发 video_enable off），而不是等
+  // 用户先开再关。detail 一起验（443 ⑨）：宿主日志靠它区分是谁关的画面。
+  testWidgets('初始 lane off：会话建立即发 video_enable off（含来源标记）', (
+    WidgetTester tester,
+  ) async {
+    final FakeVideoControlChannel video = FakeVideoControlChannel();
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      videoChannel: video,
+      openDesktop: false,
+    );
+    expect(video.enables, 0, reason: '没点过开关，不该有 on');
+    expect(video.disables, 1, reason: '连接即按当前 lane 状态同步一次 off（443 medium 1）');
+    expect(video.lastDetail, 'session start lane off',
+        reason: 'detail 进宿主日志，排障时区分是谁关的画面');
+  });
+
+  // 老 DLL（没有 video_enable 导出）：开关退回纯本地行为，不能崩、不能卡开关。
+  testWidgets('没有画面开关通道时：lane 照常开关（本地行为退回）', (WidgetTester tester) async {
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      enterCapture: false,
+      openDesktop: false,
+    );
+    await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
+    await tester.pump();
+    expect(find.byKey(const Key('sessionDesktopOff')), findsNothing,
+        reason: '没有通道时 lane 仍是本地开关（退回批 1 之前的行为）');
+    await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
+    await tester.pump();
+    expect(find.byKey(const Key('sessionDesktopOff')), findsOneWidget);
   });
 }

@@ -186,8 +186,10 @@ class HostVideoPipeline {
       media::RegionFilterConfig& active_filter_in,
       FaultBackoff& capture_backoff_in,
       FaultBackoff& encoder_backoff_in,
-      media::BitrateBudget& bitrate_budget_in)
+      media::BitrateBudget& bitrate_budget_in,
+      bool& video_enabled_in)
     :       config(config_in),
+      video_enabled(video_enabled_in),
       clock(clock_in),
       capture(capture_in),
       capture_degraded(capture_degraded_in),
@@ -354,6 +356,11 @@ class HostVideoPipeline {
   void NoteStall(std::uint64_t now_us);
 
   const HostConfig& config;
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：false = 这一拍整个跳过（不采、不编、
+  // 不发）。引用 RunHost 的状态——开关由 session.video_enable 的处理器写，泵在这边读；
+  // 同一线程先后执行，无需同步。恢复（重新 Init + 补 IDR）由 RunHost 的处理器做，
+  // 不在这里做：它要按锁屏共享的组合状态选路径（见 host_runner.cpp）。
+  bool& video_enabled;
   SteadyClock& clock;
   media::CaptureBackend*& capture;
   bool& capture_degraded;

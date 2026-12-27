@@ -1,0 +1,16 @@
+{
+  "message": "video_enable",
+  "namespace": "session",
+  "msg_id": 68,
+  "type": "VideoEnable",
+  "required": [
+    "enabled"
+  ],
+  "enum_fields": {},
+  "valid": {
+    "enabled": false
+  },
+  "empty_valid": null,
+  "missing": {},
+  "missing_key": "enabled"
+}

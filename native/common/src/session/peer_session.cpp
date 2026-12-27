@@ -517,6 +517,16 @@ Status PeerSession::SendAudioStart(const protocol::AudioStart& start) {
       "audio_start");
 }
 
+Status PeerSession::SendVideoEnable(const protocol::VideoEnable& request) {
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeVideoEnable(request);
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "video_enable");
+}
+
 Status PeerSession::SendAudioStop(const protocol::AudioStop& stop) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -1707,6 +1717,23 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       state.message = "this endpoint has no speaker-mute backend";
     }
     (void)SendHostAudioState(state);
+    return;
+  }
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：幂等的单边事实，没有应答消息 ——
+  // 收到就交给处理器（宿主侧据此停/起视频泵），没有 handler 的端（如主控端）
+  // 静默忽略即可，不值得为它造一条错误回包。
+  if (protocol::IsVideoEnableJson(root)) {
+    protocol::VideoEnable request{};
+    if (!protocol::DecodeVideoEnable(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (video_enable_handler_) {
+      try {
+        video_enable_handler_(request);
+      } catch (...) {
+      }
+    }
     return;
   }
   // 会话控制族（schema_rev 12）：lock_screen / privacy_screen。

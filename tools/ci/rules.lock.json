@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "bcb57de2d1ae2c36",
-          "value": 30750,
-          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
+          "digest": "e86444bc1a38f423",
+          "value": 30796,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "abs_headroom": {
-          "digest": "2452984f72ef1195",
-          "value": 328,
-          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
+          "digest": "0fecf9247f3ddc84",
+          "value": 156,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "6f17e6e83818aaa9",
-          "value": 30422,
-          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
+          "digest": "86b6b690d8ede508",
+          "value": 30640,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "files": {
-          "digest": "2ace3763af339e1b",
-          "value": 1447,
-          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
+          "digest": "57c03210be824f7a",
+          "value": 1448,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "fabbc4b8684d6762",
-          "value": "cd36523da545e25c5470ebac050ed078c0d0f339109fc225cfb7a7650078f22e",
-          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
+          "digest": "a0a57576d803211b",
+          "value": "ca4eb10ad35cc73e74354fd84d09d7af82a914234e70c4cec9aed3188c9cf6ed",
+          "why": "合并前基线收口（443 建议）：在 head 9618f8b88 上重签 dup 基线与 rules.lock——上一个测试提交改了 input_digest；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "d7cb9414438232af",
-          "value": 2049984,
-          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
+          "digest": "55dc3a1917ef0c04",
+          "value": 2053090,
+          "why": "合并前基线收口（443 建议）：在 head 9618f8b88 上重签 dup 基线与 rules.lock——上一个测试提交改了 input_digest；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -424,9 +424,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "contract.schema_rev_max": {
-          "digest": "9f14025af0065b30",
-          "value": 35,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "76a50887d8f1c2e9",
+          "value": 36,
+          "why": "schema_rev_max 35→36 随 schema_rev 36 走（NYCD-433 任务 B：video_enable(68, both)+AudioSource/AudioEndpoint+audio_start.source/AudioDevice.endpoint；老对端回 VERSION_UNSUPPORTED 非致命会话继续；dup/boundary/metrics 阈值本轮一个都没动）"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

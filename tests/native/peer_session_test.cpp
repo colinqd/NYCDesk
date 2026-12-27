@@ -120,6 +120,57 @@ std::vector<std::uint8_t> TakeBytes(PeerSession& session, const std::string& dir
 
 // 远程解锁的口令在**三份内存**里都必须被抹掉：request.password、json 解析树、wire 缓冲。
 // wire 缓冲是这里能直接观察的一份：报文处理完之后，原来那段字节里不该再出现口令。
+// 画面开关（schema_rev 36，NYCD-433 任务 B）：线上一条 video_enable 要能被对端
+// 收到并交给处理器 —— 「关画面不停键鼠」的入口在这条 wire 上，wire 不通什么都谈不上。
+TEST(peer_session_video_enable_roundtrip_reaches_handler) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int seen = 0;
+  bool seen_enabled = true;
+  std::string seen_detail;
+  session.SetVideoEnableHandler([&](const protocol::VideoEnable& request) {
+    ++seen;
+    seen_enabled = request.enabled;
+    seen_detail = request.detail;
+  });
+
+  protocol::VideoEnable request{};
+  request.enabled = false;
+  request.detail = "session lane off";
+  const std::string body = protocol::EncodeVideoEnable(request);
+  std::vector<std::uint8_t> packet(body.begin(), body.end());
+  session.HandlePacket(packet, 0);
+  CHECK_EQ(seen, 1);
+  CHECK(!seen_enabled);
+  CHECK_EQ(seen_detail, "session lane off");
+}
+
+// 没有 handler 的端（主控端）收到 video_enable 必须静默忽略：不能当成未知消息回
+// 错误、更不能关会话 —— 双向消息里「对面不认识」不等于「对面报错」。
+TEST(peer_session_video_enable_without_handler_is_ignored) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  protocol::VideoEnable request{};
+  request.enabled = false;
+  const std::string body = protocol::EncodeVideoEnable(request);
+  std::vector<std::uint8_t> packet(body.begin(), body.end());
+  session.HandlePacket(packet, 0);
+  // 只断言「会话活着」抓不住走错分支的情形：如果这条被当成未知消息回了
+  // VERSION_UNSUPPORTED，phase 照样是 Active。所以把「没被当未知消息」也钉住。
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{0});
+}
+
 TEST(peer_session_unlock_wipes_password_from_wire_bytes) {
   FakeClock clock;
   ConnectedPair pair = MakePair(clock);

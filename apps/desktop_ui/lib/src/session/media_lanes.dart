@@ -14,10 +14,14 @@ import '../../protocol/gen/errors_gen.dart';
 
 /// 两路开关。每路只表达一件事（硬约束：界面上不许有两个按钮表达同一件事）：
 ///   * camera  = 看对端摄像头（协议 camera_start / camera_stop）；
-///   * desktop = 看对端桌面画面 + 键鼠/文本转发（关掉即停止画面与输入）。
+///   * desktop = 看对端桌面画面。开关走 video_enable（schema_rev 36，NYCD-433
+///     任务 B）：关 = 被控端**全链路停采**（采屏/编码/发送全停；锁屏共享也不起
+///     助手、不 Init 共享段——443 拍板），**键鼠照常**——「不开画面也能控制」
+///     是任务 B 的验收项，输入是会话的常驻能力，不跟着画面走。会话建立/重连
+///     时页面按当前 lane 状态补发一次（默认 off → 连接即发 off，443 medium 1）。
 ///
-/// 声音与静音不走这里：它们的唯一入口在控制面板（AudioController / HostAudioController，
-/// D-03），工具栏不画这两路，也不在 lane 状态机里留空实现。
+/// 声音与静音不走这里（NYCD-433 批 1 起：它们的真入口在常驻工具条，面板只留读数；
+/// AudioController / HostAudioController 是同一套真相），lane 状态机里也没有空实现。
 enum MediaLane { camera, desktop }
 
 enum MediaLanePhase { off, starting, on, failed }

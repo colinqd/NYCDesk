@@ -1278,6 +1278,24 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         }
       }
     }
+    // 画面开关（schema_rev 36，NYCD-433 任务 B）：会话页 lane 驱动，UI 线程登记、
+    // 会话线程发出；忙就挂回去下一拍重发最新值。video_enable 没有应答消息 ——
+    // 「对端收到了吗」由这条连接自己保证（发了 = 走了会话通道）。
+    if (config.video_enable_control != nullptr) {
+      bool enable_request = true;
+      std::string enable_detail;
+      if (config.video_enable_control->TakePending(&enable_request, &enable_detail)) {
+        protocol::VideoEnable message{};
+        message.enabled = enable_request;
+        message.detail = enable_detail;
+        if (IsOk(session.SendVideoEnable(message))) {
+          std::printf("video_enable_sent enabled=%d\n", enable_request ? 1 : 0);
+          std::fflush(stdout);
+        } else {
+          config.video_enable_control->MarkPending();
+        }
+      }
+    }
     if (config.camera_control != nullptr) {
     // 摄像头由 UI 按钮驱动：这里只把请求送出去。发不出去（通道忙）就挂回去，
     // 下一拍重发最新值 —— 与切屏同一条纪律，不在这里死等。

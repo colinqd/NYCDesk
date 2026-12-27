@@ -20,6 +20,7 @@ class PlatformGateways {
     this.fileTransfer,
     this.camera,
     this.audioChannel,
+    this.videoChannel,
     this.hostAudioChannel,
     this.clipboardChannel,
     this.manifestVerifier,
@@ -42,6 +43,9 @@ class PlatformGateways {
   /// 声音通道（v1.22）：本机播放后端 + audio_* 导出都在时为非 null。
   /// null = 本版本没有声音能力（Linux 桌面壳 / 老 DLL），界面不显示入口。
   final AudioChannel? audioChannel;
+
+  /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）。老 DLL 为 null（lane 退回本地行为）。
+  final VideoControlChannel? videoChannel;
 
   /// 被控端外放静音通道（v1.22）。与声音通道**独立**：本端没有播放设备照样能请对端静音。
   final HostAudioChannel? hostAudioChannel;
@@ -77,6 +81,7 @@ PlatformGateways createPlatformGateways({String? libraryName}) {
     camera: FfiCameraGateway(channel: native),
     // 声音与静音各是一条独立能力：没有导出（老 DLL）就没有入口。
     audioChannel: native,
+    videoChannel: native,
     hostAudioChannel: native,
     clipboardChannel: native,
     manifestVerifier: native.manifestVerifier,

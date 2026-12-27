@@ -429,6 +429,7 @@ Future<void> main(List<String> args) async {
     fileTransfer: platform.fileTransfer,
     camera: platform.camera,
     audioChannel: platform.audioChannel,
+    videoChannel: platform.videoChannel,
     hostAudioChannel: platform.hostAudioChannel,
     clipboardChannel: platform.clipboardChannel,
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
@@ -510,6 +511,7 @@ class NycDeskApp extends StatelessWidget {
     this.fileTransfer,
     this.camera,
     this.audioChannel,
+    this.videoChannel,
     this.hostAudioChannel,
     this.clipboardChannel,
   });
@@ -529,6 +531,9 @@ class NycDeskApp extends StatelessWidget {
 
   /// 声音与被控端外放静音通道（v1.22）。null = 本版本没有这条能力。
   final AudioChannel? audioChannel;
+
+  /// 画面开关通道（NYCD-433 任务 B），透传给壳 → 会话页。
+  final VideoControlChannel? videoChannel;
 
   /// 剪贴板通道（v1.27，schema_rev 34）。null = 老 DLL 没有这组导出，界面不显示剪贴板区。
   final ClipboardChannel? clipboardChannel;
@@ -606,6 +611,7 @@ class NycDeskApp extends StatelessWidget {
               fileTransfer: fileTransfer,
               camera: camera,
               audioChannel: audioChannel,
+              videoChannel: videoChannel,
               hostAudioChannel: hostAudioChannel,
               clipboardChannel: clipboardChannel,
               endpointStore: endpointStore,
@@ -626,6 +632,7 @@ class NycDeskApp extends StatelessWidget {
               fileTransfer: fileTransfer,
               camera: camera,
               audioChannel: audioChannel,
+              videoChannel: videoChannel,
               hostAudioChannel: hostAudioChannel,
               clipboardChannel: clipboardChannel,
               controlled: session,

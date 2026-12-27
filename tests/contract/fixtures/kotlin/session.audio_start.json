@@ -4,7 +4,16 @@
   "msg_id": 39,
   "type": "AudioStart",
   "required": [],
-  "enum_fields": {},
+  "enum_fields": {
+    "source": {
+      "enum": "AudioSource",
+      "wire": [
+        "Mic",
+        "Loopback"
+      ],
+      "value": "Mic"
+    }
+  },
   "valid": {},
   "empty_valid": null,
   "missing": null,

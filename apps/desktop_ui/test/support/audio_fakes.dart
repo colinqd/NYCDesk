@@ -54,6 +54,23 @@ class FakeAudioChannel implements AudioChannel {
   Stream<AudioStateEvent> get audioStateEvents => _states.stream;
 }
 
+/// 画面开关通道的测试假实现（schema_rev 36，NYCD-433 任务 B）。
+/// 只记录调用；video_enable 没有应答消息，无可回放的状态。
+class FakeVideoControlChannel implements VideoControlChannel {
+  int enables = 0;
+  int disables = 0;
+  bool? lastEnabled;
+  String? lastDetail;
+
+  @override
+  int videoEnable({required bool enabled, String detail = ''}) {
+    enabled ? enables++ : disables++;
+    lastEnabled = enabled;
+    lastDetail = detail;
+    return nycdeskOk;
+  }
+}
+
 class FakeHostAudioChannel implements HostAudioChannel {
   FakeHostAudioChannel({
     this.hostAudioSupported = true,

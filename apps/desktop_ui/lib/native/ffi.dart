@@ -599,6 +599,8 @@ typedef _CameraStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, 
 typedef _CameraStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskCameraStatus>);
 typedef _CameraStatusDart = int Function(Pointer<Void>, Pointer<NycdeskCameraStatus>);
 
+typedef _VideoEnableNative = Int32 Function(Pointer<Void>, Int32, Pointer<Utf8>);
+typedef _VideoEnableDart = int Function(Pointer<Void>, int, Pointer<Utf8>);
 typedef _AudioStartNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32);
 typedef _AudioStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int);
 
@@ -912,6 +914,7 @@ class NycdeskFfi {
   // v1.22 声音与静音；老 DLL 没有这些导出 → null（界面不显示入口）。
   _Int32InstanceDart? _audioAvailable;
   _AudioStartDart? _audioStart;
+  _VideoEnableDart? _videoEnable;
   _Int32InstanceDart? _audioStop;
   _AudioStatusDart? _audioStatus;
   _CharPtrInstanceDart? _audioMessage;
@@ -1175,6 +1178,16 @@ class NycdeskFfi {
       _hostAudioSetMute = null;
       _hostAudioStatus = null;
       _hostAudioMessage = null;
+    }
+    // v1.29 画面开关（schema_rev 36，NYCD-433 任务 B）：**单独一组 try** —— v1.28 的
+    // 教训（本文件 transfer v1.28 组的注释）：同一个 try 里缺一个符号会整组作废。
+    // 老 DLL 没有 nycdesk_video_enable 时只让画面开关退回本地行为，声音/静音不受牵连。
+    _videoEnable = null;
+    try {
+      _videoEnable = _library
+          .lookupFunction<_VideoEnableNative, _VideoEnableDart>('nycdesk_video_enable');
+    } on Object {
+      _videoEnable = null;
     }
     try {
       _transferAvailable = _library.lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
@@ -1864,6 +1877,18 @@ class NycdeskFfi {
   int hostAudioAvailable(Pointer<Void> instance) {
     final _Int32InstanceDart? bind = _hostAudioAvailable;
     return bind == null ? 0 : bind(instance);
+  }
+
+  /// 画面开关（schema_rev 36，NYCD-433 任务 B）。返回 nycdeskOk = 已入队。
+  int videoEnable(Pointer<Void> instance, {required bool enabled, String detail = ''}) {
+    final _VideoEnableDart? bind = _videoEnable;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> detailPtr = detail.toNativeUtf8(allocator: arena);
+      return bind(instance, enabled ? 1 : 0, detailPtr);
+    });
   }
 
   int hostAudioSetMute(Pointer<Void> instance, {required bool muted}) {

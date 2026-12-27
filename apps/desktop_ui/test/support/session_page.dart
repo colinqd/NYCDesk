@@ -64,6 +64,7 @@ Future<void> pumpSessionShellPage(
   FileManagerWindowLauncher? fileManagerLauncher,
   AudioChannel? audioChannel,
   HostAudioChannel? hostAudioChannel,
+  VideoControlChannel? videoChannel,
   int pumps = 1,
   bool openDesktop = true,
   bool enterCapture = true,
@@ -86,6 +87,7 @@ Future<void> pumpSessionShellPage(
       media: media ?? MediaLanes(),
       audioChannel: audioChannel,
       hostAudioChannel: hostAudioChannel,
+      videoChannel: videoChannel,
     ),
   ));
   for (int index = 0; index < pumps; ++index) {

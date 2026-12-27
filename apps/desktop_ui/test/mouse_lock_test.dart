@@ -9,6 +9,7 @@ import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/relative_pointer.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
+import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 import 'package:nycdesk_desktop_ui/src/session/mouse_lock.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 import 'support/expect_keys.dart';
@@ -403,6 +404,39 @@ void main() {
       expectNoKey('sessionMouseLock');
     });
 
+    testWidgets('关画面（lane off）后锁定入口仍在，矩形照常上报（443 medium 5）',
+        (WidgetTester tester) async {
+      final MediaLanes lanes = MediaLanes();
+      final PageFixture page = await pumpSessionPage(tester, media: lanes);
+      // 不点「远程桌面」：lane 停在默认 off（黑背板盲控面）。
+      expect(find.byKey(const Key('sessionMouseLock')), findsOneWidget,
+          reason: '锁定是输入侧能力：关画面后唯一解锁入口不能跟着画面一起消失');
+      await tester.tap(find.byKey(const Key('sessionMouseLock')));
+      await tester.pump();
+      expect(page.clip.lastRect, isNotNull,
+          reason: '没有画面也要上报表面矩形（几何缺省回退），否则窗口挪动后夹在旧矩形');
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('关画面 + 锁定 + 远端已烘光标：本地光标仍可见（443 R3 medium 2）',
+        (WidgetTester tester) async {
+      // remoteCursorBaked=true 是「画面里有光标所以藏本地」的前提；画面一关这个
+      // 前提就不成立——再藏本地光标，盲控时屏幕上一个光标都没有。
+      final MediaLanes lanes = MediaLanes();
+      await pumpSessionPage(tester, media: lanes, remoteCursorBaked: true);
+      await tester.tap(find.byKey(const Key('sessionMouseLock')));
+      await tester.pump();
+      final MouseRegion region = tester.widget<MouseRegion>(
+        find.descendant(
+          of: find.byKey(const Key('sessionVideoSurface')),
+          matching: find.byType(MouseRegion),
+        ),
+      );
+      expect(region.cursor, SystemMouseCursors.precise,
+          reason: '关画面后本地光标保持可见：盲控面不能一个光标都没有');
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('切走页签（visible=false）：退出捕获补 ReleaseAll 并解除鼠标锁定',
         (WidgetTester tester) async {
       final PageFixture page = await pumpSessionPage(tester);
@@ -512,7 +546,12 @@ class PageFixture {
   final List<DesktopInputEvent> events;
 
   /// 重建成「会话已结束」（enableInput: false）或「预览」（withNative: false）。
-  Widget build({bool enableInput = true, bool withNative = true, bool visible = true}) =>
+  Widget build({
+    bool enableInput = true,
+    bool withNative = true,
+    bool visible = true,
+    MediaLanes? media,
+  }) =>
       MaterialApp(
         home: SessionShellPage(
           session: liveSession(),
@@ -529,6 +568,7 @@ class PageFixture {
               ? const SessionLiveState(remoteCursorBaked: true)
               : null,
           visible: visible,
+          media: media,
         ),
       );
 }
@@ -538,13 +578,14 @@ Future<PageFixture> pumpSessionPage(
   bool withNative = true,
   double dpr = 1.0,
   bool remoteCursorBaked = false,
+  MediaLanes? media,
 }) async {
   tester.view.devicePixelRatio = dpr;
   tester.view.physicalSize = const Size(1280, 1600);
   addTearDown(tester.view.reset);
   final PageFixture page = PageFixture(FakeCursorClip(), FakeTransport(),
       <DesktopInputEvent>[], remoteCursorBaked: remoteCursorBaked);
-  await tester.pumpWidget(page.build(withNative: withNative));
+  await tester.pumpWidget(page.build(withNative: withNative, media: media));
   await tester.pump();
   // 键盘只在捕获态里进画面（点一下画面 = 用户把键盘交给远端）。锁定入口的 Esc
   // 走的是同一条键盘通道，所以夹具必须先建出捕获态，否则测的是「没有焦点的页面

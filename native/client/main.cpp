@@ -166,6 +166,9 @@ void PrintUsage() {
       "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
       "  --receive-sec <N>      按时长收视频（长稳用；0 = 不限，默认 0），到点打印 video_rx 退出\n"
       "  --stats-interval <sec> 每 N 秒打印一行 video_progress（长稳采样用；0 = 不打，默认 0）\n"
+      "  --video-off-at <sec>   会话开始第 N 秒发 session.video_enable off（0 = 不发；\n"
+      "                         NYCD-433 任务 B 真机判据用）\n"
+      "  --video-on-again-at <sec> 第 N 秒再发 on 恢复（须与 --video-off-at 搭配且晚于它）\n"
       "  --max-recv-kbps <kbps> 弱网复现：按这个速率读 socket（真回压；0 = 不限，默认 0）\n"
       "  --no-video-feedback    不发 video_feedback（模拟老客户端：被控端回落固定码率）\n"
       "  --camera               请求被控端打开摄像头（第二路流 stream_id=1）\n"
@@ -760,6 +763,12 @@ int main(int argc, char** argv) {
   // 打洞 STUN（NYCD-166）：缺省链见 BuildStunCandidates；只在 --via-signaling 下有效。
   char stun_host[64] = {0};
   std::uint16_t stun_port = 0;
+  // 真机判据用（NYCD-433 任务 B ③）：会话开始后第 N 秒发 video_enable off / on。
+  // 0 = 不发。计时起点是计时线程被拉起的时刻，配对耗时会整体后移 —— 实际生效
+  // 时刻以两侧日志的 video_timer / video_enable 行为准，这里不做对表补偿。
+  std::uint32_t video_off_at_sec = 0;
+  std::uint32_t video_on_again_at_sec = 0;
+  std::thread video_timer;
 
   for (int index = 1; index < argc; ++index) {
     const char* flag = argv[index];
@@ -949,6 +958,14 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--stats-interval") == 0 && index + 1 < argc) {
       config.stats_interval_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--video-off-at") == 0 && index + 1 < argc) {
+      video_off_at_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--video-on-again-at") == 0 && index + 1 < argc) {
+      video_on_again_at_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
     // ---- 摄像头（schema_rev 21 的第二路流）：CLI 一侧的验收入口 ----
@@ -1527,6 +1544,33 @@ int main(int argc, char** argv) {
                                     3000ull;
     config.receive_sec = static_cast<std::uint32_t>((budget_ms + 999ull) / 1000ull);
   }
+  // 画面开关计时（连接之前就把非法参数拒掉，与 --viewport 同一条纪律）。
+  if (video_on_again_at_sec != 0 && video_off_at_sec == 0) {
+    std::fprintf(stderr, "--video-on-again-at 必须与 --video-off-at 搭配\n");
+    return 2;
+  }
+  if (video_on_again_at_sec != 0 && video_on_again_at_sec <= video_off_at_sec) {
+    std::fprintf(stderr, "--video-on-again-at 必须晚于 --video-off-at\n");
+    return 2;
+  }
+  if (video_off_at_sec != 0) {
+    // 会话主循环每拍 TakePending 送出（client_runner），这里只按表登记意图。
+    // 计时线程 join 在 main 末尾 —— 寿命覆盖整场会话（含中继回落重跑），不 detached。
+    config.video_enable_control = std::make_shared<nycdesk::session::VideoEnableControl>();
+    video_timer = std::thread([control = config.video_enable_control, off_at = video_off_at_sec,
+                               on_again_at = video_on_again_at_sec]() {
+      std::this_thread::sleep_for(std::chrono::seconds(off_at));
+      control->Set(false, "cli --video-off-at");
+      std::printf("video_timer off at=%us\n", off_at);
+      std::fflush(stdout);
+      if (on_again_at != 0) {
+        std::this_thread::sleep_for(std::chrono::seconds(on_again_at - off_at));
+        control->Set(true, "cli --video-on-again-at");
+        std::printf("video_timer on at=%us\n", on_again_at);
+        std::fflush(stdout);
+      }
+    });
+  }
   config.cursor_client = &cursor_client;
   auto run_session = [&]() -> Status {
     configure_udp_punch();
@@ -1594,6 +1638,9 @@ int main(int argc, char** argv) {
   if (attempt > 1) {
     std::printf("relay_reauth role=viewer attempts=%u status=%s\n", attempt, nycdesk::StatusName(status));
     std::fflush(stdout);
+  }
+  if (video_timer.joinable()) {
+    video_timer.join();
   }
   return nycdesk::IsOk(status) ? 0 : 1;
 }

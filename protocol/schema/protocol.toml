@@ -375,7 +375,30 @@ protocol_version = 2
 # 为什么不是破坏性变更：纯新增消息/枚举；老主控端不发 59..64，老被控端收到它们走
 #   "未知消息"分支并回 VERSION_UNSUPPORTED，会话继续；老被控端不发 file_channel，
 #   主控端按"没有独立通道"处理，退回 rev 21 的会话内文件族（行为逐字节不变）。
-schema_rev = "35"
+#
+# schema_rev 36（画面开关 + 音频源，NYCD-433 任务 B）：新增 session.video_enable(68)；
+#   audio_start 增加 source；AudioDevice 增加 endpoint。
+# 为什么画面开关声明成双向（而不是 client_to_server）：任务 B 的用户需求是
+#   「不开远程画面的前提下仍能控制/传文件」——主控端关画面是主路径；双向互控（阶段 2）
+#   里被控端同样可能要主动停掉自己这一路视频。**PR-1 只实现主控端→被控端**：
+#   被控端有 handler 与泵门；主控端（client 侧）没有 handler，收到按"没有处理器的
+#   已注册消息"静默忽略（443 ⑪：别把注释写成"两方向已通用"误导下一批）。
+# 为什么是新增消息而不是 session.config 的一个字段：config 的语义是"重协商参数表"
+#   （fps/码率），开关画面不是参数，是**这一路要不要存在**；塞进 config 会让"config
+#   改参数触发重配"与"开关画面触发停泵"两条状态机搅在一起。
+# 为什么 AudioDevice 要 endpoint 字段：任务 B 的第二个缺口（把被控端扬声器的声音
+#   转发到主控端）采集的是**渲染端点**（WASAPI loopback）；audio_list 原来只报采集
+#   端点，主控端无从分辨"这一条是麦克风还是扬声器"。缺省 capture —— rev 35 及更早
+#   的列表全是麦克风，旧对端不带该字段时按原语义解释。
+# 为什么 audio_start 的 source 用枚举而不是复用 endpoint 字段名：请求说的是"我要哪种
+#   采集"（mic / loopback），设备报的是"这台设备是什么"（capture / render）——两个
+#   词表刻意不同名，防止把请求值直接当设备属性写回去。
+# 为什么不是破坏性变更：纯新增消息/枚举/可选字段；老主控端不发 68，老被控端收到
+#   video_enable 回 VERSION_UNSUPPORTED（非致命，不回 BYE，会话继续）。缺省枚举值的
+#   兼容性口径（443 ⑧）：**解码方向**逐字节不变（老对端发出的 audio_start/audio_list
+#   不带新键，新端按 Mic/Capture 解释）；**编码方向**新端会多写一个缺省字段
+#   （source=Mic / endpoint=Capture），老对端忽略未知键——兼容，但不是"逐字节不变"。
+schema_rev = "36"
 generator_version = "1"
 
 [constants]
@@ -505,13 +528,23 @@ CursorFallbackReason = ["IdleTimeout", "SendFailed"]
 # schema_rev 21（被控端摄像头）：相机这一路的状态。**不能**叫 CameraState —— 那已经是
 # session.camera_state 的 struct 名，同名 enum 会让 C++ 生成物直接冲突。
 CameraStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
-
 # schema_rev 24（被控端麦克风）：音频这一路的状态。取值与 CameraStreamState 同名但**是另一
 # 个枚举**——两条流的同意开关不同（--allow-audio / --allow-camera），状态机也各自独立，
 # 合成一个枚举会让「摄像头 denied」和「麦克风 denied」在主控端分不清。
 # 线上判别**不能**靠 audio_id：它可缺省（denied / 无设备时生成器不写空串），
 # 判别键是 sample_rate（只有 audio_state 带它），见 protocol_dispatch.hpp。
 AudioStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
+
+# schema_rev 36（NYCD-433 任务 B）：音频采集的**源**与设备的**端点类型**。
+# AudioSource 是 audio_start 请求的词表：mic = 被控端麦克风（既有行为）；
+# loopback = 被控端扬声器的 WASAPI 回采（任务 B 第二个缺口，PR-2 消费）。
+# 零值 Mic 是既有行为那一侧（解码方向）：老对端发出的 audio_start 不带该字段，
+# 新端按麦克风解释 —— 老对端的字节一个都不用变。新端发出去的请求会多写 source=Mic，
+# 老对端忽略未知键（兼容，但不是逐字节不变，见 rev 36 总注）。
+AudioSource = ["Mic", "Loopback"]
+# AudioEndpoint 是 AudioDevice（audio_list 的行）的词表：capture = 采集端点（麦克风类）；
+# render = 渲染端点（扬声器类，loopback 采集的源）。零值 Capture 同样是既有语义那一侧。
+AudioEndpoint = ["Capture", "Render"]
 
 # schema_rev 29（COL-255，被控端外放静音）：主控端请求哪个方向。两个取值即"静音/取消静音"，
 # 零值 Mute 是**安全的一侧**（反序列化拿到一条没说清方向的消息时，把对方静音比替对方开外放安全）。
@@ -642,6 +675,10 @@ name = { type = "string", doc = "人类可读设备名（缺失时主控端显�
 # 默认设备单独一位而不是「排在第一个」：WASAPI 的默认设备会随用户插拔耳机而变，
 # 「第一台」只是枚举顺序，两者不是一回事；主控端不指定设备时应跟随系统默认。
 is_default = { type = "bool", doc = "是否为系统默认采集设备（缺省 false）" }
+# schema_rev 36（NYCD-433 任务 B）：这台设备是哪类端点。capture = 麦克风类（audio_start
+# source=Mic 的目标）；render = 扬声器类（source=Loopback 的目标，WASAPI 回采）。
+# 缺省 capture：rev 35 及更早的列表全是麦克风，旧被控端不带该字段时按原语义解释。
+endpoint = { type = "enum:AudioEndpoint", doc = "端点类型：capture（麦克风类）/ render（扬声器类，loopback 的源）；缺省 capture" }
 
 [struct.FileEntry]
 doc = "远端目录里的一条（schema_rev 30，NYCD-234）：名字 + 大小 + 是不是目录"
@@ -1797,6 +1834,9 @@ doc = "AUDIO_START：请被控端开始采集并推送麦克风音频（是否�
 audio_id = { type = "string", doc = "目标设备（取自 audio_list；缺省/空串 = 系统默认设备）" }
 # 期望码率（kbps，缺省 64）。被控端夹到 32..128 并如实回报实际值。
 kbps = { type = "u32", doc = "期望码率（缺省 64；被控端夹到 32..128）" }
+# schema_rev 36（NYCD-433 任务 B）：采哪个源。mic = 被控端麦克风（缺省，既有行为）；
+# loopback = 被控端扬声器回采（PR-2 消费）。schema 只进位一次，本 PR 不接 loopback 实现。
+source = { type = "enum:AudioSource", doc = "采集源：mic（被控端麦克风，缺省）/ loopback（被控端扬声器回采）" }
 
 [session.audio_stop]
 id = 40
@@ -2424,6 +2464,33 @@ files = { type = "list<string>", doc = "Files 格式的路径表（浏览根相�
 #   CLIPBOARD_TOO_LARGE   = 超过上限（改用文件传输）
 error_code = { type = "string", doc = "失败时的错误码；成功时缺省" }
 message = { type = "string", doc = "失败时的人类可读原因（不含路径与内容）" }
+
+# ---------------------------------------------------------------------------
+# 画面开关（schema_rev 36，NYCD-433 任务 B）：id 68。
+#
+# 为什么这条消息是任务 B 的第一块砖：用户的需求原话是「主要针对不开远程画面的
+# 前提下，可以开关远程的摄像头、mic、扬声器和进行文件传输」。此前的画面只有
+# **本地隐藏**（主控端不挂纹理视图），被控端照采照编照发——CPU 与带宽一分没省。
+# video_enable 把"这一路要不要存在"变成两端共享的事实：关 = 被控端停采停编停发
+# （泵门在 common），开 = 恢复并补关键帧（对端解码器在断流后需要 IDR 才能接上）。
+#
+# 输入**不在**这条消息的射程里：关画面不停键鼠是本任务的验收项（负对照用例钉着），
+# 也是用户 12-10 的默认开启原则（输入是会话的常驻能力，画面才是可开关的一路）。
+#
+# 为什么判别键是 enabled：线上判别靠"有哪些键"（与 camera_state 同一形态），bool
+# required 恒写出，取值唯一，新旧两端都不会解释错。
+# ---------------------------------------------------------------------------
+
+[session.video_enable]
+id = 68
+direction = "both"
+encoding = "json"
+doc = "VIDEO_ENABLE：画面这一路的开关（关 = 被控端停采/停编/停发；开 = 恢复并补关键帧）"
+
+[session.video_enable.fields]
+enabled = { type = "bool", required = true, doc = "true = 恢复画面；false = 停止画面（不影响键鼠与文件）" }
+# 人类可读原因（仅日志）：谁关的、为什么关。主控端关画面时写 lane，被控端本机动作时写场景。
+detail = { type = "string", doc = "开关原因（人类可读；仅日志用途）" }
 
 # ---------------------------------------------------------------------------
 # 媒体包头：固定 20 字节，小端序，offset 连续（0/1/2/4/8/10/12/16/17/18）

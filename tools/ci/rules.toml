@@ -305,7 +305,16 @@ manifest = "protocol/gen/manifest.json"
 #   file_move.mode 由 required 改为请求可省略（应答仍由宿主填写）。两处都是解码宽容化，
 #   没有新增消息/改 wire 类型，老对端旧形态仍可解码。上限**随 schema 走**，不是质量线：
 #   dup / boundary / metrics 的阈值本轮一个都没动。
-schema_rev_max = 35
+# 36（NYCD-433 任务 B，2026-12-27）：新增会话消息 video_enable(68，both：enabled+detail)
+#   与枚举 AudioSource / AudioEndpoint；audio_start 加 source（缺省 Mic）、AudioDevice 加
+#   endpoint（缺省 Capture）。video_enable 是画面这一路的开关——关=被控端全链路停采
+#   （采屏/编码/发送全停，锁屏共享也不起助手），开=恢复采集并补关键帧；输入不在射程里
+#   （键鼠转发常驻）。音频两枚举为 loopback 扬声器转发预先备好，本批不用。兼容性口径：
+#   解码方向逐字节不变（老对端不带新键，新端按缺省解释）；编码方向新端多写一个缺省
+#   字段，老对端忽略未知键——兼容但不是逐字节不变；老对端收到 video_enable 回
+#   VERSION_UNSUPPORTED（非致命），会话继续。
+#   上限随 schema 走，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
+schema_rev_max = 36
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

@@ -10,7 +10,7 @@ scope: 一条 TLS 会话上的发送档位、媒体流与光标通道；协议�
 本文按 **2026-12-10 的代码**重写，只写能在代码里核对的东西。协议字段与消息号以
 `protocol/schema/protocol.toml` 为唯一事实源，生成物由 `python protocol/codegen/gen.py` 产出；
 本文不复制 schema 的完整字段表（那份表由 `protocol/gen/manifest.json` 与三语言生成物共同校验）。
-当前 `schema_rev=35`、`protocol_version=2`，会话消息 67 条（id 1–67）、信令消息 15 条（101–115）。
+当前 `schema_rev=36`、`protocol_version=2`，会话消息 68 条（id 1–68）、信令消息 15 条（101–115）。
 
 ## 1. 为什么需要「档位」而不是多条 TCP 连接
 
@@ -136,6 +136,25 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 跨会话自动续传（`session.file_resume`，id 62）**保留未实现**：native 会话不发送也不处理，
 不排期；续传只靠同名 `file_offer` 与接收端磁盘上的 `.part`（见
 `native/common/include/nycdesk/session/file_channel.hpp`）。
+
+## 5.5 画面开关 video_enable（schema_rev 36，NYCD-433 任务 B）
+
+`session.video_enable`(68，双向声明，PR-1 只实现主控端→被控端) 是画面这一路的总闸：
+
+* **off = 全链路无采屏**（2026-12-27 拍板，NYCD-443）：被控端对桌面采集后端调
+  `Shutdown`（WGC/DXGI 的重复 Init 本来就是设计的重启路径）、泵门整拍跳过；
+  锁屏共享活着时连共享段采集与 SYSTEM 助手一起收（`lock_screen share=off why=video_off`），
+  输入钉在「拒绝本地」不变；画面关着期间锁屏看门狗**不启动**共享助手、不 Init 共享段。
+  键鼠不受影响——输入是会话的常驻能力，「不开画面也能控制」是任务 B 的验收项。
+* **on = 恢复**：重走 `Init`（按当前 `capture_display_id`）并强制 IDR——对端解码器在
+  断流期间丢了参考帧，从 P 帧接着解只会满屏马赛克。恢复时锁屏流程照常起助手。
+* **初始同步**：lane 的默认态是 off，所以主控端在会话建立/重连后按当前 lane 状态补发
+  一次（`video_enable off detail="session start lane off"`）——没有这一步，被控端会从
+  第一拍起照采照发（443 medium 1）。同一会话代次只发一条；用户再点开关走 toggle。
+* **兼容性**：老被控端收到回 VERSION_UNSUPPORTED（非致命，会话继续）；新端发出的
+  `audio_start.source` / `AudioDevice.endpoint` 会多写缺省字段，老对端忽略未知键。
+* 主控端侧没有 handler/泵门：收到（被控端方向，阶段 2 之前不会发生）按"没有处理器的
+  已注册消息"静默忽略。
 
 ## 6. 视频画质的可观测面
 

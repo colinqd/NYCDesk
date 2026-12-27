@@ -106,6 +106,7 @@ class AppShell extends StatefulWidget {
     this.fileTransfer,
     this.camera,
     this.audioChannel,
+    this.videoChannel,
     this.hostAudioChannel,
     this.clipboardChannel,
   });
@@ -125,6 +126,9 @@ class AppShell extends StatefulWidget {
 
   /// 声音与被控端外放静音通道（v1.22）；null = 本版本没有这条能力。
   final AudioChannel? audioChannel;
+
+  /// 画面开关通道（NYCD-433 任务 B），透传给会话页。
+  final VideoControlChannel? videoChannel;
 
   /// 剪贴板通道（v1.27，schema_rev 34）；null = 老 DLL 没有这组导出，会话页不显示剪贴板区。
   final ClipboardChannel? clipboardChannel;
@@ -369,6 +373,7 @@ class _AppShellState extends State<AppShell> {
       fileTransfer: widget.fileTransfer,
       camera: widget.camera,
       audioChannel: widget.audioChannel,
+      videoChannel: widget.videoChannel,
       hostAudioChannel: widget.hostAudioChannel,
       clipboardChannel: widget.clipboardChannel,
       controller: _pairing,
