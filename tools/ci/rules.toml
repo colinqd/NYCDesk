@@ -158,7 +158,17 @@ platform_max_loc = 15100
 #      （协议、状态机、UI 都在，但读不到也写不进用户的剪贴板）。
 # 为什么是 16600 而不是刚好 16398：留 202 行（约 1.2%）给同一批的收尾修补。
 # 下一批（Android 剪贴板）走 apps/android 的预算，不再动这一条。
-"native/win_media" = 16600
+#
+# 2026-12-27 抬到 16750（NYCD-433 任务 B PR-2，扬声器 loopback）。改前 16524/16600（余量 76），
+# 本批 audio_wasapi.cpp 新增 93 行/删 34（净 +59；按 EDataFlow 参数化枚举、loopback 采集循环轮询态、
+# 端点存在性检查）。三问：
+#   ① 必须吗？必须。WASAPI 枚举（IMMDeviceEnumerator按 eCapture/eRender 两向）、
+#      AUDCLNT_STREAMFLAGS_LOOPBACK + 轮询采集循环全是 OS API，common 零平台头下沉不了。
+#   ② 客户需要吗？需要。用户拍板（2026-12-27）「听被控端扬声器」是 PR-2 的核心交付。
+#   ③ 缺了达不到要求吗？达不到。没有 eRender 枚举与 loopback 标志，扬声器转发在 Windows
+#      上等于不存在。sinkdown 已尽力：loopback 的轮询参数与包排水逻辑共用既有 DrainPackets。
+# 为什么是 16750 而不是刚好增量：留约 120 行给同批收尾修补。
+"native/win_media" = 16750
 # Android 端整个应用（view 层 + 会话控制 + 音频/摄像头接线 + 输入）。0.5.13 键盘面板重做（回车换行 +
 # 发送键 + 特殊键重排 + 整体拖动）新增 ~694 行纯 view 层代码；Android 可下沉的部分（protocol/net/crypto）
 # 已全部在 shared_dirs 里，键盘的键位表/几何/发送时序也只能在这一层（它们是 View 的邻居，没有第二个消费者）。

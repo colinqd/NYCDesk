@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e86444bc1a38f423",
-          "value": 30796,
-          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "6aedeffa139da461",
+          "value": 30824,
+          "why": "NYCD-433 PR-2 收口重签：dup 基线刷新（dup 30640 / cap 30824 / 余量 184 / digest fb743df0c8d3，headroom 从 156 回升未推高）+ win_media LOC 预算 16600 -> 16750（拍板 2026-12-27）"
         },
         "abs_headroom": {
-          "digest": "0fecf9247f3ddc84",
-          "value": 156,
-          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "52f11620e397f867",
+          "value": 184,
+          "why": "NYCD-433 PR-2 收口重签：dup 基线刷新（dup 30640 / cap 30824 / 余量 184 / digest fb743df0c8d3，headroom 从 156 回升未推高）+ win_media LOC 预算 16600 -> 16750（拍板 2026-12-27）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "a0a57576d803211b",
-          "value": "ca4eb10ad35cc73e74354fd84d09d7af82a914234e70c4cec9aed3188c9cf6ed",
-          "why": "合并前基线收口（443 建议）：在 head 9618f8b88 上重签 dup 基线与 rules.lock——上一个测试提交改了 input_digest；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "e3dea55e31f2811c",
+          "value": "fb743df0c8d31e21b29860d075f577afd6ec2f49f7f28b095da9049d66dd6d9e",
+          "why": "NYCD-433 PR-2 收口重签：dup 基线刷新（dup 30640 / cap 30824 / 余量 184 / digest fb743df0c8d3，headroom 从 156 回升未推高）+ win_media LOC 预算 16600 -> 16750（拍板 2026-12-27）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "55dc3a1917ef0c04",
-          "value": 2053090,
-          "why": "合并前基线收口（443 建议）：在 head 9618f8b88 上重签 dup 基线与 rules.lock——上一个测试提交改了 input_digest；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "1328a27e260457f7",
+          "value": 2054925,
+          "why": "NYCD-433 PR-2 收口重签：dup 基线刷新（dup 30640 / cap 30824 / 余量 184 / digest fb743df0c8d3，headroom 从 156 回升未推高）+ win_media LOC 预算 16600 -> 16750（拍板 2026-12-27）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -346,9 +346,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.platform_loc_budget.native/win_media": {
-          "digest": "29b7815b06182c40",
-          "value": 16600,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "bec29f1e78200107",
+          "value": 16750,
+          "why": "NYCD-433 PR-2 扬声器 loopback：boundary.platform_loc_budget native/win_media 16600 -> 16750（改前 16524/16600，本批 audio_wasapi.cpp 新增 93 行平台 API 胶水；拍板 2026-12-27，同 PR 抬 cap 已预授权）"
         },
         "boundary.platform_max_loc": {
           "digest": "d0c15345f88c852c",
