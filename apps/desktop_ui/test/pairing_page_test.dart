@@ -283,6 +283,14 @@ void main() {
 
     expectKey('sessionFrameError');
     expect(find.textContaining('显卡设备已丢失'), findsOneWidget);
+    // 439 评审 4：横幅必须整体在常驻工具条上方（800x600 实测贴底被盖）。
+    final Rect banner = tester.getRect(find.byKey(const Key('sessionFrameError')));
+    final Rect toolbar = tester.getRect(find.byKey(const Key('sessionToolbar')));
+    expect(
+      banner.bottom,
+      lessThanOrEqualTo(toolbar.top + 0.5),
+      reason: '帧错误横幅不被工具条盖住（工具条常驻底部中央后）',
+    );
   });
 
   // Q2：延迟是真数据，但「还没样本」和「快到 0」必须能分开看 —— 0 显示破折号。

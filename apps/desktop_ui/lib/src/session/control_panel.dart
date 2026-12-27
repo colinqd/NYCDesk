@@ -481,8 +481,9 @@ class _ControlPanelState extends State<ControlPanel> {
   ///
   /// 措辞与原来那张统计卡逐字一致（`输入延迟：7 ms` / `注入被拒：3`）：这些数字是用户
   /// 在一次「点了没反应」之后唯一能对着排查的东西，换个写法等于让老的排查笔记失效。
-  /// 地址与帧级错误**不在这里重复**：页面上的会话卡与画面上的错误提示已经各自显示了，
-  /// 同一句话出现两次会让"到底哪个是主"变成新的困惑。
+  /// 地址与纹理读数**住在这里**（NYCD-433 批 1：页面上的会话卡随舞台化退役，
+  /// 「连的是谁」由本节持有）；帧级错误**不在这里**——它属于画面，由画面上的
+  /// 横幅显示，同一句话出现两次会让"到底哪个是主"变成新的困惑。
   Widget _buildDetailsSection(ThemeData theme) {
     final SessionLiveState? live = widget.live;
     final int rtt = live?.inputRttMs ?? 0;

@@ -156,5 +156,33 @@ void main() {
         reason: '断开不是连接中，也不是失败：三种口态分开说',
       );
     });
+
+    testWidgets('失败原因很长：胶囊不出屏（左界右界各 12）', (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(running: false),
+        live: const SessionLiveState(
+          sessionRunning: false,
+          sessionError:
+              'TLS_PIN_MISMATCH：服务端证书与 pin 不匹配（expected sha256=ab12cd34ef56gh78…，actual=ef56gh78ab12cd34…），请核对被控端指纹后重新配对',
+        ),
+        enterCapture: false,
+        openDesktop: false,
+      );
+      final Rect page = tester.getRect(find.byKey(const Key('sessionShellPage')));
+      final Rect capsule = tester.getRect(
+        find.byKey(const Key('sessionStatusCapsule')),
+      );
+      expect(
+        capsule.left,
+        greaterThanOrEqualTo(page.left + 11.5),
+        reason: '439 评审 2：长失败原因不许把胶囊顶出屏幕左边（实测曾到 -966）',
+      );
+      expect(
+        capsule.right,
+        lessThanOrEqualTo(page.right - 11.5),
+        reason: '右界保持 12：原因长时省略号收尾，胶囊加宽不越界',
+      );
+    });
   });
 }

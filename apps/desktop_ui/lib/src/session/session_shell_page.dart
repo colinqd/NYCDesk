@@ -1292,10 +1292,16 @@ class _SessionShellPageState extends State<SessionShellPage>
             ),
           ),
         ),
+        // left+right 都给：失败原因很长时胶囊顶满可用宽、文字省略号收尾，
+        // 不许把胶囊顶出屏幕左边（439 评审 2：TLS_PIN_MISMATCH 实测左探到 -966）。
         Positioned(
           top: 12,
+          left: 12,
           right: 12,
-          child: _buildStatusCapsule(theme),
+          child: Align(
+            alignment: Alignment.topRight,
+            child: _buildStatusCapsule(theme),
+          ),
         ),
       ],
     );
@@ -2253,15 +2259,10 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
               ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                // 工具条不参与本地焦点遍历（descendantsAreFocusable: false）：
-                // 会话里 Tab 的语义是「发给远端 + 把本地焦点交给输入子树之外的
-                // 控件」（NYCD-434 medium 1 的护栏用例钉着这个顺序）。工具条是
-                // 鼠标优先的控件——让 Tab 的第一站落在它身上，等于把「移出输入
-                // 子树」推迟到不知道第几个 Tab 之后。点击不受影响，只是不再承接
-                // 键盘焦点。
-                child: FocusTraversalGroup(
-                  descendantsAreFocusable: false,
-                  child: Wrap(
+                // 工具条保持键盘可达（断开要能 Tab 到；439 评审 3）。护栏用例
+                //（NYCD-434 medium 1）在工具条落位底部中央后，不摘焦点可达
+                // 也照常绿——Tab 的第一站不在工具条上，无需 FocusTraversalGroup。
+                child: Wrap(
                     alignment: WrapAlignment.center,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     spacing: 4,
@@ -2370,7 +2371,6 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                       ],
                     ],
                   ),
-                ),
               ),
             ),
           ),
@@ -2505,28 +2505,33 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   /// 帧级失败横幅：盖在画面上而不是替换画面 —— 下一帧成功时它会自己消失，
   /// 不需要重建整页（DLL 只在「原因变化」时上报，成功落帧即清零）。
   Widget _buildFrameError(ThemeData theme) {
+    // 抬到工具条上方：常驻工具条落位底部中央后，贴底的满宽横幅会被它盖住
+    // （439 评审 4，800x600 实测）。56 = 工具条高（约 44）+ 底距 12。
     return Align(
       alignment: Alignment.bottomCenter,
-      child: Container(
-        key: const Key('sessionFrameError'),
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        color: theme.colorScheme.errorContainer.withValues(alpha: 0.92),
-        child: Row(
-          children: <Widget>[
-            Icon(Icons.videocam_off,
-                size: 18, color: theme.colorScheme.onErrorContainer),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                widget.frameError!,
-                style: TextStyle(
-                  color: theme.colorScheme.onErrorContainer,
-                  fontSize: 13,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 56),
+        child: Container(
+          key: const Key('sessionFrameError'),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          color: theme.colorScheme.errorContainer.withValues(alpha: 0.92),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.videocam_off,
+                  size: 18, color: theme.colorScheme.onErrorContainer),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  widget.frameError!,
+                  style: TextStyle(
+                    color: theme.colorScheme.onErrorContainer,
+                    fontSize: 13,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
