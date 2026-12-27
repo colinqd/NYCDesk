@@ -126,7 +126,9 @@ void main() {
     // 键鼠与捕获态原样保留。
     await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
     await tester.pump();
-    expect(video.disables, 1, reason: '关 lane 的真实动作是把开关走上通道');
+    expect(video.disables, 2,
+        reason: '关 lane 的真实动作是把开关走上通道（第一次是挂载时的初始同步 off，'
+            '这次是用户关 —— 443 medium 1：默认 lane off 也是路径）');
     events.clear();
 
     await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
@@ -334,7 +336,9 @@ void main() {
     await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
     await tester.pump();
 
-    expect(video.disables, 1, reason: '关 lane = video_enable off（被控端停采停编停发）');
+    expect(video.disables, 2,
+        reason: '关 lane = video_enable off（被控端停采停编停发）；'
+            '另一次是挂载时的初始同步 off（443 medium 1）');
     expect(find.byKey(const Key('sessionDesktopOff')), findsOneWidget);
 
     // 负对照：画面没了，键盘照发（捕获态没退）——这正是「不开画面也能控制」。
@@ -350,6 +354,25 @@ void main() {
     );
     // 捕获态没有被连带退掉（批 1 之前这条路径会退捕获+解锁）。
     expectKey('sessionCaptureBadge');
+  });
+
+  // 443 medium 1（任务 B 补判据）：默认 lane off 也是路径 —— 会话已在跑、用户没点
+  // 「远程桌面」时，被控端必须从第一拍就停（连接即发 video_enable off），而不是等
+  // 用户先开再关。detail 一起验（443 ⑨）：宿主日志靠它区分是谁关的画面。
+  testWidgets('初始 lane off：会话建立即发 video_enable off（含来源标记）', (
+    WidgetTester tester,
+  ) async {
+    final FakeVideoControlChannel video = FakeVideoControlChannel();
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      videoChannel: video,
+      openDesktop: false,
+    );
+    expect(video.enables, 0, reason: '没点过开关，不该有 on');
+    expect(video.disables, 1, reason: '连接即按当前 lane 状态同步一次 off（443 medium 1）');
+    expect(video.lastDetail, 'session start lane off',
+        reason: 'detail 进宿主日志，排障时区分是谁关的画面');
   });
 
   // 老 DLL（没有 video_enable 导出）：开关退回纯本地行为，不能崩、不能卡开关。

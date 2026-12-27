@@ -476,6 +476,13 @@ class _SessionShellPageState extends State<SessionShellPage>
         }
       });
     }
+    // 会话建立/重连后的画面开关同步（见 [_syncVideoEnableWithLanes]）：进场快照说
+    // 会话已在跑时，第一拍就要把默认 lane off 的意图送出去，不等用户点开关。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _syncVideoEnableWithLanes();
+      }
+    });
     final ControlPanelLayoutStore? store = widget.panelLayoutStore;
     if (store != null) {
       // 异步读盘：先按默认位置画出来，读到之后只更新位置。不阻塞首帧。
@@ -501,6 +508,8 @@ class _SessionShellPageState extends State<SessionShellPage>
       widget.media?.addListener(_onLanesChanged);
       _syncCameraWithLanes();
     }
+    // 重连（换 media 对象 / live 更新成 running）：按当前代次补发一次画面开关同步。
+    _syncVideoEnableWithLanes();
     // 会话结束/降级成预览：锁定态必须解除 —— 光标被夹在窗口里而会话没了，
     // 用户连点别处都没法点；捕获态同理（已经没有人能收输入了，留着提示只会骗人）。
     if (!_inputReady) {
@@ -566,6 +575,9 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     setState(() {});
     _syncCameraWithLanes();
+    // resetAll（断开/新会话）会换代：这里兜住「会话还活着时被换代」的重连路径，
+    // 与 didUpdateWidget 两条腿互补（见 [_syncVideoEnableWithLanes]）。
+    _syncVideoEnableWithLanes();
   }
 
   /// 摄像头小窗与 lane 只能有一处说了算：窗口关了 → lane 回 off；
@@ -616,9 +628,30 @@ class _SessionShellPageState extends State<SessionShellPage>
     if (channel == null) {
       return;
     }
-    final int rc = channel.videoEnable(enabled: enabled);
+    final int rc = channel.videoEnable(enabled: enabled, detail: detail);
     if (rc != nycdeskOk) {
       debugPrint('[nycdesk] video_enable($enabled) rc=$rc（本版本没有画面开关通道）');
+    }
+  }
+
+  /// 会话建立/重连后按当前 lane 状态同步一次画面开关（443 medium 1）。
+  ///
+  /// lane 的默认态是 off，而 [_toggleLane] 只在用户点开关时发 wire 消息 —— 没有这一步
+  /// 的话，「连上后不点远程桌面」的被控端会从第一拍起照采照发。按代次去重：resetAll
+  /// （断开/新会话）换代后允许再同步一次，重连不漏发；同一代里只发一条。
+  int? _videoSyncedForGeneration;
+
+  void _syncVideoEnableWithLanes() {
+    final MediaLanes? lanes = _lanes;
+    if (lanes == null || !_sessionRunning) {
+      return;
+    }
+    if (_videoSyncedForGeneration == lanes.generation) {
+      return;
+    }
+    _videoSyncedForGeneration = lanes.generation;
+    if (lanes.statusOf(MediaLane.desktop).isOff) {
+      _sendVideoEnable(false, 'session start lane off');
     }
   }
 
@@ -2164,7 +2197,10 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
         _lastGeometry = geometry;
         final int Function(DesktopInputEvent)? emit = widget.onInput;
         final bool desktopOn = _desktopOn;
-        if (widget.mouseLockEnabled && desktopOn) {
+        // 矩形上报只看锁定能力（443 medium 5）：锁定是输入侧能力，关画面后 ClipCursor
+        // 仍要跟着窗口走 —— 不上报的话窗口挪动后光标被夹在旧矩形里。几何的缺省
+        // 回退（kDefaultRemoteSize）保证没有画面时这里也有一个合理矩形。
+        if (widget.mouseLockEnabled) {
           _reportSurfaceRect(geometry);
         }
         return SizedBox(
@@ -2258,7 +2294,9 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   /// 外面套一个 opaque 的 GestureDetector：工具条是本地控件，落在它上面的按下
   /// 不能同时点到远端（否则点「1:1」会顺手在远端那个位置点一下）。
   ///
-  /// [showViewControls] = 远程桌面 lane 开着：没有画面时缩放/平移/锁定都没意义。
+  /// [showViewControls] = 远程桌面 lane 开着：没有画面时缩放/平移没意义；锁定按钮
+  /// 与锁定提示**不在此列**（443 medium 5）—— 关画面后它们必须还在，否则锁定中
+  /// 关画面就没有可见解锁入口。
   Widget _buildToolbar(
     ThemeData theme,
     SessionViewGeometry geometry,
@@ -2353,6 +2391,17 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                             key: Key('sessionViewPanHint'),
                             style: TextStyle(color: Colors.white70, fontSize: 12),
                           ),
+                        _toolbarIcon(
+                          key: const Key('sessionZoomReset'),
+                          tooltip: '重置缩放与位置',
+                          icon: Icons.filter_center_focus,
+                          color: Colors.white70,
+                          onPressed: _resetView,
+                        ),
+                        ],
+                        // 锁定入口与其提示在 showViewControls 之外（443 medium 5）：
+                        // 锁定是输入侧能力，关画面后按钮必须可见可点 —— 藏进画面分支的话，
+                        // 锁定中关画面 = 唯一解锁入口消失，Esc 又够不着（焦点在工具条）。
                         if (widget.mouseLockEnabled &&
                             widget.mouseLocked &&
                             !widget.remoteCursorBaked)
@@ -2373,14 +2422,6 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                             color: widget.mouseLocked ? kSuccess : Colors.white70,
                             onPressed: widget.onToggleMouseLock,
                           ),
-                        _toolbarIcon(
-                          key: const Key('sessionZoomReset'),
-                          tooltip: '重置缩放与位置',
-                          icon: Icons.filter_center_focus,
-                          color: Colors.white70,
-                          onPressed: _resetView,
-                        ),
-                        ],
                         // 常驻最右：「断开连接」主入口 + 收起把手。
                         if (widget.toolbarTrailing != null)
                           widget.toolbarTrailing!,
@@ -2421,7 +2462,9 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
         icon = Icons.videocam;
         key = 'sessionLaneCamera';
       case MediaLane.desktop:
-        tip = on ? '关闭远程桌面（停止画面与键鼠转发）' : '打开远程桌面（画面 + 键鼠转发）';
+        // 任务 B 新语义：关画面只停被控端采屏，键鼠照常（443 ⑦——旧文案
+        // 「停止画面与键鼠转发」说的是已废弃的行为，会误导用户以为键也断了）。
+        tip = on ? '关闭远程桌面画面（键鼠照常）' : '打开远程桌面画面';
         icon = Icons.desktop_windows;
         key = 'sessionLaneDesktop';
     }

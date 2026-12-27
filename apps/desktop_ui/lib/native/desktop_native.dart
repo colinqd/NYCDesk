@@ -452,7 +452,9 @@ abstract class HostAudioChannel {
 /// 事实，被控端照单执行），所以这里没有状态流 —— 界面的 lane 状态就是唯一真相。
 /// 老 DLL 没有这条导出时 [videoEnable] 返回 Unsupported，lane 退回本地行为。
 abstract class VideoControlChannel {
-  int videoEnable({required bool enabled});
+  /// [detail] 是给被控端日志的来源标记（"session lane off" / "session start lane off"），
+  /// 排障时用来区分是谁关的画面（443 ⑨）。
+  int videoEnable({required bool enabled, String detail = ''});
 }
 
 /// 一次声音状态变化（快照后的值，不是指针）。
@@ -690,7 +692,8 @@ class FfiDesktopNative
       _ffi.hostAudioSetMute(_instance, muted: muted);
 
   @override
-  int videoEnable({required bool enabled}) => _ffi.videoEnable(_instance, enabled: enabled);
+  int videoEnable({required bool enabled, String detail = ''}) =>
+      _ffi.videoEnable(_instance, enabled: enabled, detail: detail);
 
   @override
   HostAudioStatusSnapshot? get hostAudioStatus => _ffi.hostAudioStatus(_instance);

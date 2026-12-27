@@ -60,11 +60,13 @@ class FakeVideoControlChannel implements VideoControlChannel {
   int enables = 0;
   int disables = 0;
   bool? lastEnabled;
+  String? lastDetail;
 
   @override
-  int videoEnable({required bool enabled}) {
+  int videoEnable({required bool enabled, String detail = ''}) {
     enabled ? enables++ : disables++;
     lastEnabled = enabled;
+    lastDetail = detail;
     return nycdeskOk;
   }
 }
