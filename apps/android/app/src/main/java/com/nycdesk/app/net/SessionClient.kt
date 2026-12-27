@@ -87,7 +87,7 @@ private const val RATE_WINDOW_MS = 250L
 const val SESSION_PIN_HINT = "会话 pin（可选）：填了就严格校验，留空则由配对码认证"
 
 /**
- * P2P 会话通道：TLS 1.3（pin 固定服务端身份）+ `[u32 LE 长度][payload]` 帧，对接被控端 host_runner。
+ * P2P 会话通道：TLS 1.3 优先、失败回退 1.2（pin 固定服务端身份）+ `[u32 LE 长度][payload]` 帧，对接被控端 host_runner。
  *
  * 传输口径与桌面端一致：**默认加密**。会话 pin 可选（v1.19）——留空时身份由配对码
  * （SRP-6a）承担；只有"没 pin 也没码"才退到明文，而那一条只剩单测与联调（见 [connect]）。
@@ -434,7 +434,7 @@ class SessionClient(
     var frameCount: Int = 0
         private set
 
-    /** 实际协商到的 TLS 版本（"TLSv1.3"）；明文测试路径为 null。界面据此如实显示传输方式。 */
+    /** 实际协商到的 TLS 版本（"TLSv1.3" 或回退后的 "TLSv1.2"）；明文测试路径为 null。界面据此如实显示传输方式。 */
     var negotiatedProtocol: String? = null
 
     /**
@@ -871,24 +871,26 @@ class SessionClient(
         private set
 
     /**
-     * 建立到被控端候选地址的连接（TLS 1.3 + pin 固定），并立即启动心跳（含 SRP 握手等待期）。
+     * 建立到被控端候选地址的连接（TLS 1.3 优先，失败回退 1.2 + pin 固定），并立即启动心跳
+     * （含 SRP 握手等待期）。
      *
      * 有中继授权时先跑中继前导（[openTransport]），之后的 TLS 与 pin 校验**完全不变**：
      * 中继只搬字节，身份判据仍是"对端出示的证书链 pin 与配置一致"。
      *
-     * pin 不符时 `startHandshake` 抛 CertificateException（消息里带 `TLS_PIN_MISMATCH`），
-     * 上层照原样报给用户——**不重试、不降级**：重连不会让错的 pin 变对。中继路径同理：
-     * [RelayPrelude.dial] 抛出的 [RelayException] 也不许被任何重连循环吃掉。
+     * 版本口径（NYCD-441，对齐桌面端 #217）：先只开 TLS 1.3；对端只支持 1.2（Win10 1809 宿主）
+     * 时换一条新 TCP 用 TLS 1.2 重试一次。pin 不符时 `startHandshake` 抛 CertificateException
+     * （消息里带 `TLS_PIN_MISMATCH`），上层照原样报给用户——**不重试、不降级**：重连不会让错的
+     * pin 变对。中继票据是一次性的，重拨只会拿到 replay，所以中继那条路不重试。
      *
      * 三种组合（与 native `SessionTlsConfig` 同一条判据）：
-     *   1. 有 pin          → TLS 1.3 + 严格比对叶子 SPKI；
-     *   2. 没 pin 但有配对码 → TLS 1.3，**不钉身份**，身份由 SRP-6a 认；
+     *   1. 有 pin          → TLS 1.3/1.2 + 严格比对叶子 SPKI；
+     *   2. 没 pin 但有配对码 → TLS 1.3/1.2，**不钉身份**，身份由 SRP-6a 认；
      *   3. 两者都没有        → 明文（仅单测/联调；生产在 gate 处已被拒）。
      */
     fun connect() {
         val raw = openTransport()
         try {
-            establish(raw)
+            establish(raw, redial = redialFor())
         } catch (e: Exception) {
             // 洞打通了、但流上的 TLS 没成：**只有连接类失败**才允许换回 TCP 再试一次。
             // 身份类失败（pin 不符、身份变更、明文被拒）换路还会以同样方式失败，
@@ -899,12 +901,25 @@ class SessionClient(
             viaUdpPunched = false
             udpPunchRttMs = 0
             udpPathLine = null
-            establish(openTcpTransport(relay))
+            establish(openTcpTransport(relay), redial = if (relay == null) directRedial() else null)
         }
     }
 
+    /**
+     * 1.2 重试要换一条**新** TCP：握手失败后那条流已经不可复用。
+     *
+     * 中继票据一次性（重拨只会拿到 replay，把真原因盖掉），打洞那条路由 [connect] 既有的
+     * UDP 回落改拨 TCP 后再在 TCP 上重试，所以这两条都返回 null。
+     */
+    private fun redialFor(): (() -> Socket)? = when {
+        viaUdpPunched || viaRelay -> null
+        else -> directRedial()
+    }
+
+    private fun directRedial(): () -> Socket = { openTcpTransport(null) }
+
     /** 拿到一条原始流之后的全部动作（明文/TLS + 保活），与"这条流从哪来"无关。 */
-    private fun establish(raw: Socket) {
+    private fun establish(raw: Socket, redial: (() -> Socket)? = null) {
         val pin = pinHex?.trim()?.takeIf { it.isNotEmpty() }
         val srp = pairingCode?.trim()?.takeIf { it.isNotEmpty() }
         if (pin == null && srp == null) {
@@ -928,11 +943,37 @@ class SessionClient(
         val context = SSLContext.getInstance("TLS").apply {
             init(null, trust, null)
         }
+        var currentRaw = raw
+        var legacy = false
+        while (true) {
+            try {
+                val ssl = handshake(currentRaw, context, legacy)
+                negotiatedProtocol = ssl.session.protocol
+                verifiedPin = TlsPin.pinOf(ssl.session.peerCertificates)
+                socket = ssl
+                output = ssl.outputStream
+                input = ssl.inputStream
+                break
+            } catch (e: Exception) {
+                runCatching { currentRaw.close() }
+                if (legacy || redial == null || !TlsProtocolPolicy.shouldRetryWithTls12(e)) throw e
+                android.util.Log.w(
+                    "nycdesk",
+                    "tls_fallback=1.2 stage=session reason=${e.javaClass.simpleName}: ${e.message}",
+                )
+                legacy = true
+                currentRaw = redial()
+            }
+        }
+        startHeartbeat()
+        startVideoFeedback()
+    }
+
+    /** 在一条原始流上只开这一条路径的协议并握手；协商后再复核版本（1.3 路径拒绝降级）。 */
+    private fun handshake(raw: Socket, context: SSLContext, legacy: Boolean): SSLSocket {
         val ssl = context.socketFactory.createSocket(raw, host, port, true) as SSLSocket
         try {
-            // 被控端只接受 TLS 1.3（服务端显式拒绝 1.2 及以下），这里也只开 1.3：
-            // 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
-            ssl.enabledProtocols = arrayOf("TLSv1.3")
+            TlsProtocolPolicy.applyProtocols(ssl, legacy)
             // ALPN 与 SNI 都必须在 startHandshake 之前设：ClientHello 一旦发出去就改不了了。
             val routePath = applySessionRoute(ssl)
             routeMetaSent = true
@@ -943,18 +984,18 @@ class SessionClient(
                 )
             }
             ssl.startHandshake()
-            negotiatedProtocol = ssl.session.protocol
-            verifiedPin = TlsPin.pinOf(ssl.session.peerCertificates)
-            socket = ssl
-            output = ssl.outputStream
-            input = ssl.inputStream
+            val negotiated = ssl.session.protocol
+            if (!TlsProtocolPolicy.verifyNegotiated(legacy, negotiated)) {
+                throw TlsProtocolPolicy.TlsVersionMismatchException(
+                    TlsProtocolPolicy.expectedProtocol(legacy),
+                    negotiated,
+                )
+            }
+            return ssl
         } catch (e: Exception) {
-            try { ssl.close() } catch (_: Exception) { }
-            try { raw.close() } catch (_: Exception) { }
+            runCatching { ssl.close() }
             throw e
         }
-        startHeartbeat()
-        startVideoFeedback()
     }
 
     /**
@@ -985,7 +1026,7 @@ class SessionClient(
     }
 
     /** 在已经拿到的原始流上完成会话 TLS（pin 校验）与保活；竞速赢家走这里。 */
-    internal fun establishOn(raw: Socket) = establish(raw)
+    internal fun establishOn(raw: Socket, redial: (() -> Socket)? = null) = establish(raw, redial)
 
     /**
      * 把**另一条腿**上发生的打洞失败记到这条会话上。

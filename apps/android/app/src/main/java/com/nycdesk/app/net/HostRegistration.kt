@@ -18,7 +18,7 @@ import java.security.cert.CertificateException
 import kotlin.random.Random
 
 /**
- * 被控端的信令注册：TLS 1.3 + 服务器 pin → `signaling.register`，断线自动重连并重新注册。
+ * 被控端的信令注册：TLS 1.3 首选、1.2 回退 + 服务器 pin → `signaling.register`，断线自动重连并重新注册。
  *
  * ## 为什么需要它
  *
@@ -527,7 +527,7 @@ internal class TlsLinkFactory : HostRegistration.LinkFactory {
 }
 
 /**
- * 一条信令连接（TLS 1.3 + pin → NDJSON）。
+ * 一条信令连接（TLS 1.3 首选、1.2 回退 + pin → NDJSON）。
  *
  * 为什么不复用 [SignalingClient]：那个类的公开面是**主控端**的（lookup/connect/relay），
  * 而注册需要带上 `pair_code`/`candidates`/`session_pin`（schema_rev 17/15）。把主控端的类扩成

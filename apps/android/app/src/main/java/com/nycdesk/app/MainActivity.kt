@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.*
  * NYCDesk Android 入口（主控端与被控端共用）。
  *
  * 主控端：直连（[DirectLink]）或经信令服务器（[SignalingClient]）建立会话；会话通道是
- * TLS 1.3 + SRP-6a（[SessionClient]），承载视频/摄像头/音频、键鼠与文本输入、剪贴板、
+ * TLS 1.3 首选、1.2 回退 + SRP-6a（[SessionClient]），承载视频/摄像头/音频、键鼠与文本输入、剪贴板、
  * 文件传输与文件管理、远程解锁与锁屏控制。
  * 被控端：前台服务 + [HostEngine] 监听端口（直连）或注册到信令服务器，推屏幕画面、
  * 接收输入注入；摄像头/音频请求按能力如实回绝。

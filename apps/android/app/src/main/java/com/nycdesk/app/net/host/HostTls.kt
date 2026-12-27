@@ -11,25 +11,26 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509ExtendedKeyManager
 
 /**
- * 被控端会话的 TLS 折层：**只接受 TLS 1.3**。
+ * 被控端会话的 TLS 折层：**TLS 1.3 优先，同时接受 TLS 1.2**。
  *
- * 与主控端（`SessionClient` 把 `enabledProtocols` 钉成 TLSv1.3）对称。被控端不提供
- * "降级到 1.2"的开关：一旦允许 1.2，协商降级就会变成一个没人处理的中间态，而这条通道
- * 承载的是键盘、画面和未来的远程解锁口令。
+ * 为什么放开 1.2（NYCD-441）：Win10 1809 主控的 Schannel 只有 TLS 1.2（桌面端 #217 已按
+ * 同一口径修过），只开 1.3 会让那台主控连不上 Android 宿主。Android 10+ 的主控仍会协商到
+ * 1.3；1.2 只作为对端能力上限的兜底，身份判据（SPKI pin / SRP-6a）两条路径完全相同。
  *
  * 证书由 [HostIdentity] 给出（Android 侧来自 Keystore，自签）。客户端用 SPKI pin 或
  * SRP-6a 认身份；服务端不校验证书链，也不需要客户端证书。
  */
 object HostTls {
 
-    const val PROTOCOL = "TLSv1.3"
+    /** 允许的协议集合：1.3 优先，1.2 兜底（老 Android 没有 1.3 时只剩 1.2）。 */
+    val PROTOCOLS: Array<String> = arrayOf("TLSv1.3", "TLSv1.2")
 
     /**
      * 建一个只监听 [port] 的 `SSLServerSocket`。
      *
      * @param port 0 = 系统分配（测试用）；正式路径给用户端口。
      * @param bindAddr 默认回环/全网卡由 `null` 交给 JDK 决定（Android 上等同 0.0.0.0）。
-     * @throws HostSessionException 端口被占用或本机不支持 TLS 1.3（后者不许降级）。
+     * @throws HostSessionException 端口被占用或本机 TLS 1.2/1.3 都不可用。
      */
     fun createServerSocket(identity: HostIdentity, port: Int, bindAddr: String? = null): SSLServerSocket {
         val keyManager = FixedKeyManager(identity)
@@ -37,13 +38,12 @@ object HostTls {
             init(arrayOf(keyManager), null, SecureRandom())
         }
         val socket = context.serverSocketFactory.createServerSocket() as SSLServerSocket
-        if (PROTOCOL !in socket.supportedProtocols) {
+        val enabled = enabledProtocols(socket.supportedProtocols)
+        if (enabled.isEmpty()) {
             runCatching { socket.close() }
-            throw HostSessionException(
-                "本机不支持 $PROTOCOL（Android 10 起才提供）；被控端不会以低版本 TLS 运行",
-            )
+            throw HostSessionException("本机不支持 ${PROTOCOLS.joinToString("/")}，拒绝建立会话")
         }
-        socket.enabledProtocols = arrayOf(PROTOCOL)
+        socket.enabledProtocols = enabled
         try {
             socket.reuseAddress = true
             // backlog 1 时并发连接会在内核队列里被丢：accept 线程已不阻塞在握手/会话上（F-09），
@@ -58,13 +58,18 @@ object HostTls {
 
     /** 握手在同一线程上跑；失败按"这条连接不算会话"处理，不影响监听端口。 */
     fun handshake(socket: SSLSocket, timeoutMs: Int) {
-        if (PROTOCOL !in socket.supportedProtocols) {
-            throw HostSessionException("本机不支持 $PROTOCOL，拒绝建立会话")
+        val enabled = enabledProtocols(socket.supportedProtocols)
+        if (enabled.isEmpty()) {
+            throw HostSessionException("本机不支持 ${PROTOCOLS.joinToString("/")}，拒绝建立会话")
         }
-        socket.enabledProtocols = arrayOf(PROTOCOL)
+        socket.enabledProtocols = enabled
         socket.soTimeout = timeoutMs
         socket.startHandshake()
     }
+
+    /** 只开本机真的支持的协议（老 Android 没有 TLSv1.3 时自动只剩 1.2）。 */
+    private fun enabledProtocols(supported: Array<String>): Array<String> =
+        PROTOCOLS.filter { it in supported }.toTypedArray()
 
     private fun bindFailureMessage(port: Int, error: Exception): String {
         val message = error.message.orEmpty()
