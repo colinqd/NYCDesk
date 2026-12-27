@@ -151,6 +151,19 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     });
   }
 
+  /// 让落点重新拿焦点：挂载与重连之外的场景（捕获态里用户点过面板文本框、
+  /// 或 Tab 把焦点移走后点回画面）由会话页在画面按下时驱动这一下，把键盘
+  /// 归属钉回落点。不主动抢：只有会话页在「用户点了画面」这条路径上调用。
+  ///
+  /// 同步 requestFocus：调用点已在事件回调或帧末、节点已挂树。若沿用
+  /// [_claimFocusIfEnabled] 的帧末回调，收回会多等一帧——远端画面静止时
+  /// 帧 ticker 最长 1 秒，那一段按键会丢。
+  void claimFocus() {
+    if (mounted && widget.enabled) {
+      _focusNode.requestFocus();
+    }
+  }
+
   @override
   void dispose() {
     _controller.dispose();
@@ -293,6 +306,14 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
           enableSuggestions: false,
           maxLines: 1,
           showCursor: false,
+          // 落点**不吃**默认的 onTapOutside：Windows 上 TextField 点外默认
+          // 无条件 unfocus，而事件分发是先深层（画面按下 → 会话页收焦点）
+          // 后根（TapRegionSurface → tap outside unfocus），同一轮事件里
+          // 默认行为会把会话页刚收回的焦点原样撤掉（NYCD-434 high：撤完
+          // 焦点落 FocusScope，KeyboardForwarder 收不到键，点画面等于白点）。
+          // 键盘归属由会话页统一管（_enterCapture/_exitCapture），这里让位；
+          // 面板文本框不受影响，它保留默认行为（点外面就交还焦点）。
+          onTapOutside: (PointerDownEvent _) {},
           decoration: const InputDecoration(
             border: InputBorder.none,
             isCollapsed: true,
