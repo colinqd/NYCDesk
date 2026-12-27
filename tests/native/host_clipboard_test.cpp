@@ -153,11 +153,9 @@ TEST(host_clipboard_default_on_pushes_notice_and_serves_get) {
       seen_data = data;
     });
 
-    // 第一拍只建立基线；等宿主轮询过一轮后再改本端剪贴板。
-    (void)nycdesk::test::WaitForLogLine(log_path, "clipboard=enabled", 2000);
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    backend.seq = 2;
-    backend.text = "host-after";
+    // 第一拍只建立基线；等宿主真的完成首轮 SequenceNumber() 后再改本端剪贴板。
+    CHECK(backend.WaitForSequenceCalls(1, 2000));
+    backend.SetClipboard(2, "host-after");
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline && !got_data) {

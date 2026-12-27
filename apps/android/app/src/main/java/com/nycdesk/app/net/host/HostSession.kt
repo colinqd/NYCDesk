@@ -263,7 +263,6 @@ class HostSession(
         var reason = "连接已关闭"
         var writer: Thread? = null
         var queue: HostFrameQueue? = null
-        var clipboardChannel: ClipboardChannel? = null
 
         try {
             HostTls.handshake(client, config.handshakeTimeoutMs)
@@ -289,7 +288,6 @@ class HostSession(
                 platform = hello.platform,
             )
             val clipboard = createClipboard(wire)
-            clipboardChannel = clipboard
             writer = startWriter(wire, q)
             frames.start(
                 { frame -> if (sessionOpen) q.offer(frame) },
@@ -316,7 +314,6 @@ class HostSession(
                 "握手失败：${e.javaClass.simpleName} ${e.message.orEmpty()}".trim()
             }
         } finally {
-            runCatching { clipboardChannel?.close() }
             if (claimed) {
                 cleanupSession(queue, writer)
             } else {

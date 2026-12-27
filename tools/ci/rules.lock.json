@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "966b0020e7a8d7a6",
-          "value": 30648,
-          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
+          "digest": "af9715bd8141ae69",
+          "value": 30661,
+          "why": "NYCD-440 评审修复：Android 共享后端生命周期与测试同步后刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "cef5838d118dccd9",
-          "value": 838,
-          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
+          "digest": "6ffbae9aaff664bd",
+          "value": 851,
+          "why": "NYCD-440 评审修复：Android 共享后端生命周期与测试同步后刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "78e44e5a7ff2bfdd",
-          "value": "c10fb5d7351d9297f2031ce1e4236166f146fde58cda3c5d4b1254c9ae6851c5",
-          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
+          "digest": "ca05e62f36fa8f78",
+          "value": "162bc1c35b7cba3b0ba19875301c68b564bffdf4d1b603ad67f30713ec4d6253",
+          "why": "NYCD-440 评审修复：Android 共享后端生命周期与测试同步后刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "e0f8a5b5f6a388f7",
-          "value": 2043219,
-          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
+          "digest": "6998746793aa913a",
+          "value": 2044076,
+          "why": "NYCD-440 评审修复：Android 共享后端生命周期与测试同步后刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

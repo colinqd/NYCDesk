@@ -401,10 +401,12 @@ class HostSessionTest {
         client.onClipboardData = { data += it }
         client.startEchoLoop({ }, { })
 
-        // 第一拍只建立基线；等宿主轮询过一轮后再改本机剪贴板。
-        Thread.sleep(400)
-        clipboard.seq = 2
-        clipboard.text = "host-clip-2"
+        // 第一拍只建立基线；等宿主真的完成首轮 sequence() 后再改本机剪贴板。
+        assertTrue(
+            "宿主必须完成首轮剪贴板基线",
+            clipboard.awaitSequenceCalls(1, 2_000),
+        )
+        clipboard.setClipboard(2, "host-clip-2")
         assertTrue(
             "宿主本端剪贴板变化必须推 clipboard 通知",
             waitUntil { notices.any { it.seq == 2L } },
@@ -421,6 +423,53 @@ class HostSessionTest {
         )
         val got = data.first { it.seq == 2L && it.isFinal }
         assertEquals("host-clip-2", got.text)
+        assertEquals("", got.errorCode)
+    }
+
+    @Test
+    fun `第一条会话结束后第二条会话剪贴板仍可用`() {
+        val clipboard = FakeClipboardBackend().apply {
+            seq = 1
+            text = "host-1"
+        }
+        val host = rig(clipboardBackend = clipboard)
+        host.start()
+        val first = connect(host)
+        assertTrue(first.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        assertTrue(waitUntil { host.frames.started })
+        first.startEchoLoop({ }, { })
+        assertTrue("第一条会话必须完成首轮剪贴板基线", clipboard.awaitSequenceCalls(1, 2_000))
+        first.close()
+        assertTrue("第一条会话必须收尾", await(host.listener.closed))
+
+        val before = clipboard.sequenceCalls
+        val second = connect(host)
+        assertTrue(second.srpHandshake("ABCD2345", 6_000) is SessionClient.SrpResult.Ok)
+        val notices = CopyOnWriteArrayList<ClipboardMsg.Notice>()
+        val data = CopyOnWriteArrayList<ClipboardMsg.Data>()
+        second.onClipboardNotice = { notices += it }
+        second.onClipboardData = { data += it }
+        second.startEchoLoop({ }, { })
+        assertTrue(
+            "第二条会话必须重新轮询剪贴板",
+            clipboard.awaitSequenceCalls(before + 1, 2_000),
+        )
+        clipboard.setClipboard(2, "host-2")
+        assertTrue(
+            "第一条会话收尾不许关掉共享后端：第二条会话仍要能推通知",
+            waitUntil { notices.any { it.seq == 2L } },
+        )
+        val notice = notices.first { it.seq == 2L }
+        assertTrue("第二条会话通知必须带真实格式", notice.formats.contains(ClipboardMsg.Format.TEXT))
+        second.sendClipboard(
+            ClipboardMsg.get(ClipboardMsg.Get(seq = notice.seq, format = ClipboardMsg.Format.TEXT)),
+        )
+        assertTrue(
+            "第二条会话必须还能读出剪贴板内容",
+            waitUntil { data.any { it.seq == 2L && it.isFinal } },
+        )
+        val got = data.first { it.seq == 2L && it.isFinal }
+        assertEquals("host-2", got.text)
         assertEquals("", got.errorCode)
     }
 

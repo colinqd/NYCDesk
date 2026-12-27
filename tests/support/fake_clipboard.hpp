@@ -3,12 +3,20 @@
 //
 // 抽到 tests/support：clipboard_channel_test.cpp 与 host_clipboard_test.cpp 都要用它，
 // 各贴一份正是 dup 门禁要挡的事（CREW 2026-12-01）。
+//
+// 线程纪律：宿主会话线程会读 SequenceNumber/Describe/Read，测试线程会改内容并读 writes；
+// 所有跨线程访问都走 mutex，改内容用 SetClipboard，等首拍基线用 WaitForSequenceCalls
+// （不用固定睡眠猜时序）。
 
 #ifndef NYCDESK_TESTS_FAKE_CLIPBOARD_HPP_
 #define NYCDESK_TESTS_FAKE_CLIPBOARD_HPP_
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nycdesk/common/status.hpp"
@@ -19,9 +27,15 @@ namespace test {
 
 class FakeClipboard final : public session::ClipboardBackend {
  public:
-  std::uint32_t SequenceNumber() override { return seq; }
+  std::uint32_t SequenceNumber() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++sequence_calls_;
+    cv_.notify_all();
+    return seq;
+  }
 
   Status Describe(session::ClipboardDescription* out) override {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (out == nullptr) {
       return Status::InvalidArgument;
     }
@@ -39,6 +53,7 @@ class FakeClipboard final : public session::ClipboardBackend {
   }
 
   Status Read(session::ClipboardKind kind, session::ClipboardPayload* out) override {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (out == nullptr) {
       return Status::InvalidArgument;
     }
@@ -71,6 +86,7 @@ class FakeClipboard final : public session::ClipboardBackend {
   }
 
   Status Write(const session::ClipboardPayload& payload) override {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (write_status != Status::Ok) {
       return write_status;
     }
@@ -79,6 +95,20 @@ class FakeClipboard final : public session::ClipboardBackend {
     // 会在一个永远不会发生的场景上变绿。
     ++seq;
     return Status::Ok;
+  }
+
+  // 测试线程改本端剪贴板内容：与宿主读线程共用同一把锁。
+  void SetClipboard(std::uint32_t new_seq, std::string new_text) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    seq = new_seq;
+    text = std::move(new_text);
+  }
+
+  // 等宿主完成至少 count 次 SequenceNumber() 调用（首拍基线/后续轮询）。
+  bool WaitForSequenceCalls(int count, int timeout_ms) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                        [this, count] { return sequence_calls_ >= count; });
   }
 
   std::uint32_t seq{1};
@@ -93,6 +123,11 @@ class FakeClipboard final : public session::ClipboardBackend {
   Status read_status{Status::Ok};
   Status write_status{Status::Ok};
   std::vector<session::ClipboardPayload> writes;
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  int sequence_calls_{0};
 };
 
 }  // namespace test
