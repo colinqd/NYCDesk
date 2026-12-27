@@ -105,6 +105,6 @@
   "source_hashes": {
     "protocol/profiles.toml": "ffdb217c37adf3b37bb801c1335771ceeb6f2a93a788258332a2f71825051b7f",
     "protocol/schema/errors.toml": "55b8195b89d554e14c8d02343d2539d536ad2e3775759401cdf2d91a73e32ae9",
-    "protocol/schema/protocol.toml": "2a60194998ed184546717494b1273c639ce64664c16b7ffc0f3e6db64d014af6"
+    "protocol/schema/protocol.toml": "4ad09f1c24b73cfa2e6301a93f2f68a3e0aeed28716c408503c5352ac2ed477b"
   }
 }

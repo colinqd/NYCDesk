@@ -378,10 +378,11 @@ protocol_version = 2
 #
 # schema_rev 36（画面开关 + 音频源，NYCD-433 任务 B）：新增 session.video_enable(68)；
 #   audio_start 增加 source；AudioDevice 增加 endpoint。
-# 为什么画面开关必须是一条双向消息（而不是 client_to_server）：任务 B 的用户需求是
-#   「不开远程画面的前提下仍能控制/传文件」——主控端关画面是主路径；但锁屏共享、
-#   双向互控（阶段 2）里被控端同样可能要主动停掉自己这一路视频，同一台 PeerSession
-#   的泵门语义两方向通用（都停在"别再采、别再编、别再发"）。
+# 为什么画面开关声明成双向（而不是 client_to_server）：任务 B 的用户需求是
+#   「不开远程画面的前提下仍能控制/传文件」——主控端关画面是主路径；双向互控（阶段 2）
+#   里被控端同样可能要主动停掉自己这一路视频。**PR-1 只实现主控端→被控端**：
+#   被控端有 handler 与泵门；主控端（client 侧）没有 handler，收到按"没有处理器的
+#   已注册消息"静默忽略（443 ⑪：别把注释写成"两方向已通用"误导下一批）。
 # 为什么是新增消息而不是 session.config 的一个字段：config 的语义是"重协商参数表"
 #   （fps/码率），开关画面不是参数，是**这一路要不要存在**；塞进 config 会让"config
 #   改参数触发重配"与"开关画面触发停泵"两条状态机搅在一起。
@@ -393,8 +394,10 @@ protocol_version = 2
 #   采集"（mic / loopback），设备报的是"这台设备是什么"（capture / render）——两个
 #   词表刻意不同名，防止把请求值直接当设备属性写回去。
 # 为什么不是破坏性变更：纯新增消息/枚举/可选字段；老主控端不发 68，老被控端收到
-#   video_enable 走"未知消息"分支（不回 BYE，会话继续）；不带 source 的 audio_start
-#   在新旧两端都按 mic 解释。
+#   video_enable 回 VERSION_UNSUPPORTED（非致命，不回 BYE，会话继续）。缺省枚举值的
+#   兼容性口径（443 ⑧）：**解码方向**逐字节不变（老对端发出的 audio_start/audio_list
+#   不带新键，新端按 Mic/Capture 解释）；**编码方向**新端会多写一个缺省字段
+#   （source=Mic / endpoint=Capture），老对端忽略未知键——兼容，但不是"逐字节不变"。
 schema_rev = "36"
 generator_version = "1"
 
@@ -535,7 +538,9 @@ AudioStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
 # schema_rev 36（NYCD-433 任务 B）：音频采集的**源**与设备的**端点类型**。
 # AudioSource 是 audio_start 请求的词表：mic = 被控端麦克风（既有行为）；
 # loopback = 被控端扬声器的 WASAPI 回采（任务 B 第二个缺口，PR-2 消费）。
-# 零值 Mic 是既有行为那一侧：老对端不带该字段时整条请求按麦克风解释，逐字节不变。
+# 零值 Mic 是既有行为那一侧（解码方向）：老对端发出的 audio_start 不带该字段，
+# 新端按麦克风解释 —— 老对端的字节一个都不用变。新端发出去的请求会多写 source=Mic，
+# 老对端忽略未知键（兼容，但不是逐字节不变，见 rev 36 总注）。
 AudioSource = ["Mic", "Loopback"]
 # AudioEndpoint 是 AudioDevice（audio_list 的行）的词表：capture = 采集端点（麦克风类）；
 # render = 渲染端点（扬声器类，loopback 采集的源）。零值 Capture 同样是既有语义那一侧。

@@ -137,6 +137,25 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 不排期；续传只靠同名 `file_offer` 与接收端磁盘上的 `.part`（见
 `native/common/include/nycdesk/session/file_channel.hpp`）。
 
+## 5.5 画面开关 video_enable（schema_rev 36，NYCD-433 任务 B）
+
+`session.video_enable`(68，双向声明，PR-1 只实现主控端→被控端) 是画面这一路的总闸：
+
+* **off = 全链路无采屏**（2026-12-27 拍板，NYCD-443）：被控端对桌面采集后端调
+  `Shutdown`（WGC/DXGI 的重复 Init 本来就是设计的重启路径）、泵门整拍跳过；
+  锁屏共享活着时连共享段采集与 SYSTEM 助手一起收（`lock_screen share=off why=video_off`），
+  输入钉在「拒绝本地」不变；画面关着期间锁屏看门狗**不启动**共享助手、不 Init 共享段。
+  键鼠不受影响——输入是会话的常驻能力，「不开画面也能控制」是任务 B 的验收项。
+* **on = 恢复**：重走 `Init`（按当前 `capture_display_id`）并强制 IDR——对端解码器在
+  断流期间丢了参考帧，从 P 帧接着解只会满屏马赛克。恢复时锁屏流程照常起助手。
+* **初始同步**：lane 的默认态是 off，所以主控端在会话建立/重连后按当前 lane 状态补发
+  一次（`video_enable off detail="session start lane off"`）——没有这一步，被控端会从
+  第一拍起照采照发（443 medium 1）。同一会话代次只发一条；用户再点开关走 toggle。
+* **兼容性**：老被控端收到回 VERSION_UNSUPPORTED（非致命，会话继续）；新端发出的
+  `audio_start.source` / `AudioDevice.endpoint` 会多写缺省字段，老对端忽略未知键。
+* 主控端侧没有 handler/泵门：收到（被控端方向，阶段 2 之前不会发生）按"没有处理器的
+  已注册消息"静默忽略。
+
 ## 6. 视频画质的可观测面
 
 从 `schema_rev 21`（历史引入）起 `session.stats` 追加了脏块指标（`dirty_block_count`、`dirty_area_ratio`、

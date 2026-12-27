@@ -307,10 +307,12 @@ manifest = "protocol/gen/manifest.json"
 #   dup / boundary / metrics 的阈值本轮一个都没动。
 # 36（NYCD-433 任务 B，2026-12-27）：新增会话消息 video_enable(68，both：enabled+detail)
 #   与枚举 AudioSource / AudioEndpoint；audio_start 加 source（缺省 Mic）、AudioDevice 加
-#   endpoint（缺省 Capture）。video_enable 是画面这一路的开关——关=被控端停采/停编/停发，
-#   开=恢复采集并补关键帧；输入不在射程里（键鼠转发常驻）。音频两枚举为 loopback 扬声器
-#   转发预先备好，本批不用；缺省值保证老对端的 audio_start/AudioDevice 逐字节不变。
-#   老对端收到 video_enable 按「不认识的消息」回 VERSION_UNSUPPORTED（非致命），会话继续。
+#   endpoint（缺省 Capture）。video_enable 是画面这一路的开关——关=被控端全链路停采
+#   （采屏/编码/发送全停，锁屏共享也不起助手），开=恢复采集并补关键帧；输入不在射程里
+#   （键鼠转发常驻）。音频两枚举为 loopback 扬声器转发预先备好，本批不用。兼容性口径：
+#   解码方向逐字节不变（老对端不带新键，新端按缺省解释）；编码方向新端多写一个缺省
+#   字段，老对端忽略未知键——兼容但不是逐字节不变；老对端收到 video_enable 回
+#   VERSION_UNSUPPORTED（非致命），会话继续。
 #   上限随 schema 走，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
 schema_rev_max = 36
 
