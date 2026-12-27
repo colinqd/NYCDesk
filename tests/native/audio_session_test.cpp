@@ -101,18 +101,23 @@ class FakeAudioBackend final : public AudioCaptureBackend {
   std::vector<std::int16_t> buffer = std::vector<std::int16_t>(480, 100);
 };
 
-AudioDeviceInfo MakeDevice(const std::string& id, bool is_default) {
+AudioDeviceInfo MakeDevice(const std::string& id, bool is_default,
+                           nycdesk::media::AudioEndpoint endpoint =
+                               nycdesk::media::AudioEndpoint::Capture) {
   AudioDeviceInfo device;
   device.audio_id = id;
   device.name = id + "-name";
   device.is_default = is_default;
+  device.endpoint = endpoint;
   return device;
 }
 
-AudioStart MakeStart(const std::string& id, std::uint32_t kbps) {
+AudioStart MakeStart(const std::string& id, std::uint32_t kbps,
+                     nycdesk::protocol::AudioSource source = nycdesk::protocol::AudioSource::Mic) {
   AudioStart start{};
   start.audio_id = id;
   start.kbps = kbps;
+  start.source = source;
   return start;
 }
 
@@ -280,6 +285,58 @@ TEST(audio_session_switch_device_stops_old_one_first) {
 
   // 同一台再请求一次是幂等的：不重开设备（重开会让对端音频断一下）。
   const nycdesk::protocol::AudioState idempotent = session->Start(MakeStart("mic-b", 64));
+  CHECK(idempotent.state == AudioStreamState::Streaming);
+  CHECK_EQ(backend.start_calls, 2);
+}
+
+
+// ---------------------------------------------------------------------------
+// 7) 扬声器 loopback（schema_rev 36 的 source，NYCD-433 任务 B PR-2）：类型路由与
+//    幂等口径 —— 空 id 表示「该类型的默认设备」，类型变了必须先停再开。
+// ---------------------------------------------------------------------------
+TEST(audio_session_loopback_starts_render_device) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("mic-a", true));
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  const nycdesk::protocol::AudioState state =
+      session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+  CHECK(state.state == AudioStreamState::Streaming);
+  CHECK_EQ(state.audio_id, std::string("spk-a"));
+  CHECK(backend.last_request.endpoint == nycdesk::media::AudioEndpoint::Render);
+}
+
+TEST(audio_session_loopback_rejects_mic_device_id) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("mic-a", true));
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  // id 指向麦克风、source 说要扬声器：类型不一致必须报「没这台设备」，不许悄悄
+  // 开成麦克风（用户会以为在听对方房间，实际在听对方的麦克风）。
+  const nycdesk::protocol::AudioState state =
+      session->Start(MakeStart("mic-a", 64, nycdesk::protocol::AudioSource::Loopback));
+  CHECK(state.state == AudioStreamState::Error);
+  CHECK_EQ(backend.start_calls, 0);
+}
+
+TEST(audio_session_switch_type_stops_old_one_first) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("mic-a", true));
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  CHECK(session->Start(MakeStart("mic-a", 64)).state == AudioStreamState::Streaming);
+
+  // 听扬声器（空 id = 该类型默认）：先停麦克风再开扬声器，不隐式并存两路。
+  const nycdesk::protocol::AudioState switched =
+      session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+  CHECK(switched.state == AudioStreamState::Streaming);
+  CHECK_EQ(backend.stop_calls, 1);
+  CHECK_EQ(backend.start_calls, 2);
+  CHECK(backend.last_request.endpoint == nycdesk::media::AudioEndpoint::Render);
+
+  // 同类型空 id 再请求一次是幂等的：不重开设备。
+  const nycdesk::protocol::AudioState idempotent =
+      session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
   CHECK(idempotent.state == AudioStreamState::Streaming);
   CHECK_EQ(backend.start_calls, 2);
 }
