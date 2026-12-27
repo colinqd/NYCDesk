@@ -424,9 +424,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "contract.schema_rev_max": {
-          "digest": "9f14025af0065b30",
-          "value": 35,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "76a50887d8f1c2e9",
+          "value": 36,
+          "why": "schema_rev_max 35→36 随 schema_rev 36 走（NYCD-433 任务 B：video_enable(68, both)+AudioSource/AudioEndpoint+audio_start.source/AudioDevice.endpoint；老对端回 VERSION_UNSUPPORTED 非致命会话继续；dup/boundary/metrics 阈值本轮一个都没动）"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
