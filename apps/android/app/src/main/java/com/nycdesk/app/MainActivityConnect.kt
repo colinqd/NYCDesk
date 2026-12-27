@@ -767,7 +767,7 @@ internal fun MainActivity.startRealConnect(host: String, port: Int, code: String
         try {
             setConnectStage(ConnectStage.SIGNALING, "$host:$port")
             sig = SignalingClient(host, port, trustPlan)
-            sig.connect()                       // TCP + TLS 1.3 + CA 链校验 + pin 固定
+            sig.connect()                       // TCP + TLS 1.3 首选、1.2 回退 + CA 链校验 + pin 固定
             val ping = sig.ping()               // 协议握手往返（nonce 回显）
             setConnectStage(ConnectStage.LOOKUP)
             val lookup = sig.lookup(code)       // 配对码查被控端（随机码用后失效；自设码可重复查）

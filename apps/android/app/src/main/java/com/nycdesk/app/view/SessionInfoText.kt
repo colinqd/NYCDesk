@@ -25,7 +25,7 @@ data class SessionInfoState(
     val fpsTenths: Int = 0,
     val kbps: Int = 0,
     val frames: Int = 0,
-    /** 协商到的 TLS 版本（"TLSv1.3"）；null = 明文或未连接。 */
+    /** 协商到的 TLS 版本（"TLSv1.3" 或 "TLSv1.2"）；null = 明文或未连接。 */
     val tls: String? = null,
     /**
      * 这条连接走上的路由（分流 / 直连 / 中继 / 未设标识），由 `SessionRoute.classify` 判定。

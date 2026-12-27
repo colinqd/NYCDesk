@@ -10,10 +10,10 @@ package com.nycdesk.app.net
  *     一行灰字去翻配置，而这一行一旦被忽略，后面整场会话都是裸奔的。
  *
  * 所以这里把三种结局写成显式类型：
- *   - [Mode.Tls]：有 pin 就只走 TLS 1.3 + pin 校验，**不退回**明文；
+ *   - [Mode.Tls]：有 pin 就走 TLS 1.3 首选、1.2 回退 + pin 校验，**不退回**明文；
  *   - [Mode.PlaintextDev]：只有调试构建 + 显式请求（`--ez plaintext true`，或 devtrust）才允许，
  *     并且调用方必须让 [Decision.badge] **持续可见**——不是 toast，也不是一条会被状态文案冲掉的行；
- *   - [Mode.TlsUnpinned]：**没有 pin 但有配对码**时也走 TLS 1.3，只是不钉身份，
+ *   - [Mode.TlsUnpinned]：**没有 pin 但有配对码**时也走 TLS 1.3 首选、1.2 回退，只是不钉身份，
  *     身份由 SRP-6a 认（v1.19，方案 §P1）。它与 [Mode.Tls] 分开，界面才写得清"凭什么信对端"；
  *   - [Mode.Refused]：其余一切情况，含「既没 pin 也没码」，错误信息要直接告诉用户缺什么。
  *

@@ -75,8 +75,13 @@ object TlsProtocolPolicy {
         while (node != null) {
             when (node) {
                 is ConnectException, is NoRouteToHostException, is UnknownHostException -> return false
-                is SSLException -> return true
-                is IOException -> return true
+            }
+            node = node.cause
+        }
+        node = e
+        while (node != null) {
+            when (node) {
+                is SSLException, is IOException -> return true
             }
             node = node.cause
         }

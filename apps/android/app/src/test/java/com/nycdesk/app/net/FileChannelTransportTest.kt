@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * 独立文件通道的**传输层**（schema_rev 33）：拨号、TLS 1.3、hello → ready、读线程分派。
+ * 独立文件通道的**传输层**（schema_rev 33）：拨号、TLS 1.3 首选/1.2 回退、hello → ready、读线程分派。
  *
  * 为什么必须补这一条：`FileChannelTransport` 在 2026-12-22 之前**零自动化覆盖** ——
  * 拨号、TLS、`file_channel_hello` / `file_channel_ready` 握手、读线程分派只经过编译。
@@ -76,7 +76,7 @@ class FileChannelTransportTest {
     }
 
     /**
-     * 拨号 + TLS 1.3 + hello/ready + 读线程分派，一条用例走完四跳。
+     * 拨号 + TLS 1.3 首选/1.2 回退 + hello/ready + 读线程分派，一条用例走完四跳。
      *
      * 为什么合成一条而不是拆四条：这四跳是**同一条连接的生命周期**，拆开就要为每一跳
      * 各起一个服务端、各握一次手，而它们之间没有独立的失败模式 —— 任何一跳断了，
@@ -124,7 +124,7 @@ class FileChannelTransportTest {
             assertTrue("拨号必须成功，实际失败原因：${transport.failure}", transport.connect())
 
             assertEquals(
-                "被控端只接受 TLS 1.3；协商到 1.2 时功能一切正常，只有版本号能说出来",
+                "被控端支持 1.3/1.2；首选 1.3，协商到 1.2 时功能一切正常，只有版本号能说出来",
                 "TLSv1.3",
                 transport.negotiatedProtocol,
             )

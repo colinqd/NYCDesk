@@ -3,8 +3,11 @@ package com.nycdesk.app.net
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.net.ConnectException
+import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
 
@@ -70,6 +73,26 @@ class TlsProtocolPolicyTest {
         assertFalse(
             "连接被拒（TCP 层）不重试",
             TlsProtocolPolicy.shouldRetryWithTls12(ConnectException("Connection refused")),
+        )
+        assertFalse(
+            "外层是 IOException、内层是连接被拒：整条 cause 链都要扫到，不重试",
+            TlsProtocolPolicy.shouldRetryWithTls12(IOException("outer", ConnectException("Connection refused"))),
+        )
+        assertFalse(
+            "外层是 SSLHandshakeException、内层是路由不通：不重试",
+            TlsProtocolPolicy.shouldRetryWithTls12(
+                SSLHandshakeException("outer").apply { initCause(NoRouteToHostException("no route")) },
+            ),
+        )
+        assertFalse(
+            "外层是 IOException、内层是解析失败：不重试",
+            TlsProtocolPolicy.shouldRetryWithTls12(IOException("outer", UnknownHostException("no such host"))),
+        )
+        assertTrue(
+            "外层是 IOException、内层是握手失败：仍按握手失败重试",
+            TlsProtocolPolicy.shouldRetryWithTls12(
+                IOException("outer").apply { initCause(SSLHandshakeException("inner")) },
+            ),
         )
     }
 }

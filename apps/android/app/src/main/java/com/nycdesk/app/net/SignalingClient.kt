@@ -6,9 +6,9 @@ import java.io.Closeable
 import java.io.IOException
 
 /**
- * 信令客户端：TCP + TLS 1.3 + SPKI pin → NDJSON 信封收发。
+ * 信令客户端：TCP + TLS 1.3 首选、1.2 回退 + SPKI pin → NDJSON 信封收发。
  *
- * 与服务端 internal/wire（TLS 1.3 / NDJSON）+ internal/app.Envelope 对齐；
+ * 与服务端 internal/wire（TLS 1.3 首选、1.2 回退 / NDJSON）+ internal/app.Envelope 对齐；
  * 所有阻塞操作由调用方放到后台线程，本类不做线程调度。
  */
 class SignalingClient(
