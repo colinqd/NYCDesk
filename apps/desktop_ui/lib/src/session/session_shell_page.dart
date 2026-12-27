@@ -806,11 +806,27 @@ class _SessionShellPageState extends State<SessionShellPage>
   ///
   /// 由画面上的**一次按下**触发（见 [SessionVideoDock.onCaptureRequest]）。那一下按下
   /// 同时照样转发成远端的一次点击——它落在用户看着的位置上，吞掉反而让人以为「点了没反应」。
+  ///
+  /// 每一次按下（不只是捕获态的进出）都要把键盘归属重新钉回会话页：捕获态里用户
+  /// 点过面板的「键盘输入」框后，焦点会停在本地面板上——面板在转发器的焦点子树
+  /// 之外，物理键从此全被那个文本框吞掉，点画面也不会自己回去（NYCD-433 现场：
+  /// 「被键盘抢控制」）。点击画面的语义是「我要操作远端」，所以这一次按下必须
+  /// 同时把 IME 落点拿回焦点。
   void _enterCapture() {
-    if (_capturing || !_inputReady) {
+    if (!_inputReady) {
       return;
     }
-    setState(() => _capturing = true);
+    if (!_capturing) {
+      setState(() => _capturing = true);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_capturing || !_inputReady) {
+        return;
+      }
+      if (widget.onText != null && _localImeEnabled) {
+        _imeKey.currentState?.claimFocus();
+      }
+    });
   }
 
   /// 退出捕获并**无条件**发一条 `ReleaseAll`：远端可能正按着用户切窗口前按下的键。

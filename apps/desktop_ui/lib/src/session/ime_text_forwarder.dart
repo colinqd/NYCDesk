@@ -151,6 +151,13 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     });
   }
 
+  /// 让落点重新拿焦点：挂载与重连之外的场景（捕获态里用户点过面板文本框，
+  /// 或捕获退出又重进）由会话页在画面按下时驱动这一下，把键盘归属钉回落点。
+  /// 不主动抢：只有会话页在「用户点了画面」这条路径上调用。
+  void claimFocus() {
+    _claimFocusIfEnabled();
+  }
+
   @override
   void dispose() {
     _controller.dispose();
