@@ -23,11 +23,15 @@
 
 ## 交付与轮换
 
-- **打包**：把本文件拷到客户端/桌面交付目录里 `nycdesk_client.exe` / `nycdesk_ffi.dll` 旁边，
-  文件名保持 `signaling-ca.pem`。
+- **放哪**：模块 exe/dll 同级、文件名必须叫 `signaling-ca.pem`。一个交付目录放一份就覆盖
+  三种运行形态：`nycdesk_client.exe`（CLI）、`nycdesk_host.exe`（被控宿主，main 里走
+  DialSignaling 的两处同走 kIssuerCA pin）、`nycdesk_ffi.dll`（桌面壳加载的 DLL）。便携包/
+  MSIX 里根目录与 desktop/ 各一份（拷贝与判据在 packaging/windows/ 与
+  apps/desktop_ui/windows/copy_runtime_deps.cmake，漏拷会在打包期直接失败）。
 - **换 CA 时**：本文件与 `pki/manifest.json` 里的 pin 必须同一次部署一起换——只换一边，
   1809 客户端会在「随包 CA 验签通过但 pin 不符」上报 TLS_PIN_MISMATCH（真实身份会在
-  日志里给出，不是静默降级）。
+  日志里给出，不是静默降级）。防"只换一边"的自动判据：
+  `server/signaling/internal/secure/bundled_ca_test.go`（SPKI==pin，含篡改反例）。
 - CLI 验证一行（对这份文件）：
   `openssl x509 -in pki/deploy/signaling-ca.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl sha256`
   输出必须等于 manifest 里的 pin。

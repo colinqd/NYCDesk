@@ -28,6 +28,12 @@ foreach ($name in @('nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll')
         exit 2
     }
 }
+# 随包签发 CA（NYCD-431 增量）：MSIX 包里 exe/dll 同级必须有（1809 降级第 2 级来源）。
+$bundledCa = Join-Path $repoRoot 'pki\deploy\signaling-ca.pem'
+if (-not (Test-Path -LiteralPath $bundledCa)) {
+    Write-Host 'FAIL: 缺少 pki\deploy\signaling-ca.pem（随包签发 CA 是交付必需物料，见 pki/deploy/README.md）'
+    exit 2
+}
 $desktopSrc = Join-Path $repoRoot 'apps\desktop_ui\build\windows\x64\runner'
 $desktopConfig = $null
 foreach ($config in @('Release', 'Profile', 'Debug')) {
@@ -49,6 +55,7 @@ New-Item -ItemType Directory -Force -Path $assets | Out-Null
 foreach ($name in @('nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll')) {
     Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $stage $name)
 }
+Copy-Item -LiteralPath $bundledCa -Destination (Join-Path $stage 'signaling-ca.pem')
 $desktopFiles = Join-Path (Join-Path $desktopSrc $desktopConfig) '*'
 Copy-Item -Path $desktopFiles -Destination $stage -Recurse -Force
 
