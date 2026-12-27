@@ -263,6 +263,66 @@ void main() {
     }
   });
 
+  testWidgets('Windows 鼠标：面板文本框抢焦点后点画面，键盘归属不被面板 onTapOutside 撤销',
+      (WidgetTester tester) async {
+    // NYCD-434 第三轮 high（**原始用户路径**）：面板文本框持有焦点时点画面，
+    // 同一轮事件里深层先收回键盘归属、根上面板文本框的默认 onTapOutside 又把
+    // 焦点撤到 FocusScope——收回如果在同轮事件里同步执行就必输。用例 6 只
+    // 覆盖「落点已持焦点」的路径，这条钉住原始路径；默认 android+touch 平台
+    // 上它永远是绿的，必须 windows + 鼠标真手势。
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(deviceName: '设备 A'),
+        onInput: (DesktopInputEvent event) {
+          events.add(event);
+          return 0;
+        },
+        onText: (String text, int replaceLen, int coveredKey) => 0,
+        initialLocalImeEnabled: true,
+        pumps: 2,
+      );
+      events.clear();
+
+      // 鼠标真手势点面板「键盘输入」框：焦点落在本地面板文本框上。
+      final Offset panelCenter =
+          tester.getCenter(find.byKey(const Key('controlPanelText')));
+      final TestGesture panelGesture =
+          await tester.startGesture(panelCenter, kind: PointerDeviceKind.mouse);
+      await panelGesture.up();
+      await tester.pump();
+
+      // 前置断言：此刻打 Z 留在本地（否则后面断言的不是「面板抢焦点」这条路径）。
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyZ);
+      await tester.pump();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyZ);
+      await tester.pump();
+      expect(kindOf(events, desktopInputKey), isEmpty,
+          reason: '前置：面板文本框持有焦点时物理键必须留在本地，不得外发远端');
+
+      // 鼠标点画面：收回的键盘归属必须活过同轮面板 onTapOutside 的撤销。
+      final Offset center =
+          tester.getCenter(find.byKey(const Key('sessionVideoSurface')));
+      final TestGesture gesture =
+          await tester.startGesture(center, kind: PointerDeviceKind.mouse);
+      await gesture.up();
+      await tester.pump();
+      await tester.pump();
+
+      // A 键必须外发（焦点被撤到 FocusScope 就一条都没有）。
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+      expect(kindOf(events, desktopInputKey), isNotEmpty,
+          reason: 'Windows 上「面板文本框→点画面」后键盘必须回到远端：面板默认 onTapOutside 不得撤销会话页收回的键盘归属');
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets('按住修饰键的状态下点击，再抬起修饰键，第三次点击仍外发',
       (WidgetTester tester) async {
     final List<DesktopInputEvent> events = <DesktopInputEvent>[];

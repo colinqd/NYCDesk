@@ -832,16 +832,28 @@ class _SessionShellPageState extends State<SessionShellPage>
       });
       return;
     }
-    // 已在捕获态（点过面板又点回画面、或 Tab 移出后点回来）：立即收回，
-    // 不等下一帧——远端画面静止时下一帧最多 1 秒，那一段按键会丢。
-    _reclaimKeyboardOwner();
+    // 已在捕获态（点过面板又点回画面、或 Tab 移出后点回来）：收回也不等下一帧
+    // ——远端画面静止时下一帧最多 1 秒，那一段按键会丢。但同样不能在**本轮
+    // 事件里同步**收：分发先深层后根，同一轮里根上的 TapRegionSurface 还会给
+    // 持有焦点的 TextField 补一发 onTapOutside unfocus（面板文本框保留默认
+    // 行为），同步收回的焦点会被它原样撤掉（NYCD-434 high：撤完焦点落
+    // FocusScope，键全丢）。微任务在本轮全部 onTapOutside 之后、下一帧之前
+    // 执行——撤销之后才收回，时序上赢定，又不用等帧。
+    scheduleMicrotask(() {
+      if (!mounted || !_capturing || !_inputReady) {
+        return;
+      }
+      _reclaimKeyboardOwner();
+    });
   }
 
   /// 把键盘归属按当前通道配置钉回唯一正确的焦点持有者。
   ///
   /// * 文本通道开着（IME 开）：落点是唯一焦点持有者，扫描码从它冒泡到转发器；
   /// * 文本通道关着：转发器的焦点节点自己持有。两个 `claimFocus()` 都是同步
-  ///   requestFocus，见各自实现里「为什么不再排帧末回调」。
+  ///   requestFocus，见各自实现里「为什么不再排帧末回调」；要错开同轮
+  ///   onTapOutside 撤销的延后收，在调用侧（[_enterCapture]）做，不在
+  ///   claimFocus 里做。
   void _reclaimKeyboardOwner() {
     if (widget.onText != null && _localImeEnabled) {
       _imeKey.currentState?.claimFocus();
