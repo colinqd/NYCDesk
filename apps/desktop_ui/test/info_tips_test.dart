@@ -52,7 +52,8 @@ const List<_TipCase> _kSettingsTips = <_TipCase>[
 const List<_TipCase> _kSessionTips = <_TipCase>[
   _TipCase('sessionTextureTip', 'FFI 纹理 #42', 'FFI 纹理 #42'),
   _TipCase('controlPanelTextTip', '物理键盘与输入法在会话页获得焦点时直接生效', '文本框每次点击发送一段'),
-  _TipCase('controlPanelLocalImeTip', '关闭时按键原样发给远端', '关闭时按键原样发给远端'),
+  // controlPanelLocalImeTip 随开关一起搬去了工具条（NYCD-433 批 1 · D5），
+  // 面板里不再有这枚 InfoTip；开关的语义说明现在由工具条按钮的 tooltip 持有。
 ];
 
 const List<_TipCase> _kTransferTips = <_TipCase>[
@@ -157,14 +158,13 @@ void main() {
           layout: const ControlPanelLayout(),
           onLayoutChanged: (ControlPanelLayout _) {},
           session: sessionSummaryForTests(textureId: 42),
-          localImeEnabled: false,
-          onLocalImeChanged: (bool _) {},
         ),
       ),
     ));
     await tester.pumpAndSettle();
     _expectRelocated(tester, _kSessionTips[1]);
-    _expectRelocated(tester, _kSessionTips[2]);
+    // controlPanelLocalImeTip 随开关搬去了工具条（NYCD-433 批 1 · D5），
+    // 面板里不再有第三条会话提示。
   });
 
   testWidgets('文件互传：重名规则收进问号，「不选就是拒绝」留在弹窗上', (WidgetTester tester) async {

@@ -185,8 +185,6 @@ class ControlPanel extends StatefulWidget {
     this.onText,
     this.textEnabled = false,
     this.textDisabledHint = '文本通道不可用',
-    this.localImeEnabled = false,
-    this.onLocalImeChanged,
     this.transfer,
     this.clipboard,
     this.audio,
@@ -226,11 +224,6 @@ class ControlPanel extends StatefulWidget {
   /// 文本通道不可用时的提示：不可用有三种成因（没有通道 / 还没接管键盘 / 没开本机输入法），
   /// 一律写「文本通道不可用」会让用户以为功能坏了。
   final String textDisabledHint;
-
-  /// 主控端是否启用**本机**输入法。默认 false：物理按键原样下发，远端用自己的输入法。
-  /// true 时本地输入法可以组合中文，上屏结果走文本通道（`session.text`）。
-  final bool localImeEnabled;
-  final ValueChanged<bool>? onLocalImeChanged;
 
   /// 文件互传。null = 本会话没有互传通道（不给一个按下去永远失败的入口）。
   final FileTransferController? transfer;
@@ -373,8 +366,6 @@ class _ControlPanelState extends State<ControlPanel> {
                                 const SizedBox(height: 10),
                                 _buildClipboard(),
                               ],
-                              const SizedBox(height: 6),
-                              _buildSwitches(),
                             ],
                           ),
                         ),
@@ -720,6 +711,10 @@ class _ControlPanelState extends State<ControlPanel> {
   ///
   /// 合在一行或用一个"音量"图标，用户会以为关掉声音就等于让对方安静下来 ——
   /// 而对面房间里的人照样听得见。
+  ///
+  /// NYCD-433 批 1（D2）：这里的**动作按钮**搬去了常驻工具条（会话页入口深的
+  /// 主诉）；面板留下的两行是**读数**——现在是什么状态、为什么不可用。一套真相
+  /// 不变：按钮与读数听的是同一批控制器。
   Widget _buildAudioAndMute(ThemeData theme) {
     final AudioController? audio = widget.audio;
     final HostAudioController? hostAudio = widget.hostAudio;
@@ -735,17 +730,7 @@ class _ControlPanelState extends State<ControlPanel> {
             listenable: audio,
             builder: (BuildContext context, Widget? _) {
               final bool unavailable = !audio.available;
-              final bool busy = audio.state == AudioState.starting;
               final bool on = audio.state == AudioState.on;
-              final String action = unavailable
-                  ? '不可用'
-                  : on
-                      ? '关闭声音'
-                      : busy
-                          ? '正在打开…'
-                          : (audio.state == AudioState.denied || audio.state == AudioState.failed)
-                              ? '重试打开声音'
-                              : '打开声音';
               final String status = unavailable
                   ? '本版本不支持在本机播放声音'
                   : switch (audio.state) {
@@ -771,12 +756,6 @@ class _ControlPanelState extends State<ControlPanel> {
                                   : theme.colorScheme.primary),
                       const SizedBox(width: 6),
                       const Text('声音'),
-                      const Spacer(),
-                      TextButton(
-                        key: const Key('controlPanelAudio'),
-                        onPressed: unavailable || busy ? null : () => audio.toggle(),
-                        child: Text(action),
-                      ),
                     ],
                   ),
                   Text(
@@ -803,7 +782,6 @@ class _ControlPanelState extends State<ControlPanel> {
           ListenableBuilder(
             listenable: hostAudio,
             builder: (BuildContext context, Widget? _) {
-              final bool unavailable = !hostAudio.available || hostAudio.pending;
               final String? message = hostAudio.message;
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -821,14 +799,6 @@ class _ControlPanelState extends State<ControlPanel> {
                       ),
                       const SizedBox(width: 6),
                       const Text('对方外放'),
-                      const Spacer(),
-                      // ★ 被控端不支持时按钮**仍然可点**：用户可能换一台被控端，而灰掉的
-                      // 按钮说不清"为什么不能点"。文案写清"被控端不支持"。
-                      TextButton(
-                        key: const Key('controlPanelHostAudio'),
-                        onPressed: unavailable ? null : () => hostAudio.toggle(),
-                        child: Text(hostAudio.actionLabel),
-                      ),
                     ],
                   ),
                   Text(
@@ -871,30 +841,4 @@ class _ControlPanelState extends State<ControlPanel> {
     }
     return ClipboardSection(controller: clipboard);
   }
-
-  Widget _buildSwitches() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        if (widget.onLocalImeChanged != null)
-          SwitchListTile(
-            key: const Key('controlPanelLocalIme'),
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            value: widget.localImeEnabled,
-            onChanged: widget.onLocalImeChanged,
-            title: Row(
-              children: <Widget>[
-                const Flexible(child: Text('使用本机输入法')),
-                InfoTip(
-                  key: const Key('controlPanelLocalImeTip'),
-                  message: '关闭时按键原样发给远端（默认）。',
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
 }

@@ -59,6 +59,22 @@ class AudioController extends ChangeNotifier {
   /// 没有导出（本版本未接入）或会话不在跑时，界面不显示这个入口。
   bool get available => channel.audioSupported && channel.audioAvailable;
 
+  /// 常驻工具条入口的提示（NYCD-433 批 1 · D2 搬家后提示跟着按钮走）：
+  /// 点下去会发生什么；没有能力时说明为什么点了没用。与面板读数各说各的角度——
+  /// 提示说「会发生什么」，读数说「现在是什么」。
+  String get actionLabel {
+    if (!available) {
+      return '不可用';
+    }
+    return switch (_state) {
+      AudioState.on => '关闭声音',
+      AudioState.starting => '正在打开…',
+      AudioState.denied => '重试打开声音',
+      AudioState.failed => '重试打开声音',
+      AudioState.off => '打开声音',
+    };
+  }
+
   Future<void> toggle() async {
     if (!available) {
       return;

@@ -684,6 +684,82 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
   }
 
+  /// D2 工具条上的会话动作（NYCD-433 批 1）：听麦克风 / 静音外放 / 输入法。
+  ///
+  /// 能力与状态都长在页面的控制器上（与面板读数同源）；这里只造入口——每个入口
+  /// 自己包 ListenableBuilder，状态变化只刷新自己那一格。没有新能力：D-03 的
+  /// 「一个能力一个入口」不变，只是家从面板搬到了常驻工具条。
+  List<Widget> _buildToolbarActions() {
+    final AudioController? audio = _audio;
+    final HostAudioController? hostAudio = _hostAudio;
+    return <Widget>[
+      if (audio != null)
+        ListenableBuilder(
+          listenable: audio,
+          builder: (BuildContext context, Widget? _) => _toolbarIcon(
+            key: const Key('sessionToolbarMic'),
+            tooltip: audio.actionLabel,
+            icon: Icons.mic,
+            // 在听 = 正在生效（绿）；没能力 = 灰；其余（关/打开中/失败）= 可点。
+            color:
+                audio.state == AudioState.on
+                    ? kSuccess
+                    : audio.available
+                        ? Colors.white70
+                        : Colors.white38,
+            onPressed: () => audio.toggle(),
+          ),
+        ),
+      if (hostAudio != null)
+        ListenableBuilder(
+          listenable: hostAudio,
+          builder: (BuildContext context, Widget? _) => _toolbarIcon(
+            key: const Key('sessionToolbarMute'),
+            tooltip: hostAudio.actionLabel,
+            // 静音中显示 volume_off（正在生效），没静音显示可点的 volume_mute。
+            icon: hostAudio.muted ? Icons.volume_off : Icons.volume_mute,
+            color:
+                hostAudio.muted
+                    ? kSuccess
+                    : hostAudio.unsupported
+                        ? Colors.white38
+                        : Colors.white70,
+            onPressed: () => hostAudio.toggle(),
+          ),
+        ),
+      // 输入法开关（D5）：默认关（原始按键是默认态）。开 = 绿（正在生效）。
+      _toolbarIcon(
+        key: const Key('sessionToolbarIme'),
+        tooltip: '使用本机输入法：开启后打字先在本机上屏再发出；关闭时按键原样发给远端',
+        icon: Icons.keyboard,
+        color: _localImeEnabled ? kSuccess : Colors.white70,
+        onPressed:
+            _localImeAvailable
+                ? () => unawaited(_applyLocalIme(!_localImeEnabled))
+                : null,
+      ),
+    ];
+  }
+
+  /// 「断开连接」主入口：唯一停止动作，常驻工具条最右（收起时也保留）。
+  /// 红填充 = 停止，与被控端的「断开被控」同一语义（用户 2026-12-19 对齐三态语言）。
+  Widget _buildDisconnectPill() {
+    return FilledButton.icon(
+      key: const Key('sessionDisconnectButton'),
+      style: FilledButton.styleFrom(
+        backgroundColor: kDanger,
+        foregroundColor: Colors.white,
+        visualDensity: VisualDensity.compact,
+        minimumSize: const Size(0, 28),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: widget.onDisconnect,
+      icon: const Icon(Icons.link_off, size: 14),
+      label: const Text('断开连接', style: TextStyle(fontSize: 12)),
+    );
+  }
+
   /// 文本下发的唯一出口（IME 上屏与面板发送都走这里），失败就显示出来。
   int _sendText(String text, int replaceLen, [int coveredKey = 0]) {
     final int Function(String, int, int)? send = widget.onText;
@@ -1055,6 +1131,8 @@ class _SessionShellPageState extends State<SessionShellPage>
             onSurfaceRect: _onSurfaceRect,
             cpuFrames: widget.cpuFrames,
             cursorSource: widget.cursorSource,
+            toolbarActions: _buildToolbarActions(),
+            toolbarTrailing: _buildDisconnectPill(),
           ),
         ),
         Positioned(
@@ -1146,23 +1224,6 @@ class _SessionShellPageState extends State<SessionShellPage>
             ),
           ),
         ),
-        Positioned(
-          right: 16,
-          bottom: 16,
-          // 断开是一次「停止」：与被控端那枚红色「断开被控」同一个颜色、同一个重量。
-          // 页面上这枚是主入口（控制面板收起时它仍然在），面板里那枚是同色的次级
-          // 文字按钮——同色不同重量，本来就该这样分工（用户 2026-12-19 对齐三态语言）。
-          child: FilledButton.icon(
-            key: const Key('sessionDisconnectButton'),
-            style: FilledButton.styleFrom(
-              backgroundColor: kDanger,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: widget.onDisconnect,
-            icon: const Icon(Icons.link_off),
-            label: const Text('断开连接'),
-          ),
-        ),
       ],
     );
     // 焦点归属：IME 落点必须挂在转发器的焦点节点**子树内**。
@@ -1225,10 +1286,6 @@ class _SessionShellPageState extends State<SessionShellPage>
             textDisabledHint: widget.onText == null
                 ? '文本通道不可用'
                 : (!capturing ? '点击画面接管键盘后可用' : '开启「使用本机输入法」后可用'),
-            localImeEnabled: _localImeEnabled,
-            onLocalImeChanged: _localImeAvailable
-                ? (bool value) => unawaited(_applyLocalIme(value))
-                : null,
             transfer: _transfer,
             clipboard: _clipboard,
             audio: _audio,
@@ -1634,6 +1691,27 @@ class KeyboardForwarderState extends State<KeyboardForwarder>
 ///   目视画面、低头找坑、点下去、再抬头看光标跳哪去了。画面上直接点则所见即所得，
 ///   也让 letterbox 的坐标修正有了真实意义（原来那套归一化对不上任何东西）。
 ///   画面之外没有第二块输入区：用户在画面上点什么，远端就在哪儿响应。
+/// 工具条上的一个图标按钮：图标尺寸、密度、最小点击区**所有**工具条按钮共用一份
+/// （dock 自带的文件/两路/画面控制，与页面搬进来的声音/输入法/断开，同一份规格）。
+Widget _toolbarIcon({
+  required Key key,
+  required String tooltip,
+  required IconData icon,
+  required Color color,
+  required VoidCallback? onPressed,
+}) {
+  return IconButton(
+    key: key,
+    onPressed: onPressed,
+    tooltip: tooltip,
+    iconSize: 16,
+    visualDensity: VisualDensity.compact,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+    icon: Icon(icon, color: color),
+  );
+}
+
 class SessionVideoDock extends StatefulWidget {
   const SessionVideoDock({
     super.key,
@@ -1656,6 +1734,11 @@ class SessionVideoDock extends StatefulWidget {
     this.cpuFrames,
     this.cursorSource,
     this.onOpenFileManager,
+    // D2（NYCD-433 批 1）：页面级会话动作（听麦克风/静音外放/输入法）与「断开」
+    // 主入口。能力长在页面上（控制器与回调都是页面的），入口长在工具条上——
+    // 工具条只负责把它们排进一行，不拥有其中任何一个状态。
+    this.toolbarActions = const <Widget>[],
+    this.toolbarTrailing,
   });
 
   /// 四路开关的唯一状态源（COL-254）。null = 没有 lane（旧测试/预览）：
@@ -1705,6 +1788,14 @@ class SessionVideoDock extends StatefulWidget {
   /// 打开文件管理窗口（页面提供；null = 测试里没接线，按钮不可点）。
   final VoidCallback? onOpenFileManager;
 
+  /// 页面提供的工具条动作（听麦克风 / 静音外放 / 输入法）。页面自己包好
+  /// ListenableBuilder：动作状态变化时刷新的是入口自己的那一格。
+  final List<Widget> toolbarActions;
+
+  /// 工具条最右端的常驻项：「断开连接」主入口。收起工具条时它保留（唯一停止
+  /// 入口不跟着让位）。
+  final Widget? toolbarTrailing;
+
   /// 画面内容矩形的**客户端物理像素**矩形（原点 = 窗口内容区左上角）。
   ///
   /// 为什么由本 widget 上报而不是页面自己算：矩形依赖 letterbox 档位、缩放系数与
@@ -1744,6 +1835,10 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   SessionZoomMode _mode = SessionZoomMode.fit;
   double _zoom = kSessionZoomDefault;
   Offset _viewAnchor = kSessionDefaultViewAnchor;
+
+  /// 工具条收起态（D2）：收起后只剩「断开 + 展开」两个常驻项。
+  /// 不落盘——会话是临时现场，收起是一次性的让位，不是偏好设置。
+  bool _toolbarCollapsed = false;
 
   /// 背板的 RenderObject 锚点（`Key('sessionVideoBox')` 被既有测试用着，不能占）。
   final GlobalKey _videoBoxKey = GlobalKey();
@@ -2032,7 +2127,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                         bottom: 8,
                         child: IgnorePointer(
                           child: Align(
-                            alignment: Alignment.bottomCenter,
+                            alignment: Alignment.bottomLeft,
                             child: widget.captureOverlay,
                           ),
                         ),
@@ -2054,7 +2149,8 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
     );
   }
 
-  /// 工具条：两路开关 + 三档 + 当前缩放 + 平移提示 + 重置。盖在画面右上角。
+  /// 工具条：文件 / 两路开关 / 会话动作（听麦克风、静音外放、输入法）/ 三档 +
+  /// 当前缩放 + 平移提示 + 重置 + 断开。常驻画面底部中央（D2）。
   ///
   /// 外面套一个 opaque 的 GestureDetector：工具条是本地控件，落在它上面的按下
   /// 不能同时点到远端（否则点「1:1」会顺手在远端那个位置点一下）。
@@ -2067,106 +2163,140 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
     required bool showViewControls,
   }) {
     return Positioned(
-      top: 8,
-      right: 8,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {},
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: math.max(0, boxWidth - 16)),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.6),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-              // 工具条不参与本地焦点遍历（descendantsAreFocusable: false）：
-              // 会话里 Tab 的语义是「发给远端 + 把本地焦点交给输入子树之外的
-              // 控件」（NYCD-434 medium 1 的护栏用例钉着这个顺序）。工具条是
-              // 鼠标优先的控件，又悬在画面最上方——让 Tab 的第一站落在它身上，
-              // 等于把「移出输入子树」推迟到不知道第几个 Tab 之后。点击不受
-              // 影响，只是不再承接键盘焦点。
-              child: FocusTraversalGroup(
-                descendantsAreFocusable: false,
-                child: Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 4,
-                  runSpacing: 2,
-                  children: <Widget>[
-                    // 文件管理在两路开关之前：它是「搬文件」这一个独立动作，
-                    // 不属于画面 lane，也不该因为某一路没开就藏起来。
-                    _toolbarIcon(
-                      key: const Key('sessionFileManager'),
-                      tooltip: '文件管理：本机与被控端互传文件（独立窗口）',
-                      icon: Icons.folder_open,
-                      color:
-                          widget.sessionConnected
-                              ? theme.colorScheme.primary
-                              : Colors.white38,
-                      onPressed:
-                          widget.sessionConnected
-                              ? widget.onOpenFileManager
-                              : null,
-                    ),
-                    // 两路开关按用户给的顺序排：摄像头 / 远程桌面。声音与静音的真入口在
-                    // 控制面板（同一个能力只允许一个入口、一套真相，D-03）。
-                    // 每一路只表达一件事；灰/亮只看 lane 状态（见 [_buildLaneButton]）。
-                    if (widget.media != null)
-                      for (final MediaLane lane in const <MediaLane>[
-                        MediaLane.camera,
-                        MediaLane.desktop,
-                      ])
-                        _buildLaneButton(theme, lane),
-                    if (showViewControls) ...<Widget>[
-                      // 目标屏选择在浮动控制面板里（与连接详情、键盘输入放在一起）：
-                      // 它属于"这次会话连的是哪块屏"，不属于"画面怎么缩放/平移"。
-                      for (final SessionZoomMode mode in SessionZoomMode.values)
-                        _buildModeButton(theme, mode),
-                      Text(
-                        '${(_zoom * 100).round()}%',
-                        key: const Key('sessionZoomPercent'),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                        ),
-                      ),
-                      if (geometry.overflows)
-                        const Text(
-                          '中键拖动平移',
-                          key: Key('sessionViewPanHint'),
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
-                        ),
-                      if (widget.mouseLockEnabled &&
-                          widget.mouseLocked &&
-                          !widget.remoteCursorBaked)
-                        const Text(
-                          '被控端未把光标画入画面：本地光标保持可见',
-                          key: Key('sessionMouseLockNoCursor'),
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
-                        ),
-                      if (widget.mouseLockEnabled)
+      left: 0,
+      right: 0,
+      bottom: 12,
+      child: Center(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {},
+          child: ConstrainedBox(
+            key: const Key('sessionToolbar'),
+            constraints: BoxConstraints(maxWidth: math.max(0, boxWidth - 16)),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.6),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                // 工具条不参与本地焦点遍历（descendantsAreFocusable: false）：
+                // 会话里 Tab 的语义是「发给远端 + 把本地焦点交给输入子树之外的
+                // 控件」（NYCD-434 medium 1 的护栏用例钉着这个顺序）。工具条是
+                // 鼠标优先的控件——让 Tab 的第一站落在它身上，等于把「移出输入
+                // 子树」推迟到不知道第几个 Tab 之后。点击不受影响，只是不再承接
+                // 键盘焦点。
+                child: FocusTraversalGroup(
+                  descendantsAreFocusable: false,
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    runSpacing: 2,
+                    children: <Widget>[
+                      if (_toolbarCollapsed)
+                        ...<Widget>[
+                          // 收起 = 不常用的画面控制让位；唯一停止入口与展开把手留下。
+                          if (widget.toolbarTrailing != null)
+                            widget.toolbarTrailing!,
+                          _toolbarIcon(
+                            key: const Key('sessionToolbarHandle'),
+                            tooltip: '展开工具条',
+                            icon: Icons.expand_less,
+                            color: Colors.white70,
+                            onPressed:
+                                () => setState(() => _toolbarCollapsed = false),
+                          ),
+                        ]
+                      else ...<Widget>[
+                        // 文件管理在两路开关之前：它是「搬文件」这一个独立动作，
+                        // 不属于画面 lane，也不该因为某一路没开就藏起来。
                         _toolbarIcon(
-                          key: const Key('sessionMouseLock'),
-                          tooltip:
-                              widget.mouseLocked
-                                  ? '退出鼠标锁定（Esc）'
-                                  : '锁定鼠标：光标夹在画面内，按 Esc 退出',
-                          icon: widget.mouseLocked ? Icons.lock : Icons.mouse,
-                          // 锁定中 = 这一项正在生效：与被控端的「连接中」同一个绿。
-                          color: widget.mouseLocked ? kSuccess : Colors.white70,
-                          onPressed: widget.onToggleMouseLock,
+                          key: const Key('sessionFileManager'),
+                          tooltip: '文件管理：本机与被控端互传文件（独立窗口）',
+                          icon: Icons.folder_open,
+                          color:
+                              widget.sessionConnected
+                                  ? theme.colorScheme.primary
+                                  : Colors.white38,
+                          onPressed:
+                              widget.sessionConnected
+                                  ? widget.onOpenFileManager
+                                  : null,
                         ),
-                      _toolbarIcon(
-                        key: const Key('sessionZoomReset'),
-                        tooltip: '重置缩放与位置',
-                        icon: Icons.filter_center_focus,
-                        color: Colors.white70,
-                        onPressed: _resetView,
-                      ),
+                        // 两路开关按用户给的顺序排：摄像头 / 远程桌面。每一路只表达
+                        // 一件事；灰/亮只看 lane 状态（见 [_buildLaneButton]）。
+                        // 声音与静音不是 lane：它们的真入口随 D2 搬进了本工具条
+                        // （见 toolbarActions），面板只留读数。
+                        if (widget.media != null)
+                          for (final MediaLane lane in const <MediaLane>[
+                            MediaLane.camera,
+                            MediaLane.desktop,
+                          ])
+                            _buildLaneButton(theme, lane),
+                        // 页面搬进来的会话动作：听麦克风 / 静音外放 / 输入法（D2）。
+                        ...widget.toolbarActions,
+                      if (showViewControls) ...<Widget>[
+                        // 目标屏选择在浮动控制面板里（与连接详情、键盘输入放在一起）：
+                        // 它属于"这次会话连的是哪块屏"，不属于"画面怎么缩放/平移"。
+                        for (final SessionZoomMode mode in SessionZoomMode.values)
+                          _buildModeButton(theme, mode),
+                        Text(
+                          '${(_zoom * 100).round()}%',
+                          key: const Key('sessionZoomPercent'),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                          ),
+                        ),
+                        if (geometry.overflows)
+                          const Text(
+                            '中键拖动平移',
+                            key: Key('sessionViewPanHint'),
+                            style: TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                        if (widget.mouseLockEnabled &&
+                            widget.mouseLocked &&
+                            !widget.remoteCursorBaked)
+                          const Text(
+                            '被控端未把光标画入画面：本地光标保持可见',
+                            key: Key('sessionMouseLockNoCursor'),
+                            style: TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                        if (widget.mouseLockEnabled)
+                          _toolbarIcon(
+                            key: const Key('sessionMouseLock'),
+                            tooltip:
+                                widget.mouseLocked
+                                    ? '退出鼠标锁定（Esc）'
+                                    : '锁定鼠标：光标夹在画面内，按 Esc 退出',
+                            icon: widget.mouseLocked ? Icons.lock : Icons.mouse,
+                            // 锁定中 = 这一项正在生效：与被控端的「连接中」同一个绿。
+                            color: widget.mouseLocked ? kSuccess : Colors.white70,
+                            onPressed: widget.onToggleMouseLock,
+                          ),
+                        _toolbarIcon(
+                          key: const Key('sessionZoomReset'),
+                          tooltip: '重置缩放与位置',
+                          icon: Icons.filter_center_focus,
+                          color: Colors.white70,
+                          onPressed: _resetView,
+                        ),
+                        ],
+                        // 常驻最右：「断开连接」主入口 + 收起把手。
+                        if (widget.toolbarTrailing != null)
+                          widget.toolbarTrailing!,
+                        _toolbarIcon(
+                          key: const Key('sessionToolbarCollapse'),
+                          tooltip: '收起工具条',
+                          icon: Icons.expand_more,
+                          color: Colors.white70,
+                          onPressed:
+                              () => setState(() => _toolbarCollapsed = true),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -2175,27 +2305,6 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
       ),
     );
   }
-
-  /// 工具条上的一个图标按钮：图标尺寸、密度、最小点击区三个工具条按钮共用一份。
-  Widget _toolbarIcon({
-    required Key key,
-    required String tooltip,
-    required IconData icon,
-    required Color color,
-    required VoidCallback? onPressed,
-  }) {
-    return IconButton(
-      key: key,
-      onPressed: onPressed,
-      tooltip: tooltip,
-      iconSize: 16,
-      visualDensity: VisualDensity.compact,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-      icon: Icon(icon, color: color),
-    );
-  }
-
   /// 工具栏两路开关之一（摄像头 / 远程桌面）。
   ///
   /// 为什么按钮只有"可点/不可点"两种来源：`onPressed == null` 当且仅当
