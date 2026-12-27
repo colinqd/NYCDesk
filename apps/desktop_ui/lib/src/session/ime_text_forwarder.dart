@@ -306,6 +306,14 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
           enableSuggestions: false,
           maxLines: 1,
           showCursor: false,
+          // 落点**不吃**默认的 onTapOutside：Windows 上 TextField 点外默认
+          // 无条件 unfocus，而事件分发是先深层（画面按下 → 会话页收焦点）
+          // 后根（TapRegionSurface → tap outside unfocus），同一轮事件里
+          // 默认行为会把会话页刚收回的焦点原样撤掉（NYCD-434 high：撤完
+          // 焦点落 FocusScope，KeyboardForwarder 收不到键，点画面等于白点）。
+          // 键盘归属由会话页统一管（_enterCapture/_exitCapture），这里让位；
+          // 面板文本框不受影响，它保留默认行为（点外面就交还焦点）。
+          onTapOutside: (PointerDownEvent _) {},
           decoration: const InputDecoration(
             border: InputBorder.none,
             isCollapsed: true,

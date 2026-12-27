@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -217,6 +218,49 @@ void main() {
     await tester.pump();
     expect(kindOf(events, desktopInputKey), isNotEmpty,
         reason: '点画面之后键盘必须回到远端（IME 关也要收焦点）');
+  });
+
+  testWidgets('Windows 鼠标点画面：收回的焦点不被落点 onTapOutside 撤销',
+      (WidgetTester tester) async {
+    // NYCD-434 high：事件分发先深层（画面按下 → _enterCapture 同步收焦点）
+    // 后根（TapRegionSurface → 落点 TextField 的默认 onTapOutside 在 Windows
+    // 无条件 unfocus），同一轮事件里默认行为把刚收回的焦点撤掉，键全丢。
+    // 现有用例默认 android+touch 抓不到这条，必须 windows + 鼠标真手势。
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(deviceName: '设备 A'),
+        onInput: (DesktopInputEvent event) {
+          events.add(event);
+          return 0;
+        },
+        onText: (String text, int replaceLen, int coveredKey) => 0,
+        initialLocalImeEnabled: true,
+        pumps: 2,
+      );
+      events.clear();
+
+      // 鼠标真手势点画面（down+up），不是 tester.tap 的 touch 默认。
+      final Offset center =
+          tester.getCenter(find.byKey(const Key('sessionVideoSurface')));
+      final TestGesture gesture =
+          await tester.startGesture(center, kind: PointerDeviceKind.mouse);
+      await gesture.up();
+      await tester.pump();
+      await tester.pump();
+
+      // 焦点必须仍在落点里：打 A 键必须外发（被撤到 FocusScope 就一条都没有）。
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+      expect(kindOf(events, desktopInputKey), isNotEmpty,
+          reason: 'Windows 上点画面后落点必须持有焦点：默认 onTapOutside 不得撤销会话页收回的键盘归属');
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('按住修饰键的状态下点击，再抬起修饰键，第三次点击仍外发',
