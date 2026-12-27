@@ -152,7 +152,8 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(controller.state, AudioState.denied);
-    expect(controller.message, contains('被控端没有允许使用麦克风'));
+    expect(controller.message, contains('被控端没有允许使用音频'));
+    expect(controller.message, isNot(contains('被控端没有允许使用麦克风')));
     expect(controller.message, contains('--allow-audio'));
   });
 

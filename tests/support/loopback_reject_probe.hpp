@@ -69,7 +69,7 @@ class ProbeCaptureBackend final : public media::AudioCaptureBackend {
     }
     delivered_ = true;
     out->data = buffer_.data();
-    out->frames = static_cast<std::uint32_t>(buffer_.size());
+    out->frames = media::kAudioBlockFrames;
     out->timestamp_us = 0;
     return Status::Ok;
   }
@@ -81,7 +81,8 @@ class ProbeCaptureBackend final : public media::AudioCaptureBackend {
   }
   bool running() const override { return running_; }
 
-  std::vector<std::int16_t> buffer_ = std::vector<std::int16_t>(480, 100);
+  std::vector<std::int16_t> buffer_ =
+      std::vector<std::int16_t>(media::kAudioBlockFrames * media::kAudioChannels, 100);
   media::AudioCaptureRequest last_request{};
   int enumerate_calls{0};
   int start_calls{0};

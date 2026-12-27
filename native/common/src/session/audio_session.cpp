@@ -19,6 +19,27 @@
 namespace nycdesk {
 namespace session {
 
+namespace {
+
+const AudioDeviceInfo* PickDefaultDevice(const std::vector<AudioDeviceInfo>& devices,
+                                         media::AudioEndpoint endpoint) {
+  const AudioDeviceInfo* first = nullptr;
+  for (const AudioDeviceInfo& item : devices) {
+    if (item.endpoint != endpoint) {
+      continue;
+    }
+    if (first == nullptr) {
+      first = &item;
+    }
+    if (item.is_default) {
+      return &item;
+    }
+  }
+  return first;
+}
+
+}  // namespace
+
 AudioSession::AudioSession(AudioSessionConfig config) : config_(config) {}
 
 Status AudioSession::ListDevices(std::vector<AudioDeviceInfo>* out) const {
@@ -155,15 +176,7 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
   const AudioDeviceInfo* device = nullptr;
   if (request.audio_id.empty()) {
     // 该类型的默认设备优先；没有标默认的（部分驱动不报）就退回该类型第一台。
-    for (const AudioDeviceInfo& item : devices) {
-      if (item.endpoint != wanted_endpoint) {
-        continue;
-      }
-      device = &item;
-      if (item.is_default) {
-        break;
-      }
-    }
+    device = PickDefaultDevice(devices, wanted_endpoint);
     if (device == nullptr) {
       state_ = protocol::AudioStreamState::Error;
       active_audio_id_ = request.audio_id;
@@ -257,15 +270,7 @@ bool AudioSession::TakeDefaultChanged(protocol::AudioState* out) {
   const AudioDeviceInfo* device = nullptr;
   if (IsOk(listed)) {
     // 与 Start 同一口径：默认设备优先；部分驱动不报 is_default 时退回该类型第一台。
-    for (const AudioDeviceInfo& item : devices) {
-      if (item.endpoint != active_endpoint_) {
-        continue;
-      }
-      device = &item;
-      if (item.is_default) {
-        break;
-      }
-    }
+    device = PickDefaultDevice(devices, active_endpoint_);
   }
   if (device == nullptr) {
     (void)config_.backend->Stop();

@@ -633,22 +633,25 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     std::fflush(stdout);
   });
   const auto reject_loopback = [&](const char* reason, protocol::ErrorCode code,
-                                   const std::string& message) {
+                                   const std::string& message) -> bool {
     std::printf("audio_loopback_rejected reason=%s allowed=%d render=%u message=%s\n", reason,
                 peer_audio_allowed ? 1 : 0, static_cast<unsigned>(peer_audio_render_count),
                 message.c_str());
     std::fflush(stdout);
     if (!audio_active_id.empty()) {
-      loopback_reject_after_stop = true;
-      loopback_reject_code = std::string(protocol::ErrorCodeName(code));
-      loopback_reject_message = message;
       protocol::AudioStop stop{};
       stop.audio_id = audio_active_id;
       stop.detail = "loopback_rejected";
-      if (IsOk(session.SendAudioStop(stop))) {
-        std::printf("audio_stop_sent audio_id=%s\n", stop.audio_id.c_str());
-        std::fflush(stdout);
+      if (!IsOk(session.SendAudioStop(stop))) {
+        // 停流没发出去：保留 audio_active_id 下一拍重试，不能清 id/置 flag，否则宿主
+        // 继续推 mic，残留的 Stopped 还会被旧拒绝文案覆盖。
+        return false;
       }
+      std::printf("audio_stop_sent audio_id=%s\n", stop.audio_id.c_str());
+      std::fflush(stdout);
+      loopback_reject_after_stop = true;
+      loopback_reject_code = std::string(protocol::ErrorCodeName(code));
+      loopback_reject_message = message;
       audio_active_id.clear();
     }
     if (audio_client.playing()) {
@@ -666,6 +669,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         }
       }
     }
+    return true;
   };
   // 被控端外放静音的真值（host_audio_state）。按钮只跟它走，不跟"我点过什么"走。
   session.SetHostAudioStateHandler([&config](const protocol::HostAudioState& state) {
@@ -1055,13 +1059,19 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       if (peer_audio_list_seen) {
         loopback_start_pending = false;
         if (!peer_audio_allowed) {
-          reject_loopback("not_allowed", protocol::ErrorCode::AudioDenied,
-                          kLoopbackNotAllowed);
-          loopback_rejected = true;
+          if (reject_loopback("not_allowed", protocol::ErrorCode::AudioDenied,
+                              kLoopbackNotAllowed)) {
+            loopback_rejected = true;
+          } else {
+            loopback_start_pending = true;
+          }
         } else if (peer_audio_render_count == 0) {
-          reject_loopback("no_render", protocol::ErrorCode::CapabilityUnsupported,
-                          kLoopbackNoRender);
-          loopback_rejected = true;
+          if (reject_loopback("no_render", protocol::ErrorCode::CapabilityUnsupported,
+                              kLoopbackNoRender)) {
+            loopback_rejected = true;
+          } else {
+            loopback_start_pending = true;
+          }
         } else {
           protocol::AudioStart start{};
           start.source = protocol::AudioSource::Loopback;
@@ -1076,9 +1086,12 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         loopback_wait_started_ms = now_ms;
       } else if (now_ms - loopback_wait_started_ms >= 3000) {
         loopback_start_pending = false;
-        reject_loopback("no_audio_list", protocol::ErrorCode::CapabilityUnsupported,
-                        kLoopbackOldPeer);
-        loopback_rejected = true;
+        if (reject_loopback("no_audio_list", protocol::ErrorCode::CapabilityUnsupported,
+                            kLoopbackOldPeer)) {
+          loopback_rejected = true;
+        } else {
+          loopback_start_pending = true;
+        }
       }
     }
     if (loopback_rejected) {
@@ -1368,19 +1381,24 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
               config.audio_control->MarkPending();
               audio_sent = Status::Ok;
             } else {
-              loopback_wait_started_ms = 0;
-              reject_loopback("no_audio_list", protocol::ErrorCode::CapabilityUnsupported,
-                              kLoopbackOldPeer);
-              audio_sent = Status::Ok;
+              if (reject_loopback("no_audio_list", protocol::ErrorCode::CapabilityUnsupported,
+                                  kLoopbackOldPeer)) {
+                loopback_wait_started_ms = 0;
+                audio_sent = Status::Ok;
+              } else {
+                audio_sent = Status::Busy;
+              }
             }
           } else if (loopback && !peer_audio_allowed) {
-            reject_loopback("not_allowed", protocol::ErrorCode::AudioDenied,
-                            kLoopbackNotAllowed);
-            audio_sent = Status::Ok;
+            audio_sent = reject_loopback("not_allowed", protocol::ErrorCode::AudioDenied,
+                                         kLoopbackNotAllowed)
+                             ? Status::Ok
+                             : Status::Busy;
           } else if (loopback && peer_audio_render_count == 0) {
-            reject_loopback("no_render", protocol::ErrorCode::CapabilityUnsupported,
-                            kLoopbackNoRender);
-            audio_sent = Status::Ok;
+            audio_sent = reject_loopback("no_render", protocol::ErrorCode::CapabilityUnsupported,
+                                         kLoopbackNoRender)
+                             ? Status::Ok
+                             : Status::Busy;
           } else {
             protocol::AudioStart start{};
             start.audio_id = audio_request.audio_id;
