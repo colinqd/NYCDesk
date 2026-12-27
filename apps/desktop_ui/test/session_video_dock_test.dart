@@ -145,11 +145,9 @@ void expectContentMatches(WidgetTester tester, SessionViewGeometry geometry) {
 
 void main() {
   group('Z1 宽高比保持（永不变形）', () {
-    testWidgets('4:3 远端在宽盒子里按比例显示，高度被 480 上限截断', (
-      WidgetTester tester,
-    ) async {
-      // 盒子 1000x600，远端 4:3。背板 = 1000 x min(750,480,600)=480；
-      // 4:3 内容按背板高顶满 = 640x480，左右各 (1000-640)/2 = 180 黑边。
+    testWidgets('4:3 远端在宽盒子里按比例显示（舞台背板吃满视口）', (WidgetTester tester) async {
+      // 盒子 1000x600，远端 4:3。舞台背板 = 整个视口 1000x600；
+      // 4:3 内容按高顶满 = 800x600，左右各 (1000-800)/2 = 100 黑边。
       await pumpDock(
         tester,
         width: 1000,
@@ -159,11 +157,11 @@ void main() {
       );
       final ({Rect content, Rect box}) r = rects(tester);
       expect(r.content.width / r.content.height, closeTo(4 / 3, 0.01));
-      expect(r.content.height, closeTo(480, 1));
-      expect(r.content.width, closeTo(640, 1));
+      expect(r.content.height, closeTo(600, 1));
+      expect(r.content.width, closeTo(800, 1));
       expect(r.box.width, closeTo(1000, 1));
       // 左右黑边均分剩余宽度。
-      expect((r.box.width - r.content.width) / 2, closeTo(180, 1));
+      expect((r.box.width - r.content.width) / 2, closeTo(100, 1));
     });
 
     testWidgets('16:9 远端在三种盒子形状下都不变形', (WidgetTester tester) async {
@@ -231,7 +229,7 @@ void main() {
       final ({Rect content, Rect box}) r = rects(tester);
       expect(
         (r.box.width - r.content.width) / 2,
-        closeTo(180, 1),
+        closeTo(100, 1),
         reason: '必须有黑边，否则这个测试证明不了坐标修正',
       );
 
@@ -282,10 +280,10 @@ void main() {
       );
       final ({Rect content, Rect box}) r = rects(tester);
       expect(r.content.width / r.content.height, closeTo(2560 / 1080, 0.01));
-      // 说明：背板高度是按「宽度 / 比例」推出来的，所以**内容总是横向顶满**，
-      // 上下黑边在当前尺寸策略下结构性不会出现（只会因 480 上限或父容器更矮
-      // 而出现左右黑边）。这里如实断言这一点，避免测试声称覆盖了不存在的分支。
-      expect(r.content.top - r.box.top, closeTo(0, 0.5));
+      // 舞台背板 = 视口本身：方形视口里 21:9 内容横向顶满，上下黑边必然出现且
+      // 均分——这里如实断言这一点，避免测试声称覆盖了不存在的分支。
+      final double verticalBars = (r.box.height - r.content.height) / 2;
+      expect(r.content.top - r.box.top, closeTo(verticalBars, 0.5));
       expect(r.content.width, closeTo(r.box.width, 0.5));
 
       for (final MapEntry<String, ({Offset at, int x, int y})> e
@@ -452,8 +450,8 @@ void main() {
 
   group('1.2 三档缩放：内容矩形跟着档位走', () {
     testWidgets('适应窗口 / 1:1 / 铺满 的矩形与落点', (WidgetTester tester) async {
-      // 4:3 远端 + 800x800 容器 → 视口 800x480，三档矩形互不相同。
-      const Size viewport = Size(800, 480);
+      // 4:3 远端 + 800x800 容器 → 舞台背板 = 视口 800x800，三档矩形互不相同。
+      const Size viewport = Size(800, 800);
       const Size remote = Size(1024, 768);
       final List<DesktopInputEvent> events = await pumpDock(
         tester,
@@ -462,7 +460,7 @@ void main() {
         remoteWidth: 1024,
         remoteHeight: 768,
       );
-      // 默认适应窗口：640x480，左右各 80 黑边。
+      // 默认适应窗口：800x600，上下各 100 黑边。
       expectContentMatches(tester, probe(viewport: viewport, remote: remote));
       expect(find.text('100%'), findsOneWidget);
 
@@ -507,7 +505,7 @@ void main() {
 
   group('1.2 1:1 + 滚动偏移的落点', () {
     testWidgets('中键拖动后，点击点要减去滚动偏移', (WidgetTester tester) async {
-      const Size viewport = Size(800, 450);
+      const Size viewport = Size(800, 600);
       const Size remote = Size(1920, 1080);
       const Offset anchor = Offset(0.375, 0.375);
       final List<DesktopInputEvent> events = await pumpStandardDock(tester);
@@ -553,14 +551,24 @@ void main() {
 
   group('1.4 Ctrl+滚轮锚点缩放', () {
     testWidgets('放大后鼠标处的像素不动，缩回后矩形不漂移', (WidgetTester tester) async {
-      const Size viewport = Size(800, 450);
-      const Size remote = Size(1920, 1080);
-      const Offset anchorAt = Offset(200, 100);
-      final List<DesktopInputEvent> events = await pumpStandardDock(tester);
+      const Size viewport = Size(800, 600);
+      // 4:3 远端在 800x600 背板里正好铺满（无黑边）：放大 1.2 倍后内容 960x720
+      // 两个方向都溢出，锚点有完整的平移自由度——16:9 远端在这里放大后高度
+      // 仍小于背板，纵向没有平移自由度，锚点必然被夹取范围截断，不适用于
+      // 验「鼠标处的像素不动」。
+      const Size remote = Size(1024, 768);
+      const Offset anchorAt = Offset(400, 225);
+      final List<DesktopInputEvent> events = await pumpDock(
+        tester,
+        width: 800,
+        height: 600,
+        remoteWidth: 1024,
+        remoteHeight: 768,
+      );
 
       final DesktopInputEvent before = await tapInBox(tester, events, anchorAt);
-      expect(before.xNorm, closeTo(2500, 2));
-      expect(before.yNorm, closeTo(2222, 2));
+      expect(before.xNorm, closeTo(5000, 2));
+      expect(before.yNorm, closeTo(3750, 2));
 
       await holdCtrl(tester);
       events.clear();
@@ -583,13 +591,13 @@ void main() {
     });
 
     testWidgets('下限 50%，重置按钮回到 100% 且居中', (WidgetTester tester) async {
-      const Size viewport = Size(800, 450);
+      const Size viewport = Size(800, 600);
       const Size remote = Size(1920, 1080);
       await pumpStandardDock(tester);
       await holdCtrl(tester);
 
       for (int i = 0; i < 8; i++) {
-        await ctrlWheel(tester, const Offset(400, 225), 120);
+        await ctrlWheel(tester, const Offset(400, 300), 120);
       }
       expect(find.text('50%'), findsOneWidget, reason: '滚到 50% 就到底了');
       // 缩到比视口小 → 居中，且没有可平移空间。
@@ -608,13 +616,13 @@ void main() {
 
   group('1.8 远端分辨率变化', () {
     testWidgets('换分辨率与重建都不重置用户的档位与系数', (WidgetTester tester) async {
-      const Size viewport = Size(800, 450);
+      const Size viewport = Size(800, 600);
       const Size remote = Size(1920, 1080);
       List<DesktopInputEvent> events = await pumpStandardDock(tester);
       await tapMode(tester, SessionZoomMode.actual);
       await holdCtrl(tester);
       // 在视口正中缩放：锚点保持正中，期望值好算。
-      await ctrlWheel(tester, const Offset(400, 225), -120);
+      await ctrlWheel(tester, const Offset(400, 300), -120);
       expect(find.text('120%'), findsOneWidget);
       expectContentMatches(
         tester,
@@ -650,7 +658,7 @@ void main() {
 
       // 落点立即按新几何算：视口中心仍是画面中心。
       final DesktopInputEvent center =
-          await tapInBox(tester, events, const Offset(400, 225));
+          await tapInBox(tester, events, const Offset(400, 300));
       expect(center.xNorm, closeTo(5000, 2));
       expect(center.yNorm, closeTo(5000, 2));
     });

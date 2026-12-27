@@ -20,7 +20,6 @@ import '../file_manager/file_manager_binding.dart';
 import '../file_manager/file_manager_window_host.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
-import '../shell/info_tip.dart';
 import '../theme/desktop_theme.dart';
 import '../clipboard/clipboard.dart';
 import '../clipboard/clipboard_ffi.dart';
@@ -1033,11 +1032,37 @@ class _SessionShellPageState extends State<SessionShellPage>
         capturing && widget.onText != null && _localImeEnabled;
     // 页面内容本体：视频区 + 统计卡。1×1 的 IME 探测框不在这一支里
     // （放进 Column 会挤出一行空白），它在 [ImeTextForwarder] 自己的 Stack 里。
-    final Widget content = Center(
-          child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 960),
+    final Widget content = Stack(
+      children: <Widget>[
+        Positioned.fill(
+          child: SessionVideoDock(
+            media: _lanes,
+            sessionConnected: _sessionRunning,
+            onLanePressed: (MediaLane lane) => unawaited(_toggleLane(lane)),
+            textureId: _textureId,
+            textureRegistered: _textureRegistered,
+            remoteWidth: _remoteWidth,
+            remoteHeight: _remoteHeight,
+            frameError: live?.frameError,
+            onInput: inputEnabled ? onInput : null,
+            onCaptureRequest: inputEnabled ? _enterCapture : null,
+            captureOverlay: inputEnabled ? _buildCaptureBadge(capturing) : null,
+            onOpenFileManager: _openFileManager,
+            mouseLockEnabled: inputEnabled && _mouseLock != null,
+            mouseLocked: _mouseLocked,
+            remoteCursorBaked: live?.remoteCursorBaked ?? false,
+            onToggleMouseLock: _toggleMouseLock,
+            onSurfaceRect: _onSurfaceRect,
+            cpuFrames: widget.cpuFrames,
+            cursorSource: widget.cursorSource,
+          ),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1045,7 +1070,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                 if (session.simulated)
                   Container(
                     key: const Key('sessionSimulatedBanner'),
-                    margin: const EdgeInsets.only(bottom: 16),
+                    margin: const EdgeInsets.only(bottom: 12),
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: theme.colorScheme.tertiaryContainer,
@@ -1058,113 +1083,88 @@ class _SessionShellPageState extends State<SessionShellPage>
                       ),
                     ),
                   ),
-                Card(
-                  key: const Key('sessionMetaCard'),
-                  child: ListTile(
-                    leading: const Icon(Icons.computer),
-                    title: Text('${session.host}:${session.port}'),
-                    // 传输/身份口径只写在「连接详情」（会话控制面板，docs/ui-ia.md §3.4）：
-                    // 面板与这张卡在同一屏，两处各写一遍就有两个"TLS 1.3 · pin 已校验"。
-                    subtitle: Text(session.deviceName),
-                    // 纹理编号是排障读数的细节，不占正文（NYCD-176）。
-                    trailing: _textureTip() == null
-                        ? null
-                        : InfoTip(
-                            key: const Key('sessionTextureTip'),
-                            message: _textureTip()!,
-                          ),
-                  ),
-                ),
-                if (session.transport == SessionTransport.plaintext && !session.simulated)
+                if (session.transport == SessionTransport.plaintext &&
+                    !session.simulated)
                   Card(
                     key: const Key('sessionPlaintextWarning'),
                     color: theme.colorScheme.errorContainer,
                     child: ListTile(
-                      leading: Icon(Icons.lock_open, color: theme.colorScheme.onErrorContainer),
+                      leading: Icon(
+                        Icons.lock_open,
+                        color: theme.colorScheme.onErrorContainer,
+                      ),
                       title: Text(
                         '会话通道为明文：媒体与键鼠未被加密',
-                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                        style: TextStyle(
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
                       ),
                       subtitle: Text(
                         session.plaintextReason ?? '原因未上报',
-                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                        style: TextStyle(
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
                       ),
                     ),
                   ),
-                const SizedBox(height: 12),
                 // 「会话进行中 / 已结束」不再做成 chip：那是连接状态词，归壳的底部状态栏
                 // （已连接 + 时长 / 未连接 + 一句怎么结束的）。这里只留 chip 独有的那条事实。
                 if (session.persistent)
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: <Widget>[
-                      const Chip(
-                        key: Key('sessionPersistentChip'),
-                        label: Text('常驻会话 · 可取消'),
-                      ),
-                    ],
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        const Chip(
+                          key: Key('sessionPersistentChip'),
+                          label: Text('常驻会话 · 可取消'),
+                        ),
+                      ],
+                    ),
                   ),
-                if (_sessionError != null) ...[
-                  const SizedBox(height: 12),
+                if (_sessionError != null)
                   // 失败原因必须落到界面上：会话线程报的 FAILED 文案以前只进了日志，
                   // 用户看到的是「已结束」三个字加一张冻结的画面。
                   Card(
                     key: const Key('sessionFailureCard'),
                     color: theme.colorScheme.errorContainer,
                     child: ListTile(
-                      leading: Icon(Icons.error_outline, color: theme.colorScheme.onErrorContainer),
+                      leading: Icon(
+                        Icons.error_outline,
+                        color: theme.colorScheme.onErrorContainer,
+                      ),
                       title: Text(
                         _sessionError!,
-                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                        style: TextStyle(
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
                       ),
                     ),
                   ),
-                ],
-                const SizedBox(height: 12),
-                SessionVideoDock(
-                  media: _lanes,
-                  sessionConnected: _sessionRunning,
-                  onLanePressed: (MediaLane lane) => unawaited(_toggleLane(lane)),
-                  textureId: _textureId,
-                  textureRegistered: _textureRegistered,
-                  remoteWidth: _remoteWidth,
-                  remoteHeight: _remoteHeight,
-                  frameError: live?.frameError,
-                  onInput: inputEnabled ? onInput : null,
-                  onCaptureRequest: inputEnabled ? _enterCapture : null,
-                  captureOverlay: inputEnabled ? _buildCaptureBadge(capturing) : null,
-                  onOpenFileManager: _openFileManager,
-                  mouseLockEnabled: inputEnabled && _mouseLock != null,
-                  mouseLocked: _mouseLocked,
-                  remoteCursorBaked: live?.remoteCursorBaked ?? false,
-                  onToggleMouseLock: _toggleMouseLock,
-                  onSurfaceRect: _onSurfaceRect,
-                  cpuFrames: widget.cpuFrames,
-                  cursorSource: widget.cursorSource,
-                ),
-                const SizedBox(height: 24),
-                Align(
-                  alignment: Alignment.centerRight,
-                  // 断开是一次「停止」：与被控端那枚红色「断开被控」同一个颜色、同一个重量。
-                  // 页面上这枚是主入口（控制面板收起时它仍然在），面板里那枚是同色的次级
-                  // 文字按钮——同色不同重量，本来就该这样分工（用户 2026-12-19 对齐三态语言）。
-                  child: FilledButton.icon(
-                    key: const Key('sessionDisconnectButton'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: kDanger,
-                      foregroundColor: Colors.white,
-                    ),
-                    onPressed: widget.onDisconnect,
-                    icon: const Icon(Icons.link_off),
-                    label: const Text('断开连接'),
-                  ),
-                ),
               ],
             ),
           ),
         ),
-      );
+        Positioned(
+          right: 16,
+          bottom: 16,
+          // 断开是一次「停止」：与被控端那枚红色「断开被控」同一个颜色、同一个重量。
+          // 页面上这枚是主入口（控制面板收起时它仍然在），面板里那枚是同色的次级
+          // 文字按钮——同色不同重量，本来就该这样分工（用户 2026-12-19 对齐三态语言）。
+          child: FilledButton.icon(
+            key: const Key('sessionDisconnectButton'),
+            style: FilledButton.styleFrom(
+              backgroundColor: kDanger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: widget.onDisconnect,
+            icon: const Icon(Icons.link_off),
+            label: const Text('断开连接'),
+          ),
+        ),
+      ],
+    );
     // 焦点归属：IME 落点必须挂在转发器的焦点节点**子树内**。
     //
     // 之前两者是兄弟节点（IME 的 Stack 包着转发器），各自持有一个 FocusNode：
@@ -1214,6 +1214,7 @@ class _SessionShellPageState extends State<SessionShellPage>
             onLayoutChanged: _onPanelLayoutChanged,
             session: session,
             live: widget.live,
+            textureTip: _textureTip(),
             displays: _displays,
             selectedDisplayId: _selectedDisplayId,
             onSelectDisplay: widget.onSelectDisplay,
@@ -1945,26 +1946,20 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
       width: widget.remoteWidth,
       height: widget.remoteHeight,
     );
-    final double aspect = remote.width / remote.height;
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final double available =
             constraints.maxWidth.isFinite ? constraints.maxWidth : 960;
-        // 背板高度上限 480：会话页还要放统计卡，画面不能把内容挤出屏幕。
-        // 同时不能超过父容器给的高度：否则窄高窗口里会直接溢出（黄黑条纹），
-        // 这比画面小一点糟糕得多。
-        // 这里**不随档位变**：切档只改内容多大，背板尺寸不动，整页不会跟着跳。
         final double maxHeight =
             constraints.maxHeight.isFinite ? constraints.maxHeight : 480;
-        final double boxHeight = math.min(
-          math.min(available / aspect, 480),
-          maxHeight,
-        );
-        // 每次重建都从 props + State 重算：换分辨率（1.8）时不需要任何显式的
-        // 「重算」钩子，也不会留下旧比例。
+        // 舞台背板（NYCD-433 批 1）：背板就是**整个视口**——不再按画面比例或
+        // 480 上限收缩（那个上限是滚动卡片列时代的："页面还要放统计卡"；卡退役
+        // 后它只会把画面越缩越小）。比例不符的部分由 fit 档位的黑边表达，黑边
+        // 本来就画在这块背板上。
+        // 尺寸**不随档位变**：切档只改内容多大，背板尺寸不动，整页不会跟着跳。
         final SessionViewGeometry geometry = SessionViewGeometry.compute(
-          viewport: Size(available, boxHeight),
+          viewport: Size(available, maxHeight),
           remoteSize: remote,
           mode: _mode,
           zoomFactor: _zoom,
@@ -1977,79 +1972,80 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
         if (widget.mouseLockEnabled && desktopOn) {
           _reportSurfaceRect(geometry);
         }
-        return Center(
-          child: SizedBox(
-            key: const Key('sessionVideoBox'),
-            width: available,
-            height: boxHeight,
-            child: DecoratedBox(
-              key: _videoBoxKey,
-              // 黑背板：letterbox 的黑边是**看得见的黑**，不是页面底色。
-              // 也让「点在黑边上」有个明确的落点（会被夹到画面边缘）。
-              decoration: BoxDecoration(
-                color: Colors.black,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    // COL-254：画面只在「远程桌面」lane 开着时挂载。连接本身只建立
-                    // 会话，不碰任何一路媒体——用户点哪一路才开哪一路。
-                    if (!desktopOn)
-                      Positioned.fill(child: _buildDesktopOff())
-                    else ...[
-                      // 内容矩形可以溢出背板（1:1、铺满、放大后），由 ClipRRect 裁掉。
-                      Positioned.fromRect(
-                        rect: geometry.contentRect,
-                        child: _buildVideo(theme),
+        return SizedBox(
+          key: const Key('sessionVideoBox'),
+          width: available,
+          height: maxHeight,
+          child: DecoratedBox(
+            key: _videoBoxKey,
+            // 黑背板：letterbox 的黑边是**看得见的黑**，不是页面底色。
+            // 也让「点在黑边上」有个明确的落点（会被夹到画面边缘）。
+            decoration: const BoxDecoration(color: Colors.black),
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  // COL-254：画面只在「远程桌面」lane 开着时挂载。连接本身只建立
+                  // 会话，不碰任何一路媒体——用户点哪一路才开哪一路。
+                  if (!desktopOn)
+                    Positioned.fill(child: _buildDesktopOff())
+                  else ...[
+                    // 内容矩形可以溢出背板（1:1、铺满、放大后），由 ClipRRect 裁掉。
+                    Positioned.fromRect(
+                      rect: geometry.contentRect,
+                      child: _buildVideo(theme),
+                    ),
+                    // 本地合成光标（schema_rev 26）：压在画面上、输入层之下，不吃触摸。
+                    // 落点用的是与点击同一套几何，所以指针不会偏。
+                    if (_cursorRect != null && _cursorSprite != null)
+                      Positioned.fill(
+                        child: RemoteCursorLayer(
+                          sprite: _cursorSprite,
+                          rect: _cursorRect!,
+                        ),
                       ),
-                      // 本地合成光标（schema_rev 26）：压在画面上、输入层之下，不吃触摸。
-                      // 落点用的是与点击同一套几何，所以指针不会偏。
-                      if (_cursorRect != null && _cursorSprite != null)
-                        Positioned.fill(
-                          child: RemoteCursorLayer(
-                            sprite: _cursorSprite,
-                            rect: _cursorRect!,
+                    if (widget.textureId != null) _buildTextureBadge(),
+                    // 输入层盖住**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
+                    // 比「点了完全没反应」更符合预期；缩放/平移手势也从这里进。
+                    if (emit != null)
+                      Positioned.fill(
+                        child: _RemoteSurfaceInput(
+                          key: const Key('sessionVideoSurface'),
+                          onCaptureRequest: widget.onCaptureRequest,
+                          fit: geometry.fit,
+                          zoom: geometry.zoomFactor,
+                          canPan: geometry.overflows,
+                          locked: widget.mouseLocked,
+                          hideCursor:
+                              widget.mouseLocked && widget.remoteCursorBaked,
+                          onInput: emit,
+                          onZoom:
+                              (Offset at, double nextZoom) =>
+                                  _zoomAt(geometry, at, nextZoom),
+                          onPan: (Offset delta) => _panBy(geometry, delta),
+                        ),
+                      ),
+                    if (widget.captureOverlay != null)
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        bottom: 8,
+                        child: IgnorePointer(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: widget.captureOverlay,
                           ),
                         ),
-                      if (widget.textureId != null) _buildTextureBadge(),
-                      // 输入层盖住**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
-                      // 比「点了完全没反应」更符合预期；缩放/平移手势也从这里进。
-                      if (emit != null)
-                        Positioned.fill(
-                          child: _RemoteSurfaceInput(
-                            key: const Key('sessionVideoSurface'),
-                            onCaptureRequest: widget.onCaptureRequest,
-                            fit: geometry.fit,
-                            zoom: geometry.zoomFactor,
-                            canPan: geometry.overflows,
-                            locked: widget.mouseLocked,
-                            hideCursor: widget.mouseLocked && widget.remoteCursorBaked,
-                            onInput: emit,
-                            onZoom: (Offset at, double nextZoom) =>
-                                _zoomAt(geometry, at, nextZoom),
-                            onPan: (Offset delta) => _panBy(geometry, delta),
-                          ),
-                        ),
-                      if (widget.captureOverlay != null)
-                        Positioned(
-                          left: 8,
-                          right: 8,
-                          bottom: 8,
-                          child: IgnorePointer(
-                            child: Align(
-                              alignment: Alignment.bottomCenter,
-                              child: widget.captureOverlay,
-                            ),
-                          ),
-                        ),
-                      if (widget.frameError != null) _buildFrameError(theme),
-                    ],
-                    _buildToolbar(theme, geometry, available, showViewControls: desktopOn),
+                      ),
+                    if (widget.frameError != null) _buildFrameError(theme),
                   ],
-                ),
+                  _buildToolbar(
+                    theme,
+                    geometry,
+                    available,
+                    showViewControls: desktopOn,
+                  ),
+                ],
               ),
             ),
           ),
@@ -2085,75 +2081,93 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-              child: Wrap(
-                alignment: WrapAlignment.end,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 4,
-                runSpacing: 2,
-                children: <Widget>[
-                  // 文件管理在两路开关之前：它是「搬文件」这一个独立动作，
-                  // 不属于画面 lane，也不该因为某一路没开就藏起来。
-                  _toolbarIcon(
-                    key: const Key('sessionFileManager'),
-                    tooltip: '文件管理：本机与被控端互传文件（独立窗口）',
-                    icon: Icons.folder_open,
-                    color: widget.sessionConnected
-                        ? theme.colorScheme.primary
-                        : Colors.white38,
-                    onPressed:
-                        widget.sessionConnected ? widget.onOpenFileManager : null,
-                  ),
-                  // 两路开关按用户给的顺序排：摄像头 / 远程桌面。声音与静音的真入口在
-                  // 控制面板（同一个能力只允许一个入口、一套真相，D-03）。
-                  // 每一路只表达一件事；灰/亮只看 lane 状态（见 [_buildLaneButton]）。
-                  if (widget.media != null)
-                    for (final MediaLane lane in const <MediaLane>[
-                      MediaLane.camera,
-                      MediaLane.desktop,
-                    ])
-                      _buildLaneButton(theme, lane),
-                  if (showViewControls) ...<Widget>[
-                    // 目标屏选择在浮动控制面板里（与连接详情、键盘输入放在一起）：
-                    // 它属于"这次会话连的是哪块屏"，不属于"画面怎么缩放/平移"。
-                    for (final SessionZoomMode mode in SessionZoomMode.values)
-                      _buildModeButton(theme, mode),
-                    Text(
-                      '${(_zoom * 100).round()}%',
-                      key: const Key('sessionZoomPercent'),
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                    ),
-                    if (geometry.overflows)
-                      const Text(
-                        '中键拖动平移',
-                        key: Key('sessionViewPanHint'),
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
-                    if (widget.mouseLockEnabled && widget.mouseLocked && !widget.remoteCursorBaked)
-                      const Text(
-                        '被控端未把光标画入画面：本地光标保持可见',
-                        key: Key('sessionMouseLockNoCursor'),
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
-                    if (widget.mouseLockEnabled)
-                      _toolbarIcon(
-                        key: const Key('sessionMouseLock'),
-                        tooltip: widget.mouseLocked
-                            ? '退出鼠标锁定（Esc）'
-                            : '锁定鼠标：光标夹在画面内，按 Esc 退出',
-                        icon: widget.mouseLocked ? Icons.lock : Icons.mouse,
-                        // 锁定中 = 这一项正在生效：与被控端的「连接中」同一个绿。
-                        color: widget.mouseLocked ? kSuccess : Colors.white70,
-                        onPressed: widget.onToggleMouseLock,
-                      ),
+              // 工具条不参与本地焦点遍历（descendantsAreFocusable: false）：
+              // 会话里 Tab 的语义是「发给远端 + 把本地焦点交给输入子树之外的
+              // 控件」（NYCD-434 medium 1 的护栏用例钉着这个顺序）。工具条是
+              // 鼠标优先的控件，又悬在画面最上方——让 Tab 的第一站落在它身上，
+              // 等于把「移出输入子树」推迟到不知道第几个 Tab 之后。点击不受
+              // 影响，只是不再承接键盘焦点。
+              child: FocusTraversalGroup(
+                descendantsAreFocusable: false,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 4,
+                  runSpacing: 2,
+                  children: <Widget>[
+                    // 文件管理在两路开关之前：它是「搬文件」这一个独立动作，
+                    // 不属于画面 lane，也不该因为某一路没开就藏起来。
                     _toolbarIcon(
-                      key: const Key('sessionZoomReset'),
-                      tooltip: '重置缩放与位置',
-                      icon: Icons.filter_center_focus,
-                      color: Colors.white70,
-                      onPressed: _resetView,
+                      key: const Key('sessionFileManager'),
+                      tooltip: '文件管理：本机与被控端互传文件（独立窗口）',
+                      icon: Icons.folder_open,
+                      color:
+                          widget.sessionConnected
+                              ? theme.colorScheme.primary
+                              : Colors.white38,
+                      onPressed:
+                          widget.sessionConnected
+                              ? widget.onOpenFileManager
+                              : null,
                     ),
+                    // 两路开关按用户给的顺序排：摄像头 / 远程桌面。声音与静音的真入口在
+                    // 控制面板（同一个能力只允许一个入口、一套真相，D-03）。
+                    // 每一路只表达一件事；灰/亮只看 lane 状态（见 [_buildLaneButton]）。
+                    if (widget.media != null)
+                      for (final MediaLane lane in const <MediaLane>[
+                        MediaLane.camera,
+                        MediaLane.desktop,
+                      ])
+                        _buildLaneButton(theme, lane),
+                    if (showViewControls) ...<Widget>[
+                      // 目标屏选择在浮动控制面板里（与连接详情、键盘输入放在一起）：
+                      // 它属于"这次会话连的是哪块屏"，不属于"画面怎么缩放/平移"。
+                      for (final SessionZoomMode mode in SessionZoomMode.values)
+                        _buildModeButton(theme, mode),
+                      Text(
+                        '${(_zoom * 100).round()}%',
+                        key: const Key('sessionZoomPercent'),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                        ),
+                      ),
+                      if (geometry.overflows)
+                        const Text(
+                          '中键拖动平移',
+                          key: Key('sessionViewPanHint'),
+                          style: TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                      if (widget.mouseLockEnabled &&
+                          widget.mouseLocked &&
+                          !widget.remoteCursorBaked)
+                        const Text(
+                          '被控端未把光标画入画面：本地光标保持可见',
+                          key: Key('sessionMouseLockNoCursor'),
+                          style: TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                      if (widget.mouseLockEnabled)
+                        _toolbarIcon(
+                          key: const Key('sessionMouseLock'),
+                          tooltip:
+                              widget.mouseLocked
+                                  ? '退出鼠标锁定（Esc）'
+                                  : '锁定鼠标：光标夹在画面内，按 Esc 退出',
+                          icon: widget.mouseLocked ? Icons.lock : Icons.mouse,
+                          // 锁定中 = 这一项正在生效：与被控端的「连接中」同一个绿。
+                          color: widget.mouseLocked ? kSuccess : Colors.white70,
+                          onPressed: widget.onToggleMouseLock,
+                        ),
+                      _toolbarIcon(
+                        key: const Key('sessionZoomReset'),
+                        tooltip: '重置缩放与位置',
+                        icon: Icons.filter_center_focus,
+                        color: Colors.white70,
+                        onPressed: _resetView,
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),

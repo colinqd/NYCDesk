@@ -195,6 +195,7 @@ class ControlPanel extends StatefulWidget {
     this.onToggleLane,
     this.mediaEnabled = false,
     this.onOpenFileManager,
+    this.textureTip,
   });
 
   /// 当前布局（左上角归一化 + 收起）。
@@ -205,6 +206,10 @@ class ControlPanel extends StatefulWidget {
 
   final SessionSummary session;
   final SessionLiveState? live;
+
+  /// 纹理排障读数（NYCD-176 会话卡 trailing 的收编处）。null = 没有可说的
+  /// （会话页不给就不显示）。
+  final String? textureTip;
 
   final List<RemoteDisplay> displays;
   final int selectedDisplayId;
@@ -506,6 +511,26 @@ class _ControlPanelState extends State<ControlPanel> {
       children: <Widget>[
         Text('连接详情', style: theme.textTheme.labelLarge),
         const SizedBox(height: 2),
+        // 地址与设备名从会话页那张 meta 卡收编过来（舞台化后页面本体不再有卡）：
+        // 连不上的时候，用户能对着排查的"它连的是谁"只剩这一处。
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                '${widget.session.host}:${widget.session.port} · ${widget.session.deviceName}',
+                key: const Key('controlPanelAddress'),
+                style: theme.textTheme.bodySmall,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            // 纹理编号是排障读数的细节，不占正文（NYCD-176）。
+            if (widget.textureTip != null)
+              InfoTip(
+                key: const Key('sessionTextureTip'),
+                message: widget.textureTip!,
+              ),
+          ],
+        ),
         Text(
           tls
               ? 'TLS 1.3 · 服务端 pin 已校验'
