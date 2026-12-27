@@ -557,8 +557,7 @@ TEST(audio_session_messages_do_not_collide_with_camera_or_lock_state) {
 //    时拒绝 Loopback 并给明确文案，绝不静默听成麦克风（宿主 start_calls 必须为 0）。
 // ---------------------------------------------------------------------------
 TEST(audio_session_client_rejects_loopback_when_peer_has_no_render) {
-  FakeAudioBackend cli_backend;
-  cli_backend.devices.push_back(MakeDevice("mic-a", true));
+  nycdesk::test::ProbeCaptureBackend cli_backend;
   const nycdesk::test::LoopbackRejectOutcome cli =
       nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&cli_backend, false,
                                                        "audio-loopback-reject-cli");
@@ -567,11 +566,10 @@ TEST(audio_session_client_rejects_loopback_when_peer_has_no_render) {
   CHECK(cli_backend.enumerate_calls > 0);
   CHECK(cli.log.find("audio_list allowed=1 devices=1 render=0") != std::string::npos);
   CHECK(cli.log.find("audio_list_rx") != std::string::npos);
-  CHECK(cli.log.find("audio_loopback_rejected") != std::string::npos);
-  CHECK(cli.log.find("被控端版本过旧，不支持扬声器转发") != std::string::npos);
+  CHECK(cli.log.find("audio_loopback_rejected reason=no_render") != std::string::npos);
+  CHECK(cli.log.find("被控端没有可用的扬声器端点") != std::string::npos);
 
-  FakeAudioBackend control_backend;
-  control_backend.devices.push_back(MakeDevice("mic-a", true));
+  nycdesk::test::ProbeCaptureBackend control_backend;
   const nycdesk::test::LoopbackRejectOutcome control =
       nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&control_backend, true,
                                                        "audio-loopback-reject-control");
@@ -579,9 +577,63 @@ TEST(audio_session_client_rejects_loopback_when_peer_has_no_render) {
   CHECK(control.control_state_seen);
   CHECK(control.control_state == AudioStreamState::Error);
   CHECK_EQ(control.control_code, std::string("CAPABILITY_UNSUPPORTED"));
-  CHECK_EQ(control.control_message, std::string("被控端版本过旧，不支持扬声器转发"));
+  CHECK_EQ(control.control_message,
+           std::string("被控端没有可用的扬声器端点（可能没有扬声器，或版本过旧不支持扬声器转发）"));
   CHECK(control.log.find("audio_list_rx") != std::string::npos);
-  CHECK(control.log.find("audio_loopback_rejected") != std::string::npos);
+  CHECK(control.log.find("audio_loopback_rejected reason=no_render") != std::string::npos);
+}
+
+// 未授权（--allow-audio 未开）与「没有扬声器」必须分开报：前者该去开授权，后者才谈
+// 扬声器/版本（PR-2 复核 medium 2）。
+TEST(audio_session_client_reports_audio_not_allowed_for_loopback) {
+  nycdesk::test::ProbeCaptureBackend cli_backend;
+  const nycdesk::test::LoopbackRejectOutcome cli =
+      nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&cli_backend, false,
+                                                       "audio-loopback-not-allowed-cli",
+                                                       /*allow_audio=*/false);
+  CHECK(cli.status == Status::NotSupported);
+  CHECK_EQ(cli_backend.start_calls, 0);
+  CHECK_EQ(cli_backend.enumerate_calls, 0);
+  CHECK(cli.log.find("audio_list allowed=0 devices=0 render=0") != std::string::npos);
+  CHECK(cli.log.find("audio_loopback_rejected reason=not_allowed") != std::string::npos);
+  CHECK(cli.log.find("被控端没有允许使用音频（--allow-audio）") != std::string::npos);
+  CHECK(cli.log.find("被控端版本过旧") == std::string::npos);
+
+  nycdesk::test::ProbeCaptureBackend control_backend;
+  const nycdesk::test::LoopbackRejectOutcome control =
+      nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&control_backend, true,
+                                                       "audio-loopback-not-allowed-control",
+                                                       /*allow_audio=*/false);
+  CHECK_EQ(control_backend.start_calls, 0);
+  CHECK(control.control_state_seen);
+  CHECK(control.control_state == AudioStreamState::Error);
+  CHECK_EQ(control.control_code, std::string("AUDIO_DENIED"));
+  CHECK_EQ(control.control_message, std::string("被控端没有允许使用音频（--allow-audio）"));
+  CHECK(control.log.find("audio_loopback_rejected reason=not_allowed") != std::string::npos);
+}
+
+// mic 推流中请求 loopback 被拒：必须停掉当前 mic 流与本机播放，不能界面 failed 还在响
+// （PR-2 复核 medium 3）。
+TEST(audio_session_client_stops_mic_when_loopback_rejected) {
+  nycdesk::test::ProbeCaptureBackend backend;
+  const nycdesk::test::LoopbackRejectOutcome outcome =
+      nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&backend, true,
+                                                       "audio-loopback-mic-then-reject",
+                                                       /*allow_audio=*/true,
+                                                       /*start_mic_first=*/true);
+  CHECK_EQ(backend.start_calls, 1);
+  CHECK(backend.stop_calls >= 1);
+  CHECK(outcome.playback_start_calls >= 1);
+  CHECK(outcome.playback_stop_calls >= 1);
+  CHECK(!outcome.playback_running);
+  CHECK(outcome.control_state_seen);
+  CHECK(outcome.control_state == AudioStreamState::Error);
+  CHECK_EQ(outcome.control_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(outcome.control_message,
+           std::string("被控端没有可用的扬声器端点（可能没有扬声器，或版本过旧不支持扬声器转发）"));
+  CHECK(outcome.log.find("audio_stop_sent audio_id=mic-a") != std::string::npos);
+  CHECK(outcome.log.find("audio_stop audio_id=mic-a") != std::string::npos);
+  CHECK(outcome.log.find("audio_loopback_rejected reason=no_render") != std::string::npos);
 }
 
 }  // namespace

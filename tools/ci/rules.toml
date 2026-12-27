@@ -167,7 +167,12 @@ platform_max_loc = 15100
 #   ② 客户需要吗？需要。用户拍板（2026-12-27）「听被控端扬声器」是 PR-2 的核心交付。
 #   ③ 缺了达不到要求吗？达不到。没有 eRender 枚举与 loopback 标志，扬声器转发在 Windows
 #      上等于不存在。sinkdown 已尽力：loopback 的轮询参数与包排水逻辑共用既有 DrainPackets。
-# 为什么是 16750 而不是刚好增量：留约 120 行给同批收尾修补。
+# 2026-12-27 复核修复（NYCD-447 增量复核）：audio_wasapi.cpp 再加 IMMNotificationClient
+# （默认设备跟随/设备拔出通知，+111 行平台 API 胶水），最终 16679/16750（余量 71）。
+# 三问同上：① 通知客户端与 COM 回调全是 OS API，common 零平台头下沉不了；② 用户拍板
+# 「默认扬声器切换要跟随」；③ 缺了它切默认后继续采旧端点就是静音。sinkdown 已尽力：
+# 状态机/停旧开新/失败文案都在 common 的 AudioSession，平台层只做注册与回调置位。
+# 为什么是 16750 而不是刚好增量：留 71 行给同批收尾修补。
 "native/win_media" = 16750
 # Android 端整个应用（view 层 + 会话控制 + 音频/摄像头接线 + 输入）。0.5.13 键盘面板重做（回车换行 +
 # 发送键 + 特殊键重排 + 整体拖动）新增 ~694 行纯 view 层代码；Android 可下沉的部分（protocol/net/crypto）

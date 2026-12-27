@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "5be0f83c6ef2846d",
-          "value": 30920,
-          "why": "PR-2 复核修复后 dup 基线刷新：dup 30632 / cap 30920 / 余量 288（上批 184 回升），input_digest 51b346199e49；win_media 16678/16750（+110 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
+          "digest": "7950bbcf599cc315",
+          "value": 30952,
+          "why": "PR-2 复核二轮修复后 dup 基线刷新：dup 30564 / cap 30952 / 余量 388，input_digest 01e49f954719；win_media 16679/16750（+111 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
         },
         "abs_headroom": {
-          "digest": "23c657f2efda7731",
-          "value": 288,
-          "why": "PR-2 复核修复后 dup 基线刷新：dup 30632 / cap 30920 / 余量 288（上批 184 回升），input_digest 51b346199e49；win_media 16678/16750（+110 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
+          "digest": "ab5e292db6495899",
+          "value": 388,
+          "why": "PR-2 复核二轮修复后 dup 基线刷新：dup 30564 / cap 30952 / 余量 388，input_digest 01e49f954719；win_media 16679/16750（+111 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "13b969a482661a5c",
-          "value": 30632,
-          "why": "PR-2 复核修复后 dup 基线刷新：dup 30632 / cap 30920 / 余量 288（上批 184 回升），input_digest 51b346199e49；win_media 16678/16750（+110 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
+          "digest": "9fa06660854a3928",
+          "value": 30564,
+          "why": "PR-2 复核二轮修复后 dup 基线刷新：dup 30564 / cap 30952 / 余量 388，input_digest 01e49f954719；win_media 16679/16750（+111 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
         },
         "files": {
           "digest": "afd7745eb5969016",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "dde7fa4519e827f5",
-          "value": "18b56f8a5c94c2a1950f3844b0ec867cb8193e671f50fba5c81cd717c2f14e00",
-          "why": "PR-2 复核修复后 dup 基线刷新：dup 30632 / cap 30920 / 余量 288（上批 184 回升），input_digest 18b56f8a5c94；win_media 16678/16750（+110 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
+          "digest": "3977a48fb4d6f962",
+          "value": "01e49f954719c1cc0a917bf245799a551a1b02f5b0cc262c416253870cfd4480",
+          "why": "PR-2 复核二轮修复后 dup 基线刷新：dup 30564 / cap 30952 / 余量 388，input_digest 01e49f954719；win_media 16679/16750（+111 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "624d73056fc5bc6b",
-          "value": 2061361,
-          "why": "PR-2 复核修复后 dup 基线刷新：dup 30632 / cap 30920 / 余量 288（上批 184 回升），input_digest 18b56f8a5c94；win_media 16678/16750（+110 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
+          "digest": "7c91ce8615e6dd42",
+          "value": 2063483,
+          "why": "PR-2 复核二轮修复后 dup 基线刷新：dup 30564 / cap 30952 / 余量 388，input_digest 01e49f954719；win_media 16679/16750（+111 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -87,6 +88,11 @@ struct Observation {
   // 音频端到端延迟（PR-2 复核 low 5）：从合成后端「这一块到期」到主控端收到包的墙钟差。
   std::vector<std::uint64_t> audio_latency_us;
   std::uint64_t first_audio_pts_us{0};
+
+  // 默认设备切换（PR-2 复核 medium 1）：切换后的 Streaming 必须带 ASC。
+  bool default_change_triggered{false};
+  std::uint64_t default_changed_states{0};
+  bool default_changed_asc_seen{false};
 };
 
 // 记录第一块 PCM 的绝对时间戳：宿主把 pts 归一化成「相对第一块」，主控端只有拿到
@@ -113,7 +119,10 @@ class TimedAudioBackend final : public nycdesk::media::AudioCaptureBackend {
     return status;
   }
   bool TakeDeviceLost() override { return inner_->TakeDeviceLost(); }
-  bool TakeDefaultChanged() override { return inner_->TakeDefaultChanged(); }
+  bool TakeDefaultChanged() override {
+    return default_changed_.exchange(false) || inner_->TakeDefaultChanged();
+  }
+  void TriggerDefaultChanged() { default_changed_.store(true); }
   Status Stop() override { return inner_->Stop(); }
   bool running() const override { return inner_->running(); }
   std::uint64_t first_pts_us() const { return first_pts_us_.load(); }
@@ -121,6 +130,7 @@ class TimedAudioBackend final : public nycdesk::media::AudioCaptureBackend {
  private:
   nycdesk::media::AudioCaptureBackend* inner_;
   std::atomic<std::uint64_t> first_pts_us_{0};
+  std::atomic<bool> default_changed_{false};
 };
 
 struct Scenario {
@@ -131,6 +141,8 @@ struct Scenario {
   std::uint64_t stop_audio_after_packets{0};
   std::uint32_t run_ms{1200};
   bool measure_latency{false};
+  // > 0 = 收到第 N 个音频包时触发一次「系统默认设备变了」。
+  std::uint64_t switch_default_after_packets{0};
 };
 
 std::uint64_t NowMs() {
@@ -149,16 +161,12 @@ Observation RunScenario(const Scenario& scenario, const char* tag) {
     std::fprintf(stderr, "host_audio: 合成麦克风没建起来（%s）\n", nycdesk::StatusName(created));
     return out;
   }
-  std::unique_ptr<TimedAudioBackend> timed;
-  if (scenario.measure_latency) {
-    timed.reset(new TimedAudioBackend(audio_backend.get()));
-  }
+  std::unique_ptr<TimedAudioBackend> timed(new TimedAudioBackend(audio_backend.get()));
 
   nycdesk::session::HostConfig config;
   config.require_code = kPairCode;
   config.allow_audio = scenario.allow_audio;
-  config.audio_backend = timed != nullptr ? static_cast<nycdesk::media::AudioCaptureBackend*>(timed.get())
-                                          : audio_backend.get();
+  config.audio_backend = timed.get();
   config.video = scenario.video;
   config.video_fps = 20;
   config.video_bitrate_kbps = 1500;
@@ -219,7 +227,7 @@ Observation RunScenario(const Scenario& scenario, const char* tag) {
         out.audio_frame_ids.push_back(header.frame_id);
         out.audio_ts_ms.push_back(header.timestamp_ms);
         out.audio_durations.push_back(header.duration_ms);
-        if (timed != nullptr) {
+        if (scenario.measure_latency && timed != nullptr) {
           const std::uint64_t first_pts_us = timed->first_pts_us();
           if (first_pts_us != 0) {
             out.first_audio_pts_us = first_pts_us;
@@ -230,6 +238,11 @@ Observation RunScenario(const Scenario& scenario, const char* tag) {
               out.audio_latency_us.push_back(now_us - capture_us);
             }
           }
+        }
+        if (scenario.switch_default_after_packets > 0 &&
+            out.audio_packets == scenario.switch_default_after_packets && timed != nullptr) {
+          out.default_change_triggered = true;
+          timed->TriggerDefaultChanged();
         }
         if (scenario.stop_audio_after_packets > 0 &&
             out.audio_packets == scenario.stop_audio_after_packets) {
@@ -279,6 +292,12 @@ Observation RunScenario(const Scenario& scenario, const char* tag) {
         out.streaming_seen = true;
         if (!state.asc.empty()) {
           out.asc_seen = true;
+        }
+        if (out.default_change_triggered) {
+          ++out.default_changed_states;
+          if (!state.asc.empty()) {
+            out.default_changed_asc_seen = true;
+          }
         }
       } else if (state.state == nycdesk::protocol::AudioStreamState::Stopped) {
         out.stopped_seen = true;
@@ -532,7 +551,7 @@ TEST(host_audio_denied_without_allow_audio_and_not_retried) {
 TEST(host_audio_end_to_end_latency_within_budget) {
   Scenario scenario{};
   scenario.video = false;
-  scenario.run_ms = 2000;
+  scenario.run_ms = 5000;
   scenario.measure_latency = true;
   const Observation obs = RunScenario(scenario, "audio-latency");
   PrintEvidence(obs);
@@ -540,8 +559,8 @@ TEST(host_audio_end_to_end_latency_within_budget) {
   if (!SessionWasReal(obs)) {
     return;
   }
-  CHECK(obs.audio_latency_us.size() >= 20);
-  if (obs.audio_latency_us.size() < 20) {
+  CHECK(obs.audio_latency_us.size() >= 150);
+  if (obs.audio_latency_us.size() < 150) {
     return;
   }
   std::vector<std::uint64_t> latencies = obs.audio_latency_us;
@@ -549,11 +568,12 @@ TEST(host_audio_end_to_end_latency_within_budget) {
     latencies.erase(latencies.begin(), latencies.begin() + 5);
   }
   std::sort(latencies.begin(), latencies.end());
+  // nearest-rank：rank = ceil(ratio * N)，index = rank - 1（PR-2 复核 low 6）。
   const auto percentile = [&latencies](double ratio) {
-    std::size_t index = static_cast<std::size_t>(ratio * static_cast<double>(latencies.size()));
-    if (index >= latencies.size()) {
-      index = latencies.size() - 1;
-    }
+    const std::size_t rank = static_cast<std::size_t>(
+        std::ceil(ratio * static_cast<double>(latencies.size())));
+    const std::size_t index =
+        rank == 0 ? 0 : std::min(rank - 1, latencies.size() - 1);
     return latencies[index];
   };
   const std::uint64_t p50 = percentile(0.50);
@@ -566,4 +586,30 @@ TEST(host_audio_end_to_end_latency_within_budget) {
       static_cast<double>(p99) / 1000.0, static_cast<double>(max) / 1000.0);
   // 预算：一块 10ms + AAC 攒帧 ~21ms + 空闲拍 ~15.6ms + 客户端 5ms 轮询，实测 p99 留余量。
   CHECK(p99 <= 150000ull);
+}
+
+// ---------------------------------------------------------------------------
+// ⑥ 默认设备切换后的 audio_state Streaming 必须带 ASC（PR-2 复核 medium 1）
+//
+// 主控端 AudioClient 在 playing_==false 时靠这条 ASC 建解码器；缺了会报
+// 「audio_state has no AudioSpecificConfig」，把「切了默认扬声器」显示成播放失败。
+// ---------------------------------------------------------------------------
+TEST(host_audio_default_switch_state_carries_asc) {
+  Scenario scenario{};
+  scenario.video = false;
+  scenario.run_ms = 1500;
+  scenario.switch_default_after_packets = 10;
+  const Observation obs = RunScenario(scenario, "audio-default-switch");
+  PrintEvidence(obs);
+  CHECK(SessionWasReal(obs));
+  if (!SessionWasReal(obs)) {
+    return;
+  }
+  std::printf("  default_changed states=%llu asc=%d\n",
+              static_cast<unsigned long long>(obs.default_changed_states),
+              obs.default_changed_asc_seen ? 1 : 0);
+  CHECK(obs.default_change_triggered);
+  CHECK(obs.default_changed_states >= 1);
+  CHECK(obs.default_changed_asc_seen);
+  CHECK(obs.log.find("audio_default_changed") != std::string::npos);
 }

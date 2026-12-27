@@ -256,9 +256,13 @@ bool AudioSession::TakeDefaultChanged(protocol::AudioState* out) {
   const Status listed = config_.backend->Enumerate(&devices);
   const AudioDeviceInfo* device = nullptr;
   if (IsOk(listed)) {
+    // 与 Start 同一口径：默认设备优先；部分驱动不报 is_default 时退回该类型第一台。
     for (const AudioDeviceInfo& item : devices) {
-      if (item.endpoint == active_endpoint_ && item.is_default) {
-        device = &item;
+      if (item.endpoint != active_endpoint_) {
+        continue;
+      }
+      device = &item;
+      if (item.is_default) {
         break;
       }
     }

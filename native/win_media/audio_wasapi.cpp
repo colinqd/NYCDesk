@@ -182,13 +182,14 @@ class EndpointNotifyClient final : public IMMNotificationClient {
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role,
-                                                   LPCWSTR) override {
+                                                   LPCWSTR new_device_id) override {
     // 只认 eConsole：Start 里 GetDefaultAudioEndpoint 用的就是这个角色。
     if (role != eConsole) {
       return S_OK;
     }
     std::lock_guard<std::mutex> lock(state_->mutex);
-    if (state_->follow_default && flow == state_->flow) {
+    if (state_->follow_default && flow == state_->flow &&
+        (new_device_id == nullptr || state_->device_id != new_device_id)) {
       state_->default_changed.store(true);
     }
     return S_OK;

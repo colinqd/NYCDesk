@@ -589,23 +589,6 @@ void HostMediaStreams::PumpAudio(PeerSession& session) {
       PublishAudioState(session, lost);
       return;
     }
-    // 跟随默认设备时系统默认变了（PR-2 复核 medium 1）：停旧开新并回报新设备。
-    // 编码器配置（采样率/声道/码率）没变，重启采集即可，不必重建编码器。
-    protocol::AudioState changed{};
-    if (audio.TakeDefaultChanged(&changed)) {
-      std::printf("audio_default_changed audio_id=%s state=%.*s\n",
-                  changed.audio_id.c_str(),
-                  static_cast<int>(protocol::AudioStreamStateName(changed.state).size()),
-                  protocol::AudioStreamStateName(changed.state).data());
-      std::fflush(stdout);
-      if (!audio.streaming()) {
-        ReleaseAudioEncoder();
-      }
-      PublishAudioState(session, changed);
-      if (!audio.streaming()) {
-        return;
-      }
-    }
     if (!EnsureAudioEncoder()) {
       ReleaseAudioEncoder();
       protocol::AudioState failed{};
@@ -617,6 +600,28 @@ void HostMediaStreams::PumpAudio(PeerSession& session) {
       (void)audio.Stop("audio encoder unavailable");
       PublishAudioState(session, failed);
       return;
+    }
+    // 跟随默认设备时系统默认变了（PR-2 复核 medium 1）：停旧开新并回报新设备。
+    // 编码器配置（采样率/声道/码率）没变，重启采集即可，不必重建编码器；但 Streaming
+    // 状态必须带 ASC（schema 契约），且新设备的时间戳原点与 AGC 状态要复位。
+    protocol::AudioState changed{};
+    if (audio.TakeDefaultChanged(&changed)) {
+      std::printf("audio_default_changed audio_id=%s state=%.*s\n",
+                  changed.audio_id.c_str(),
+                  static_cast<int>(protocol::AudioStreamStateName(changed.state).size()),
+                  protocol::AudioStreamStateName(changed.state).data());
+      std::fflush(stdout);
+      if (!audio.streaming()) {
+        ReleaseAudioEncoder();
+        PublishAudioState(session, changed);
+        return;
+      }
+      audio_have_first_pts = false;
+      audio_agc.Reset();
+      if (audio_encoder.encoder != nullptr) {
+        (void)audio_encoder.encoder->AudioSpecificConfig(&changed.asc);
+      }
+      PublishAudioState(session, changed);
     }
     for (;;) {
       media::PcmBlock block{};
