@@ -1,4 +1,5 @@
-// Windows 麦克风采集：WASAPI 共享模式（schema_rev 24，NYCD-154）。
+// Windows 音频采集：WASAPI 共享模式（schema_rev 24，NYCD-154）—— 麦克风（Capture 端点）
+// 与扬声器 loopback（Render 端点，schema_rev 36 的 endpoint/source，NYCD-433 任务 B PR-2）。
 //
 // 为什么用 WASAPI 共享模式而不是独占：
 //   * 共享模式不会把用户的会议软件/录音软件踢掉；独占模式会让"我用的时候你不能用"，
@@ -55,17 +56,22 @@ constexpr REFERENCE_TIME kEngineBufferDuration = 100ll * 10000ll;  // 100 ms（1
 // 取走的过期数据"，留着只会把延迟越推越大。
 constexpr std::size_t kRingCapacityFrames = kAudioSampleRate;
 
+// loopback 轮询间隔：引擎不为 loopback 流发事件，10ms 一拍与共享模式的事件节奏同量级，
+// 端到端延迟的下限不会被轮询粒度抬高。
+constexpr DWORD kLoopbackPollMs = 10;
+
 using EndpointList = std::vector<ComPtr<IMMDevice>>;
 
-// 枚举所有活动采集端点。为什么单独提出来：Enumerate 与 Start（按 id 反查设备）都需要它，
-// 两份几乎相同的枚举循环迟早各自演化出不同的 DEVICE_STATE 过滤。
-Status CollectEndpoints(IMMDeviceEnumerator* enumerator, EndpointList* out) {
+// 枚举一类端点上的所有活动设备。为什么按 flow 参数化而不是写两份：Enumerate 与 Start
+// （按 id 反查设备）都要用，capture/render 两份几乎相同的循环迟早各自演化出不同的
+// DEVICE_STATE 过滤。
+Status CollectEndpoints(IMMDeviceEnumerator* enumerator, EDataFlow flow, EndpointList* out) {
   if (enumerator == nullptr || out == nullptr) {
     return Status::InvalidArgument;
   }
   out->clear();
   ComPtr<IMMDeviceCollection> collection;
-  if (FAILED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE,
+  if (FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE,
                                             collection.GetAddressOf())) ||
       collection == nullptr) {
     return Status::Internal;
@@ -117,11 +123,12 @@ std::string EndpointId(IMMDevice* device) {
   return digest;
 }
 
-// 按 digest 找端点。指定了设备就**只**开那一台：退回默认设备等于把"你在跟谁说话"这件事
-// 悄悄改了。
-ComPtr<IMMDevice> FindByAudioId(IMMDeviceEnumerator* enumerator, const std::string& audio_id) {
+// 按 digest 找端点（在 flow 那一类里找）。指定了设备就**只**开那一台：退回默认设备等于
+// 把"你在跟谁说话/听哪个扬声器"这件事悄悄改了。
+ComPtr<IMMDevice> FindByAudioId(IMMDeviceEnumerator* enumerator, const std::string& audio_id,
+                                EDataFlow flow) {
   EndpointList devices;
-  if (!IsOk(CollectEndpoints(enumerator, &devices))) {
+  if (!IsOk(CollectEndpoints(enumerator, flow, &devices))) {
     return nullptr;
   }
   for (const ComPtr<IMMDevice>& device : devices) {
@@ -149,20 +156,28 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     if (!IsOk(mf_detail::CreateEndpointEnumerator(&enumerator))) {
       return Status::Internal;
     }
-    ComPtr<IMMDevice> default_device;
-    (void)enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, default_device.GetAddressOf());
-    const std::string default_id = EndpointId(default_device.Get());
-    EndpointList devices;
-    const Status collected = CollectEndpoints(enumerator.Get(), &devices);
-    if (!IsOk(collected)) {
-      return collected;
-    }
-    for (const ComPtr<IMMDevice>& device : devices) {
-      AudioDeviceInfo info{};
-      info.audio_id = EndpointId(device.Get());
-      info.name = FriendlyName(device.Get());
-      info.is_default = !default_id.empty() && default_id == info.audio_id;
-      out->push_back(std::move(info));
+    // 两类端点一起报（PR-2，NYCD-433）：麦克风（Capture）+ 扬声器（Render，loopback
+    // 的源）。is_default 按「本类型默认」标记——主控端列表按 endpoint 分组后，
+    // 每组里各有一个默认项。
+    const EDataFlow flows[2] = {eCapture, eRender};
+    for (const EDataFlow flow : flows) {
+      ComPtr<IMMDevice> default_device;
+      (void)enumerator->GetDefaultAudioEndpoint(flow, eConsole, default_device.GetAddressOf());
+      const std::string default_id = EndpointId(default_device.Get());
+      EndpointList devices;
+      const Status collected = CollectEndpoints(enumerator.Get(), flow, &devices);
+      if (!IsOk(collected)) {
+        return collected;
+      }
+      for (const ComPtr<IMMDevice>& device : devices) {
+        AudioDeviceInfo info{};
+        info.audio_id = EndpointId(device.Get());
+        info.name = FriendlyName(device.Get());
+        info.is_default = !default_id.empty() && default_id == info.audio_id;
+        info.endpoint =
+            flow == eCapture ? AudioEndpoint::Capture : AudioEndpoint::Render;
+        out->push_back(std::move(info));
+      }
     }
     return Status::Ok;
   }
@@ -172,6 +187,8 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     if (!BeginAudioStart(actual_sample_rate, actual_channels, outcome)) {
       return Status::InvalidArgument;
     }
+    // Render 端点 = loopback：采的是扬声器正在播放的那份混音（任务 B PR-2）。
+    const bool loopback = request.endpoint == AudioEndpoint::Render;
     (void)Stop();
     lost_.store(false);
 
@@ -179,16 +196,16 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     if (!IsOk(mf_detail::CreateEndpointEnumerator(&enumerator))) {
       return Status::Internal;
     }
+    const EDataFlow flow = loopback ? eRender : eCapture;
     ComPtr<IMMDevice> device;
     if (!request.audio_id.empty()) {
-      device = FindByAudioId(enumerator.Get(), request.audio_id);
+      device = FindByAudioId(enumerator.Get(), request.audio_id, flow);
       if (device == nullptr) {
         *outcome = AudioStartOutcome::NoDevice;
         return Status::Ok;
       }
     } else {
-      const HRESULT hr =
-          enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.GetAddressOf());
+      const HRESULT hr = enumerator->GetDefaultAudioEndpoint(flow, eConsole, device.GetAddressOf());
       if (hr == E_NOTFOUND || device == nullptr) {
         *outcome = AudioStartOutcome::NoDevice;
         return Status::Ok;
@@ -213,8 +230,14 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     WAVEFORMATEX format = mf_detail::MakePcmWaveFormat(kAudioChannels, kAudioSampleRate);
     // AUTOCONVERTPCM：允许我们请求与设备混音格式不同的格式，由音频引擎转换。
     // 没有它，44.1k/立体声的设备会直接 Initialize 失败（AUDCLNT_E_UNSUPPORTED_FORMAT）。
-    const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-                        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    // 事件驱动只有 capture 一路用得着：loopback 流**不支持**事件（引擎不为它发事件），
+    // 采集线程改按 kLoopbackPollMs 轮询。
+    DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if (loopback) {
+      flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+    } else {
+      flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+    }
     hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, kEngineBufferDuration, 0, &format,
                             nullptr);
     if (hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_EXCLUSIVE_MODE_ONLY) {
@@ -241,12 +264,15 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     }
 
     stop_event_ = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    wake_event_ = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (stop_event_ == nullptr || wake_event_ == nullptr) {
+    wake_event_ = nullptr;
+    if (!loopback) {
+      wake_event_ = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    if (stop_event_ == nullptr || (!loopback && wake_event_ == nullptr)) {
       (void)Stop();
       return Status::Internal;
     }
-    if (FAILED(client->SetEventHandle(wake_event_))) {
+    if (!loopback && FAILED(client->SetEventHandle(wake_event_))) {
       (void)Stop();
       return Status::Internal;
     }
@@ -262,7 +288,13 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     capture_ = capture;
     ring_.Reset(kRingCapacityFrames);
     running_.store(true);
-    thread_ = std::thread([this]() { CaptureLoop(); });
+    thread_ = std::thread([this, loopback]() {
+      if (loopback) {
+        CaptureLoopPoll();
+      } else {
+        CaptureLoop();
+      }
+    });
     *actual_sample_rate = kAudioSampleRate;
     *actual_channels = kAudioChannels;
     *outcome = AudioStartOutcome::Started;
@@ -326,6 +358,28 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     mf_detail::RunAudioLoop(&running_, waits, &wait_failed, [this]() { return DrainPackets(); });
     if (wait_failed) {
       lost_.store(true);
+    }
+    if (SUCCEEDED(co)) {
+      ::CoUninitialize();
+    }
+  }
+
+  // loopback 采集线程：引擎不为 loopback 流发事件，只能按 kLoopbackPollMs 轮询。
+  // 其余纪律（COM 单元、等待出错按设备没了）与事件版同一条口径。
+  void CaptureLoopPoll() {
+    const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    for (;;) {
+      const DWORD waited = ::WaitForSingleObject(stop_event_, kLoopbackPollMs);
+      if (!running_.load() || waited == WAIT_OBJECT_0) {
+        break;
+      }
+      if (waited != WAIT_TIMEOUT) {
+        lost_.store(true);
+        break;
+      }
+      if (!DrainPackets()) {
+        break;
+      }
     }
     if (SUCCEEDED(co)) {
       ::CoUninitialize();
@@ -410,8 +464,13 @@ Status CreateAudioCaptureBackend(AudioCaptureBackend** out) {
     std::fprintf(stderr, "audio_backend platform=windows supported=0 reason=mmdevice_unavailable\n");
     return Status::NotSupported;
   }
-  EndpointList devices;
-  if (!IsOk(CollectEndpoints(enumerator.Get(), &devices)) || devices.empty()) {
+  // 两类端点都算数（PR-2）：只有扬声器的机器（无麦克风/隐私关）也能做 loopback。
+  EndpointList capture_devices;
+  EndpointList render_devices;
+  const Status capture_ok = CollectEndpoints(enumerator.Get(), eCapture, &capture_devices);
+  const Status render_ok = CollectEndpoints(enumerator.Get(), eRender, &render_devices);
+  if ((!IsOk(capture_ok) && !IsOk(render_ok)) ||
+      (capture_devices.empty() && render_devices.empty())) {
     std::fprintf(stdout, "audio_backend platform=windows supported=1 devices=0\n");
     std::fflush(stdout);
     return Status::Ok;
