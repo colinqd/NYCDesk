@@ -24,6 +24,13 @@ $binDir = Join-Path $repoRoot 'build\win_media'
 # 当前 native 构建真实产物：不再依赖历史上已不存在的 nycdesk_peer.exe。
 $nativeRequired = @('nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll')
 $toolRequired = @('signaling-windows.exe', 'nycdesk-devcert.exe')
+# 随包签发 CA（NYCD-431 增量）：1809 降级取链第 2 级来源。权威源在仓库 pki/deploy/，
+# 不从 binDir 取（native 怎么编出来的都要带）；漏拷的包在全新 1809 上仍 ChainIncomplete。
+$bundledCa = Join-Path $repoRoot 'pki\deploy\signaling-ca.pem'
+if (-not (Test-Path -LiteralPath $bundledCa)) {
+    Write-Host 'FAIL: 缺少 pki\deploy\signaling-ca.pem（随包签发 CA 是交付必需物料，见 pki/deploy/README.md）'
+    exit 2
+}
 foreach ($name in $nativeRequired) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $name))) {
         Write-Host ("FAIL: 缺少 native 文件 {0}（先运行 tools/build/build_win_media.sh）" -f $name)
@@ -51,6 +58,8 @@ New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
 foreach ($name in @('signaling-windows.exe', 'nycdesk-devcert.exe')) {
     Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $toolsDir $name)
 }
+# 随包签发 CA：根目录覆盖 nycdesk_client.exe / nycdesk_host.exe / nycdesk_ffi.dll 三处运行形态。
+Copy-Item -LiteralPath $bundledCa -Destination (Join-Path $stage 'signaling-ca.pem')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging\windows\Start-NYCDesk-TestServer.ps1') -Destination (Join-Path $stage 'Start-NYCDesk-TestServer.ps1')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $stage 'README.md')
 $docsDir = Join-Path $stage 'docs'
@@ -88,6 +97,9 @@ if ($null -eq $desktopConfig) {
             exit 2
         }
     }
+    # 桌面壳目录里的 ffi.dll / host.exe 同样按「模块旁」找随包 CA；陈旧的构建产物目录
+    # 可能没有它（copy_runtime_deps 是构建期拷的），这里补一份而不是赌构建目录是新的。
+    Copy-Item -LiteralPath $bundledCa -Destination (Join-Path $desktopDest 'signaling-ca.pem') -Force
     Write-Host ("desktop_bundle={0}" -f $desktopConfig)
 }
 

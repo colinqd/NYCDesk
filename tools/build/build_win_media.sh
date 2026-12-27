@@ -186,4 +186,11 @@ for artifact in nycdesk_ffi.dll nycdesk_host.exe nycdesk_client.exe win_capture_
     die "没有产出 $artifact（$BUILD_DIR 里现有的 exe/dll：$(cd "$BUILD_DIR" && ls *.exe *.dll 2>/dev/null | tr '\n' ' ')）"
 done
 
+# 随包签发 CA（NYCD-431 增量）：1809 降级取链的第 2 级来源，构建目录也带一份，
+# 本机跑 CLI/e2e 时不用再手工准备。权威源是仓库 pki/deploy/（打包脚本从那里拷）。
+CA_SRC="$REPO_ROOT/pki/deploy/signaling-ca.pem"
+[[ -f "$CA_SRC" ]] || die "缺 $CA_SRC（随包签发 CA 是交付必需物料，见 pki/deploy/README.md）"
+cp "$CA_SRC" "$BUILD_DIR/signaling-ca.pem"
+echo "随包签发 CA     : $(cygpath -w "$BUILD_DIR/signaling-ca.pem")"
+
 echo "PASS：win_media 构建成功，零告警"

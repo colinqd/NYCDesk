@@ -38,9 +38,11 @@ function Test-PortableBundle([string]$Dir) {
         'desktop/nycdesk_desktop_ui.exe',
         'desktop/nycdesk_host.exe',
         'desktop/nycdesk_ffi.dll',
+        'desktop/signaling-ca.pem',
         'nycdesk_host.exe',
         'nycdesk_client.exe',
         'nycdesk_ffi.dll',
+        'signaling-ca.pem',
         'docs/DEVICE-ACCEPTANCE.md',
         'Start-NYCDesk-TestServer.ps1',
         'tools/signaling-windows.exe',
@@ -67,7 +69,7 @@ function Test-PortableBundle([string]$Dir) {
         }
     }
     if ($checked -lt 9) { return @{ ok = $false; detail = "manifest_entries=$checked" } }
-    return @{ ok = $true; detail = "required_files=10 manifest_hashes=$checked" }
+    return @{ ok = $true; detail = "required_files=12 manifest_hashes=$checked" }
 }
 function Expand-Package([string]$Zip, [string]$Dir, [bool]$Fresh) {
     if ($Fresh -and (Test-Path -LiteralPath $Dir)) { Remove-Item -LiteralPath $Dir -Recurse -Force }
