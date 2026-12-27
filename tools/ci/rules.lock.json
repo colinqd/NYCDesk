@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d5ba6e10338de5d7",
-          "value": 30746,
-          "why": "dup baseline 随 NYCD-433 任务 B 分支刷新（video_enable/443 修复后代码变更，input_digest 17946f5d5eda；headroom 462）+ schema_rev_max 36（随 schema 走，dup/boundary/metrics 质量阈值未动）"
+          "digest": "e86444bc1a38f423",
+          "value": 30796,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "abs_headroom": {
-          "digest": "da4d43f295ce9263",
-          "value": 462,
-          "why": "dup baseline 随 NYCD-433 任务 B 分支刷新（video_enable/443 修复后代码变更，input_digest 17946f5d5eda；headroom 462）+ schema_rev_max 36（随 schema 走，dup/boundary/metrics 质量阈值未动）"
+          "digest": "0fecf9247f3ddc84",
+          "value": 156,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "913283e66a2ce073",
-          "value": 30284,
-          "why": "dup baseline 随 NYCD-433 任务 B 分支刷新（video_enable/443 修复后代码变更，input_digest 17946f5d5eda；headroom 462）+ schema_rev_max 36（随 schema 走，dup/boundary/metrics 质量阈值未动）"
+          "digest": "86b6b690d8ede508",
+          "value": 30640,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "files": {
-          "digest": "2315bd64e75a3465",
-          "value": 1444,
-          "why": "dup baseline 随 NYCD-433 任务 B 分支刷新（video_enable/443 修复后代码变更，input_digest 17946f5d5eda；headroom 462）+ schema_rev_max 36（随 schema 走，dup/boundary/metrics 质量阈值未动）"
+          "digest": "57c03210be824f7a",
+          "value": 1448,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "bc1967cb0c7fa719",
-          "value": "17946f5d5eda58e713fb3c741d66d5f1b11390bee8fdc676e679d907503fd02f",
-          "why": "dup baseline 随 NYCD-433 任务 B 分支刷新（video_enable/443 修复后代码变更，input_digest 17946f5d5eda；headroom 462）+ schema_rev_max 36（随 schema 走，dup/boundary/metrics 质量阈值未动）"
+          "digest": "16fad437f6bf4534",
+          "value": "4c01af4c585e5f244083bb3a840a28d64a7312d6a5cfb0e945330de0ebdaf000",
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "61fc9bd1e2e02c84",
-          "value": 2049752,
-          "why": "dup baseline 随 NYCD-433 任务 B 分支刷新（video_enable/443 修复后代码变更，input_digest 17946f5d5eda；headroom 462）+ schema_rev_max 36（随 schema 走，dup/boundary/metrics 质量阈值未动）"
+          "digest": "6dc994773b003600",
+          "value": 2053094,
+          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
