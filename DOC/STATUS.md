@@ -81,7 +81,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 项 | 值 |
 |---|---|
 | 协议版本 | `protocol_version=2`、`schema_rev=36`（`python protocol/codegen/gen.py --check`：`95 file(s) up to date (schema_rev=36, messages=83, errors=53)`，2026-12-27 本 worktree 实测） |
-| 消息数 / 错误码 | **82 条消息**（会话 67 条 id 1–67 + 信令 15 条 101–115）、**53 个错误码**、2 套 profile、媒体头 20 B（`protocol/gen/manifest.json` + `gen.py --check`，2026-12-24 实测） |
+| 消息数 / 错误码 | **83 条消息**（会话 68 条 id 1–68 + 信令 15 条 101–115）、**53 个错误码**、2 套 profile、媒体头 20 B（`protocol/gen/manifest.json` + `gen.py --check`，2026-12-27 实测） |
 | 契约门禁项数 | 31（`runall.py` 实测，`schema_rev=36`，94 个文件一致，2026-12-27） |
 | FFI（2026-12-24） | **v1.27**、`NYCDESK_FFI_ABI=0x0001001B`、**98 个导出**（`native/ffi/nycdesk_ffi.h` 第 29–30、69 行；2026-12-24 复核）；v1.24 文件管理写操作、v1.26 文件通道暂停/继续、v1.27 剪贴板导出；`NYCDESK_ERR_RELAY_REJECTED=-14`；此前 `NYCDESK_ERR_ACCESS_DENIED=-12` / `NYCDESK_ERR_ALREADY_EXISTS=-13`、`nycdesk_listen_auth` / `nycdesk_listen_tls_auth` 带 `require_code` + `allow_unauthenticated`，老导出保留符号恒返回 `NYCDESK_ERR_UNSUPPORTED`（[desktop-ffi-v1.md](../docs/desktop-ffi-v1.md)、[nycdesk_ffi.h](../native/ffi/nycdesk_ffi.h)） |
 | ctest（2026-12-24 CI，`08e38e9105`） | MinGW `Debug -DNYCDESK_WERROR=ON` ctest **111/111**；MSVC `/W4 /WX` 全量构建 + MSVC ctest **38/38**；Linux `native-common-linux` ctest **97/97**；`linux-media-transport` **7/7**、`linux-media-tls` **4/4**。证据：CI run `51468442042` 的 `native-mingw` / `native-msvc` / `native-common-linux` / `linux-media-*` 作业日志（2026-12-24 读取） |
