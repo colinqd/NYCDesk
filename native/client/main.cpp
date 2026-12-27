@@ -1560,12 +1560,12 @@ int main(int argc, char** argv) {
     video_timer = std::thread([control = config.video_enable_control, off_at = video_off_at_sec,
                                on_again_at = video_on_again_at_sec]() {
       std::this_thread::sleep_for(std::chrono::seconds(off_at));
-      control->Set(false);
+      control->Set(false, "cli --video-off-at");
       std::printf("video_timer off at=%us\n", off_at);
       std::fflush(stdout);
       if (on_again_at != 0) {
         std::this_thread::sleep_for(std::chrono::seconds(on_again_at - off_at));
-        control->Set(true);
+        control->Set(true, "cli --video-on-again-at");
         std::printf("video_timer on at=%us\n", on_again_at);
         std::fflush(stdout);
       }

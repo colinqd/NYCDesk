@@ -12,6 +12,7 @@
 #define NYCDESK_SESSION_VIDEO_ENABLE_CONTROL_HPP_
 
 #include <mutex>
+#include <string>
 
 namespace nycdesk {
 namespace session {
@@ -19,20 +20,26 @@ namespace session {
 class VideoEnableControl {
  public:
   // UI 线程：登记最新意图（覆盖前一个没发出去的值——只有最新值有意义）。
-  void Set(bool enabled) {
+  // detail 是给宿主日志的来源标记（"session lane off" / "cli --video-off-at"）：
+  // 排障时「谁关的画面」只有这一处能说清（443 ⑨）。
+  void Set(bool enabled, std::string_view detail = {}) {
     std::lock_guard<std::mutex> lock(mutex_);
     pending_ = true;
     pending_enabled_ = enabled;
+    pending_detail_.assign(detail);
   }
 
   // 会话线程：取走待发请求；false = 没有待发的。
-  bool TakePending(bool* out) {
+  bool TakePending(bool* out, std::string* detail_out) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!pending_) {
       return false;
     }
     pending_ = false;
     *out = pending_enabled_;
+    if (detail_out != nullptr) {
+      *detail_out = pending_detail_;
+    }
     return true;
   }
 
@@ -46,6 +53,7 @@ class VideoEnableControl {
   std::mutex mutex_;
   bool pending_{false};
   bool pending_enabled_{true};
+  std::string pending_detail_;
 };
 
 }  // namespace session

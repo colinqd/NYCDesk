@@ -143,12 +143,15 @@ int main() {
   //   v1.28 / 无协议变更   ：nycdesk_transfer_send_to（file_offer.target_dir 上传）+
   //                          nycdesk_file_get（session.file_get 下载）；两条协议消息
   //                          schema_rev 30 早就有，缺的是 FFI 出口
+  //   v1.29 / schema_rev 36：nycdesk_video_enable(instance, enabled, detail)（画面开关，
+  //                          NYCD-433 任务 B）；绑定侧 lookup 单独一组 try，缺符号只影响
+  //                          画面开关，声音/静音不受牵连
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x0001001C);
+  CHECK(NYCDESK_FFI_ABI == 0x0001001D);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.28.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.29.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：

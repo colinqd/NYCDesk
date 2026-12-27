@@ -1283,9 +1283,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     // 「对端收到了吗」由这条连接自己保证（发了 = 走了会话通道）。
     if (config.video_enable_control != nullptr) {
       bool enable_request = true;
-      if (config.video_enable_control->TakePending(&enable_request)) {
+      std::string enable_detail;
+      if (config.video_enable_control->TakePending(&enable_request, &enable_detail)) {
         protocol::VideoEnable message{};
         message.enabled = enable_request;
+        message.detail = enable_detail;
         if (IsOk(session.SendVideoEnable(message))) {
           std::printf("video_enable_sent enabled=%d\n", enable_request ? 1 : 0);
           std::fflush(stdout);

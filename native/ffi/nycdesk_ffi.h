@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 28
+#define NYCDESK_FFI_VERSION_MINOR 29
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -68,8 +68,11 @@ extern "C" {
    NYCDESK_EVENT_CLIPBOARD_STATE 事件；老导出与老事件一个都没动。
    v1.28：跨机复制双向补齐（schema_rev 30 的 file_offer.target_dir / file_get 接上 FFI）。
    新增 nycdesk_transfer_send_to（上传到被控端指定目录）与 nycdesk_file_get（请求被控端
-   把远端文件推给本端）；老导出与老事件一个都没动。 */
-#define NYCDESK_FFI_ABI 0x0001001C
+   把远端文件推给本端）；老导出与老事件一个都没动。
+   v1.29：画面开关 nycdesk_video_enable(instance, enabled, detail)（schema_rev 36，
+   NYCD-433 任务 B）。v1.22–v1.28 的 DLL 没有这条导出（功能没进发布版）；绑定侧的查找
+   单独一组 try，缺符号只让画面开关退回本地行为，声音/静音不受牵连。 */
+#define NYCDESK_FFI_ABI 0x0001001D
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -887,10 +890,12 @@ NYCDESK_FFI_API int32_t nycdesk_host_audio_status(NycdeskInstance* instance,
 /* 最近一次失败原因（HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED 的说明）。 */
 NYCDESK_FFI_API const char* nycdesk_host_audio_message(NycdeskInstance* instance);
 
-/* 画面开关（schema_rev 36，NYCD-433 任务 B）：只入队。enabled=false 请被控端停采停编
-   停发（键鼠不受影响）；true 恢复并补关键帧。video_enable 没有应答消息，返回值只表示
-   请求是否已交给会话通道。 */
-NYCDESK_FFI_API int32_t nycdesk_video_enable(NycdeskInstance* instance, int32_t enabled);
+/* 画面开关（schema_rev 36，NYCD-433 任务 B；v1.29 加 detail）：只入队。enabled=false
+   请被控端停采停编停发（键鼠不受影响）；true 恢复并补关键帧。detail（可 null）是来源
+   标记，被控端日志用它区分是谁关的画面。video_enable 没有应答消息，返回值只表示请求
+   是否已交给会话通道。 */
+NYCDESK_FFI_API int32_t nycdesk_video_enable(NycdeskInstance* instance, int32_t enabled,
+                                             const char* detail);
 
 /* ------------------------------------------------------------------------- */
 /* §3.x 剪贴板（v1.27，schema_rev 34 / NYCD-328 阶段二）                       */

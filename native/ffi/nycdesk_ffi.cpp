@@ -63,7 +63,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.28.0";
+constexpr char kVersionString[] = "1.29.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -2964,9 +2964,9 @@ int32_t nycdesk_host_audio_set_mute(NycdeskInstance* instance, int32_t muted) {
   }
 }
 
-/* 画面开关（schema_rev 36，NYCD-433 任务 B）：只入队，与会话线程解耦。
+/* 画面开关（schema_rev 36，NYCD-433 任务 B；v1.29 加 detail）：只入队，与会话线程解耦。
    enabled=false 请被控端停采停编停发（键鼠不受影响）；true 恢复并补关键帧。 */
-int32_t nycdesk_video_enable(NycdeskInstance* instance, int32_t enabled) {
+int32_t nycdesk_video_enable(NycdeskInstance* instance, int32_t enabled, const char* detail) {
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
@@ -2982,7 +2982,7 @@ int32_t nycdesk_video_enable(NycdeskInstance* instance, int32_t enabled) {
         return NYCDESK_ERR_UNSUPPORTED;
       }
     }
-    control->Set(enabled != 0);
+    control->Set(enabled != 0, detail != nullptr ? std::string_view(detail) : std::string_view());
     return NYCDESK_OK;
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;
