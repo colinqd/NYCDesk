@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "af9715bd8141ae69",
-          "value": 30661,
-          "why": "NYCD-440 评审修复：Android 共享后端生命周期与测试同步后刷新 dup 基线"
+          "digest": "427073390b3391d1",
+          "value": 30748,
+          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "6ffbae9aaff664bd",
-          "value": 851,
-          "why": "NYCD-440 评审修复：Android 共享后端生命周期与测试同步后刷新 dup 基线"
+          "digest": "67e0bdb7b6c549d4",
+          "value": 416,
+          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "53f37e58de7ab3a6",
-          "value": 29810,
-          "why": "NYCD-440 剪贴板默认开启：Kotlin 重构后刷新 dup 棘轮基线"
+          "digest": "23ad860643a6140a",
+          "value": 30332,
+          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
         },
         "files": {
-          "digest": "497e671df1de83a4",
-          "value": 1441,
-          "why": "NYCD-440 剪贴板默认开启：代码变更后刷新 dup 棘轮基线"
+          "digest": "2ace3763af339e1b",
+          "value": 1447,
+          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "ca05e62f36fa8f78",
-          "value": "162bc1c35b7cba3b0ba19875301c68b564bffdf4d1b603ad67f30713ec4d6253",
-          "why": "NYCD-440 评审修复：Android 共享后端生命周期与测试同步后刷新 dup 基线"
+          "digest": "d9206f69e3824a62",
+          "value": "2f4de1ecebecea56b7a358d3e07b623a24dea3555e4667ac3a7fee6236475eca",
+          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "6998746793aa913a",
-          "value": 2044076,
-          "why": "NYCD-440 评审修复：Android 共享后端生命周期与测试同步后刷新 dup 基线"
+          "digest": "2210975b51712587",
+          "value": 2049864,
+          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
