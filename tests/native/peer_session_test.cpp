@@ -165,7 +165,10 @@ TEST(peer_session_video_enable_without_handler_is_ignored) {
   const std::string body = protocol::EncodeVideoEnable(request);
   std::vector<std::uint8_t> packet(body.begin(), body.end());
   session.HandlePacket(packet, 0);
+  // 只断言「会话活着」抓不住走错分支的情形：如果这条被当成未知消息回了
+  // VERSION_UNSUPPORTED，phase 照样是 Active。所以把「没被当未知消息」也钉住。
   CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{0});
 }
 
 TEST(peer_session_unlock_wipes_password_from_wire_bytes) {
