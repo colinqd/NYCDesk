@@ -599,6 +599,8 @@ typedef _CameraStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, 
 typedef _CameraStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskCameraStatus>);
 typedef _CameraStatusDart = int Function(Pointer<Void>, Pointer<NycdeskCameraStatus>);
 
+typedef _VideoEnableNative = Int32 Function(Pointer<Void>, Int32);
+typedef _VideoEnableDart = int Function(Pointer<Void>, int);
 typedef _AudioStartNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32);
 typedef _AudioStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int);
 
@@ -912,6 +914,7 @@ class NycdeskFfi {
   // v1.22 声音与静音；老 DLL 没有这些导出 → null（界面不显示入口）。
   _Int32InstanceDart? _audioAvailable;
   _AudioStartDart? _audioStart;
+  _VideoEnableDart? _videoEnable;
   _Int32InstanceDart? _audioStop;
   _AudioStatusDart? _audioStatus;
   _CharPtrInstanceDart? _audioMessage;
@@ -1130,9 +1133,11 @@ class NycdeskFfi {
     // 声音与静音同样整组绑：只绑到一半时按「本版本没有这条通道」处理。
     _audioAvailable = null;
     _audioStart = null;
+    _videoEnable = null;
     _audioStop = null;
     _audioStatus = null;
     _audioMessage = null;
+    _videoEnable = null;
     _hostAudioAvailable = null;
     _hostAudioSetMute = null;
     _hostAudioStatus = null;
@@ -1148,6 +1153,10 @@ class NycdeskFfi {
           .lookupFunction<_AudioStatusNative, _AudioStatusDart>('nycdesk_audio_status');
       final _CharPtrInstanceDart audioMessage = _library
           .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>('nycdesk_audio_message');
+      // 画面开关（schema_rev 36，NYCD-433 任务 B）：老 DLL 没有这条导出时，
+      // videoEnable 返回 Unsupported，调用方按旧路径处理（lane 开关照常）。
+      final _VideoEnableDart videoEnable = _library
+          .lookupFunction<_VideoEnableNative, _VideoEnableDart>('nycdesk_video_enable');
       final _Int32InstanceDart hostAudioAvailable = _library.lookupFunction<_Int32InstanceNative,
           _Int32InstanceDart>('nycdesk_host_audio_available');
       final _HostAudioSetMuteDart hostAudioSetMute = _library.lookupFunction<
@@ -1161,6 +1170,7 @@ class NycdeskFfi {
       _audioStop = audioStop;
       _audioStatus = audioStatus;
       _audioMessage = audioMessage;
+      _videoEnable = videoEnable;
       _hostAudioAvailable = hostAudioAvailable;
       _hostAudioSetMute = hostAudioSetMute;
       _hostAudioStatus = hostAudioStatus;
@@ -1864,6 +1874,15 @@ class NycdeskFfi {
   int hostAudioAvailable(Pointer<Void> instance) {
     final _Int32InstanceDart? bind = _hostAudioAvailable;
     return bind == null ? 0 : bind(instance);
+  }
+
+  /// 画面开关（schema_rev 36，NYCD-433 任务 B）。返回 nycdeskOk = 已入队。
+  int videoEnable(Pointer<Void> instance, {required bool enabled}) {
+    final _VideoEnableDart? bind = _videoEnable;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, enabled ? 1 : 0);
   }
 
   int hostAudioSetMute(Pointer<Void> instance, {required bool muted}) {

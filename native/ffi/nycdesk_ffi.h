@@ -887,6 +887,11 @@ NYCDESK_FFI_API int32_t nycdesk_host_audio_status(NycdeskInstance* instance,
 /* 最近一次失败原因（HOST_AUDIO_UNSUPPORTED / HOST_AUDIO_FAILED 的说明）。 */
 NYCDESK_FFI_API const char* nycdesk_host_audio_message(NycdeskInstance* instance);
 
+/* 画面开关（schema_rev 36，NYCD-433 任务 B）：只入队。enabled=false 请被控端停采停编
+   停发（键鼠不受影响）；true 恢复并补关键帧。video_enable 没有应答消息，返回值只表示
+   请求是否已交给会话通道。 */
+NYCDESK_FFI_API int32_t nycdesk_video_enable(NycdeskInstance* instance, int32_t enabled);
+
 /* ------------------------------------------------------------------------- */
 /* §3.x 剪贴板（v1.27，schema_rev 34 / NYCD-328 阶段二）                       */
 /* ------------------------------------------------------------------------- */

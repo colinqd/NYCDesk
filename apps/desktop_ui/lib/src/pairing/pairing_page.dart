@@ -131,6 +131,7 @@ class PairingPage extends StatefulWidget {
     this.clipboardChannel,
     this.camera,
     this.audioChannel,
+    this.videoChannel,
     this.hostAudioChannel,
   });
 
@@ -148,6 +149,9 @@ class PairingPage extends StatefulWidget {
 
   /// 声音与被控端外放静音通道（v1.22）；null = 本版本没有这条能力。
   final AudioChannel? audioChannel;
+
+  /// 画面开关通道（NYCD-433 任务 B），透传给会话页。
+  final VideoControlChannel? videoChannel;
   final HostAudioChannel? hostAudioChannel;
 
   /// 外部（应用壳）持有的控制器：壳要读它的状态来画顶部状态条。
@@ -1042,6 +1046,7 @@ class _PairingPageState extends State<PairingPage> {
             cameraGateway: widget.camera,
             media: _controller.media,
             audioChannel: widget.audioChannel,
+            videoChannel: widget.videoChannel,
             hostAudioChannel: widget.hostAudioChannel,
             live: _controller.live,
             onDisconnect: _controller.disconnect,

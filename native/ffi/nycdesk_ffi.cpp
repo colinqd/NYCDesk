@@ -44,6 +44,7 @@
 #include "nycdesk/session/file_manager_bridge.hpp"
 #include "nycdesk/media/audio_player.hpp"
 #include "nycdesk/session/audio_client.hpp"
+#include "nycdesk/session/video_enable_control.hpp"
 #include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/p2p_wiring.hpp"
@@ -240,6 +241,8 @@ struct State {
   std::unique_ptr<nycdesk::media::AudioPlaybackBackend> audio_playback;
   std::shared_ptr<nycdesk::session::AudioControl> audio_control{nullptr};
   std::shared_ptr<nycdesk::session::HostAudioControl> host_audio_control{nullptr};
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：会话页 lane 驱动的请求通道。
+  std::shared_ptr<nycdesk::session::VideoEnableControl> video_enable_control{nullptr};
   int32_t audio_state{NYCDESK_AUDIO_STATE_OFF};
   int32_t audio_error{NYCDESK_AUDIO_ERR_NONE};
   std::string audio_message;
@@ -635,6 +638,9 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 按下按钮才发生的事，会话建立不等于同意被看。
     auto camera_control = std::make_shared<nycdesk::session::CameraControl>();
     config.camera_control = camera_control;
+    // 画面开关（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关通道。
+    auto video_enable_control = std::make_shared<nycdesk::session::VideoEnableControl>();
+    config.video_enable_control = video_enable_control;
     // v1.22 声音与静音（schema_rev 29）：两个请求通道 + 一个播放后端。
     // 播放后端在这里建、**不**在这里打开设备 —— 设备要等对端回 streaming 才开
     // （没按"听声音"之前不碰用户的音频设备）。
@@ -673,6 +679,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->camera_stream_fps = 0;
     state->audio_control = std::move(audio_control);
     state->host_audio_control = std::move(host_audio_control);
+    state->video_enable_control = std::move(video_enable_control);
     // 新一轮会话：上一轮的声音/静音状态不能残留（否则按钮会显示上一场的"正在播放"）。
     // have_state 归零是刻意的：新会话里还没收到被控端的真实静音状态，界面必须显示"未知"。
     state->audio_state = NYCDESK_AUDIO_STATE_OFF;
@@ -691,6 +698,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->camera_control.reset();
     state->audio_control.reset();
     state->host_audio_control.reset();
+    state->video_enable_control.reset();
     state->selected_display = 0;
   }
   if (code != nullptr) {
@@ -2950,6 +2958,31 @@ int32_t nycdesk_host_audio_set_mute(NycdeskInstance* instance, int32_t muted) {
       // ★ 这里**不**改 any muted/ok 字段：真实状态只能由 host_audio_state 回来。
     }
     control->RequestMute(muted != 0);
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+/* 画面开关（schema_rev 36，NYCD-433 任务 B）：只入队，与会话线程解耦。
+   enabled=false 请被控端停采停编停发（键鼠不受影响）；true 恢复并补关键帧。 */
+int32_t nycdesk_video_enable(NycdeskInstance* instance, int32_t enabled) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::VideoEnableControl> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->video_enable_control;
+      if (control == nullptr) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有画面开关通道（需要常驻会话）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+    }
+    control->Set(enabled != 0);
     return NYCDESK_OK;
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;

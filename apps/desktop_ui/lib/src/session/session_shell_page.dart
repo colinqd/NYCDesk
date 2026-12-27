@@ -108,6 +108,7 @@ class SessionShellPage extends StatefulWidget {
     this.cameraParams = const CameraStreamParams(),
     this.audioChannel,
     this.hostAudioChannel,
+    this.videoChannel,
     this.visible = true,
   });
 
@@ -151,6 +152,11 @@ class SessionShellPage extends StatefulWidget {
 
   /// 被控端外放静音通道（v1.22）。与声音**独立**：本端没有扬声器照样能请对端静音。
   final HostAudioChannel? hostAudioChannel;
+
+  /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）。「远程桌面」lane 的开/关走到
+  /// 被控端：关 = 停采停编停发（键鼠不受影响）；开 = 恢复。null = 老 DLL
+  /// （lane 退回纯本地行为：只切换本端视图，对端照采照编）。
+  final VideoControlChannel? videoChannel;
 
   /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
   final bool embedded;
@@ -356,19 +362,18 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   /// 会话此刻能不能注入输入（模拟会话/未连上/没有通道时为 false，画面只读）。
   ///
-  /// 还要求「远程桌面」lane 开着：COL-254 起键鼠/文本转发跟随这一路开关，
-  /// 关掉它就必须立刻停止转发——否则用户以为已经不看远端了，按键还在往对面走。
+  /// 不再要求「远程桌面」lane 开着（NYCD-433 任务 B）：输入是会话的**常驻能力**
+  /// （用户 12-10 的默认开启原则），画面才是可开关的一路——「不开画面也能控制」
+  /// 是本任务的验收项（lane off 后键照发的负对照用例钉着）。老语义（输入跟随
+  /// 画面）撤于批 1 的 COL-254 口径。画面关着时鼠标是盲控（看不到指针落点），
+  /// 键盘照常；要不要给盲控加辅助落点提示，批 2 再议。
   bool get _inputReady =>
       !widget.session.simulated &&
       widget.session.nativeBacked &&
       _sessionRunning &&
-      _desktopOn &&
       widget.onInput != null;
 
   MediaLanes? get _lanes => widget.media;
-
-  /// 「远程桌面」lane 是否开着。没有 lane（预览/测试）时按开着处理。
-  bool get _desktopOn => _lanes == null || _lanes!.statusOf(MediaLane.desktop).isOn;
 
   /// 对端屏表（来自被控端 START）。空 = 单屏/老被控端/还没收到 —— 界面不给入口。
   List<RemoteDisplay> get _displays => live?.displays ?? const <RemoteDisplay>[];
@@ -589,15 +594,31 @@ class _SessionShellPageState extends State<SessionShellPage>
       case MediaLane.desktop:
         if (lanes.statusOf(lane).isOn) {
           lanes.turnOff(lane);
-          // 画面与键鼠转发一起停：捕获态留着会让"Esc 退出"的提示挂在黑屏上。
-          _exitCapture(reason: 'desktop-off');
-          _unlockMouse();
+          // 任务 B（NYCD-433）：关画面 = 请被控端停采停编停发（video_enable off）。
+          // **键鼠不再跟着停**——捕获态与鼠标锁定都保留：「不开画面也能控制」正是
+          // 本任务的验收项（负对照用例钉着）。退出路径不丢：Esc 退捕获、锁定开关、
+          // 工具条的锁定按钮各管各的。
+          _sendVideoEnable(false, 'session lane off');
         } else if (lanes.begin(lane)) {
-          // 本批没有需要向对端请求的步骤：lane 开 = 画面挂载、输入层可用。
+          // 开 = 恢复被控端采集（幂等：被控端本来就开着时这是一条空操作）。
+          _sendVideoEnable(true, 'session lane on');
           lanes.succeed(lane);
         }
       case MediaLane.camera:
         await _toggleCameraLane(lanes);
+    }
+  }
+
+  /// 画面开关上通道（NYCD-433 任务 B）。尽力而为：老 DLL 没有这条导出时静默退回
+  /// 本地行为（lane 只切本端视图），不打断开关本身。
+  void _sendVideoEnable(bool enabled, String detail) {
+    final VideoControlChannel? channel = widget.videoChannel;
+    if (channel == null) {
+      return;
+    }
+    final int rc = channel.videoEnable(enabled: enabled);
+    if (rc != nycdeskOk) {
+      debugPrint('[nycdesk] video_enable($enabled) rc=$rc（本版本没有画面开关通道）');
     }
   }
 
@@ -2179,40 +2200,43 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                         ),
                       ),
                     if (widget.textureId != null) _buildTextureBadge(),
-                    // 输入层盖住**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
-                    // 比「点了完全没反应」更符合预期；缩放/平移手势也从这里进。
-                    if (emit != null)
-                      Positioned.fill(
-                        child: _RemoteSurfaceInput(
-                          key: const Key('sessionVideoSurface'),
-                          onCaptureRequest: widget.onCaptureRequest,
-                          fit: geometry.fit,
-                          zoom: geometry.zoomFactor,
-                          canPan: geometry.overflows,
-                          locked: widget.mouseLocked,
-                          hideCursor:
-                              widget.mouseLocked && widget.remoteCursorBaked,
-                          onInput: emit,
-                          onZoom:
-                              (Offset at, double nextZoom) =>
-                                  _zoomAt(geometry, at, nextZoom),
-                          onPan: (Offset delta) => _panBy(geometry, delta),
-                        ),
-                      ),
-                    if (widget.captureOverlay != null)
-                      Positioned(
-                        left: 8,
-                        right: 8,
-                        bottom: 8,
-                        child: IgnorePointer(
-                          child: Align(
-                            alignment: Alignment.bottomLeft,
-                            child: widget.captureOverlay,
-                          ),
-                        ),
-                      ),
-                    if (widget.frameError != null) _buildFrameError(theme),
                   ],
+                  // 输入层**常驻**（NYCD-433 任务 B）：画面关着也照挂——「不开画面
+                  // 也能控制」就是在这块黑背板上盲控；原来它只在画面开着时挂载，
+                  // lane 一关焦点子树跟着没，键盘转发当场断（负对照用例抓到的
+                  // 真缺陷）。层盖住**整个背板**（含黑边）：黑边上的点击夹到画面
+                  // 边缘；缩放/平移手势也从这里进。
+                  if (emit != null)
+                    Positioned.fill(
+                      child: _RemoteSurfaceInput(
+                        key: const Key('sessionVideoSurface'),
+                        onCaptureRequest: widget.onCaptureRequest,
+                        fit: geometry.fit,
+                        zoom: geometry.zoomFactor,
+                        canPan: geometry.overflows,
+                        locked: widget.mouseLocked,
+                        hideCursor: widget.mouseLocked && widget.remoteCursorBaked,
+                        onInput: emit,
+                        onZoom:
+                            (Offset at, double nextZoom) =>
+                                _zoomAt(geometry, at, nextZoom),
+                        onPan: (Offset delta) => _panBy(geometry, delta),
+                      ),
+                    ),
+                  if (widget.captureOverlay != null)
+                    Positioned(
+                      left: 8,
+                      right: 8,
+                      bottom: 8,
+                      child: IgnorePointer(
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: widget.captureOverlay,
+                        ),
+                      ),
+                    ),
+                  if (widget.frameError != null && desktopOn)
+                    _buildFrameError(theme),
                   _buildToolbar(
                     theme,
                     geometry,

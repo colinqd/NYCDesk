@@ -447,6 +447,14 @@ abstract class HostAudioChannel {
   Stream<HostAudioStateEvent> get hostAudioStateEvents;
 }
 
+/// 画面开关通道（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关
+/// 走到被控端。`videoEnable` 只入队；video_enable 没有应答消息（开关是幂等的
+/// 事实，被控端照单执行），所以这里没有状态流 —— 界面的 lane 状态就是唯一真相。
+/// 老 DLL 没有这条导出时 [videoEnable] 返回 Unsupported，lane 退回本地行为。
+abstract class VideoControlChannel {
+  int videoEnable({required bool enabled});
+}
+
 /// 一次声音状态变化（快照后的值，不是指针）。
 class AudioStateEvent {
   const AudioStateEvent({required this.state, required this.errorCode, required this.message});
@@ -503,6 +511,7 @@ class FfiDesktopNative
         CameraChannel,
         AudioChannel,
         HostAudioChannel,
+        VideoControlChannel,
         ClipboardChannel {
   FfiDesktopNative._(this._ffi) {
     _instance = _ffi.create();
@@ -679,6 +688,9 @@ class FfiDesktopNative
   @override
   int hostAudioSetMute({required bool muted}) =>
       _ffi.hostAudioSetMute(_instance, muted: muted);
+
+  @override
+  int videoEnable({required bool enabled}) => _ffi.videoEnable(_instance, enabled: enabled);
 
   @override
   HostAudioStatusSnapshot? get hostAudioStatus => _ffi.hostAudioStatus(_instance);
