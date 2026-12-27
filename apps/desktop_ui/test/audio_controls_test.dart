@@ -210,7 +210,10 @@ void main() {
       reason: '等待期提示挂在工具条气泡上（D-11：等待不回显成状态）',
     );
 
+    // 回包同样 idle 冲一次微任务再 pump（与上面的留存事件同一条纪律，
+    // 不赌 pump 恰好把它 flush 了）。
     channel.emitMute(haveState: true, ok: true, muted: true);
+    await tester.idle();
     await tester.pump();
     expect(find.text('被控端扬声器已静音'), findsOneWidget);
   });
