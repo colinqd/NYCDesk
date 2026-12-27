@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "427073390b3391d1",
-          "value": 30748,
-          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
+          "digest": "bcb57de2d1ae2c36",
+          "value": 30750,
+          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
         },
         "abs_headroom": {
-          "digest": "67e0bdb7b6c549d4",
-          "value": 416,
-          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
+          "digest": "2452984f72ef1195",
+          "value": 328,
+          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "23ad860643a6140a",
-          "value": 30332,
-          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
+          "digest": "6f17e6e83818aaa9",
+          "value": 30422,
+          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
         },
         "files": {
           "digest": "2ace3763af339e1b",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "d9206f69e3824a62",
-          "value": "2f4de1ecebecea56b7a358d3e07b623a24dea3555e4667ac3a7fee6236475eca",
-          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
+          "digest": "fabbc4b8684d6762",
+          "value": "cd36523da545e25c5470ebac050ed078c0d0f339109fc225cfb7a7650078f22e",
+          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "2210975b51712587",
-          "value": 2049864,
-          "why": "NYCD-441 Android TLS 1.2 回退：rebase 后刷新 dup 基线"
+          "digest": "d7cb9414438232af",
+          "value": 2049984,
+          "why": "NYCD-441 评审 low 处置：cause 链扫描 + 注释口径"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
