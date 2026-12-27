@@ -741,6 +741,108 @@ class _SessionShellPageState extends State<SessionShellPage>
     ];
   }
 
+  /// D4 状态胶囊（NYCD-433 批 1）：会话状态一行说清——连接中 / 已连接
+  /// （通道 + RTT）/ 已断开 / 失败（原因）。三个旧表达（会话卡、失败卡、
+  /// 常驻 chip）都随舞台化退役，胶囊是唯一的常驻状态位。
+  Widget _buildStatusCapsule(ThemeData theme) {
+    final String? error = _sessionError;
+    final bool running = _sessionRunning;
+    // 「已断开」= 进场快照说在跑、live 明确说停了且没有失败原因（有的话按失败说，
+    // 原因比结论更有用）。
+    final bool dropped =
+        !running && widget.session.sessionRunning && error == null;
+    final Color dotColor;
+    final String label;
+    if (error != null) {
+      dotColor = theme.colorScheme.error;
+      label = '会话失败';
+    } else if (running) {
+      dotColor = kSuccess;
+      label = '已连接';
+    } else if (dropped) {
+      dotColor = kDanger;
+      label = '已断开';
+    } else {
+      // 连接中：黄 = 进行时（不是绿也不是红，三态语言之外唯一的中间态）。
+      dotColor = const Color(0xFFF59E0B);
+      label = '连接中…';
+    }
+    return Container(
+      key: const Key('sessionStatusCapsule'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white24),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+          // 已连接才补通道与 RTT：这两条是「连得怎么样」，断开/失败时说别的。
+          if (running && error == null) ..._buildCapsuleQuality(),
+          if (error != null) ...<Widget>[
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                error,
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+          // 常驻会话：并入胶囊的一小格（旧 chip 的「可取消」说明进 tooltip）。
+          if (widget.session.persistent) ...<Widget>[
+            const SizedBox(width: 8),
+            Tooltip(
+              message: '常驻会话 · 可取消',
+              child: Container(
+                key: const Key('sessionCapsulePersistent'),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: Colors.white24),
+                ),
+                child: const Text(
+                  '常驻',
+                  style: TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 已连接态的胶囊尾巴：通道（直连/打洞/中继）与输入 RTT。数据没到就少说。
+  List<Widget> _buildCapsuleQuality() {
+    final List<Widget> parts = <Widget>[];
+    final SignalingInfo? signaling = widget.session.signaling;
+    if (signaling != null && signaling.channel != SignalChannelCode.unknown) {
+      parts.add(const Text(' · ', style: TextStyle(color: Colors.white54, fontSize: 12)));
+      parts.add(Text(
+        signaling.channelLabel,
+        style: const TextStyle(color: Colors.white70, fontSize: 12),
+      ));
+    }
+    final int rtt = live?.inputRttMs ?? 0;
+    if (rtt > 0) {
+      parts.add(const Text(' · ', style: TextStyle(color: Colors.white54, fontSize: 12)));
+      parts.add(Text(
+        'RTT ${rtt}ms',
+        style: const TextStyle(color: Colors.white70, fontSize: 12),
+      ));
+    }
+    return parts;
+  }
+
   /// 「断开连接」主入口：唯一停止动作，常驻工具条最右（收起时也保留）。
   /// 红填充 = 停止，与被控端的「断开被控」同一语义（用户 2026-12-19 对齐三态语言）。
   Widget _buildDisconnectPill() {
@@ -1185,44 +1287,15 @@ class _SessionShellPageState extends State<SessionShellPage>
                       ),
                     ),
                   ),
-                // 「会话进行中 / 已结束」不再做成 chip：那是连接状态词，归壳的底部状态栏
-                // （已连接 + 时长 / 未连接 + 一句怎么结束的）。这里只留 chip 独有的那条事实。
-                if (session.persistent)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: <Widget>[
-                        const Chip(
-                          key: Key('sessionPersistentChip'),
-                          label: Text('常驻会话 · 可取消'),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (_sessionError != null)
-                  // 失败原因必须落到界面上：会话线程报的 FAILED 文案以前只进了日志，
-                  // 用户看到的是「已结束」三个字加一张冻结的画面。
-                  Card(
-                    key: const Key('sessionFailureCard'),
-                    color: theme.colorScheme.errorContainer,
-                    child: ListTile(
-                      leading: Icon(
-                        Icons.error_outline,
-                        color: theme.colorScheme.onErrorContainer,
-                      ),
-                      title: Text(
-                        _sessionError!,
-                        style: TextStyle(
-                          color: theme.colorScheme.onErrorContainer,
-                        ),
-                      ),
-                    ),
-                  ),
+
               ],
             ),
           ),
+        ),
+        Positioned(
+          top: 12,
+          right: 12,
+          child: _buildStatusCapsule(theme),
         ),
       ],
     );

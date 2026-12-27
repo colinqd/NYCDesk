@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
+import 'package:nycdesk_desktop_ui/native/ffi.dart' show SignalChannelCode;
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 
 import 'support/session_page.dart';
 
@@ -55,5 +57,104 @@ void main() {
       findsOneWidget,
       reason: '地址文本在连接详情里能找到（设备名同行展示）',
     );
+  });
+
+  group('D4 状态胶囊（右上）', () {
+    // 会话状态的四个口态说一行：连接中 / 已连接（通道 + RTT）/ 已断开 / 失败（原因）。
+    // 常驻 chip 与失败卡是同一件事的旧表达，随胶囊退役（一套真相，不两处说）。
+    testWidgets('已连接：胶囊带通道与 RTT，常驻并入、旧 chip 退役', (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(
+          persistent: true,
+          signaling: SignalingInfo(channel: SignalChannelCode.direct),
+        ),
+        live: const SessionLiveState(inputRttMs: 15, sessionRunning: true),
+        onInput: (DesktopInputEvent event) => 0,
+        pumps: 2,
+      );
+      final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
+      expect(capsule, findsOneWidget);
+      expect(
+        find.descendant(of: capsule, matching: find.text('已连接')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: capsule, matching: find.textContaining('直连')),
+        findsOneWidget,
+        reason: '走哪条通道（直连/打洞/中继）是胶囊的一句话事实',
+      );
+      expect(
+        find.descendant(of: capsule, matching: find.textContaining('RTT 15ms')),
+        findsOneWidget,
+        reason: 'RTT 是远控手感的第一读数，常驻胶囊',
+      );
+      expect(
+        find.byKey(const Key('sessionCapsulePersistent')),
+        findsOneWidget,
+        reason: '常驻事实并入胶囊（不再单开一枚 chip）',
+      );
+      expect(
+        find.byKey(const Key('sessionPersistentChip')),
+        findsNothing,
+        reason: '旧 chip 退役：同一事实不再有第二个表达',
+      );
+    });
+
+    testWidgets('失败：原因进胶囊，失败卡退役', (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(running: false),
+        live: const SessionLiveState(
+          sessionRunning: false,
+          sessionError: '配对认证失败',
+        ),
+        enterCapture: false,
+        openDesktop: false,
+      );
+      final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
+      expect(capsule, findsOneWidget);
+      expect(
+        find.descendant(of: capsule, matching: find.textContaining('会话失败')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: capsule, matching: find.text('配对认证失败')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('sessionFailureCard')), findsNothing);
+    });
+
+    testWidgets('连接中：会话还没跑起来时给进行时提示', (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(running: false),
+        enterCapture: false,
+        openDesktop: false,
+      );
+      final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
+      expect(capsule, findsOneWidget);
+      expect(
+        find.descendant(of: capsule, matching: find.textContaining('连接中')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('已断开：进场时在跑、live 说停了', (WidgetTester tester) async {
+      await pumpSessionShellPage(
+        tester,
+        session: sessionSummaryForTests(running: true),
+        live: const SessionLiveState(sessionRunning: false),
+        enterCapture: false,
+        openDesktop: false,
+      );
+      final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
+      expect(capsule, findsOneWidget);
+      expect(
+        find.descendant(of: capsule, matching: find.textContaining('已断开')),
+        findsOneWidget,
+        reason: '断开不是连接中，也不是失败：三种口态分开说',
+      );
+    });
   });
 }

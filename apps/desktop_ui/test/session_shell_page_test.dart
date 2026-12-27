@@ -234,7 +234,8 @@ void main() {
   //
   // FAILED 事件以前只进日志：用户看到的是「已结束」三个字加一张冻住的画面，
   // 看不到「配对认证失败 / 证书不匹配」这类真正能照做的话。
-  testWidgets('会话失败原因显示在状态条下方', (WidgetTester tester) async {
+  // NYCD-433 批 1（D4）：失败原因改由状态胶囊持有（失败卡退役）。
+  testWidgets('会话失败原因显示在状态胶囊里', (WidgetTester tester) async {
     await pumpSessionShellPage(
       tester,
       session: liveSession('设备 A', running: false),
@@ -245,8 +246,15 @@ void main() {
       enterCapture: false,
     );
 
-    expect(find.byKey(const Key('sessionFailureCard')), findsOneWidget);
-    expect(find.text('配对认证失败'), findsOneWidget);
+    final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
+    expect(capsule, findsOneWidget);
+    expect(
+      find.descendant(of: capsule, matching: find.text('配对认证失败')),
+      findsOneWidget,
+      reason: '失败原因必须能照做地显示（不再只进日志）',
+    );
+    expect(find.byKey(const Key('sessionFailureCard')), findsNothing,
+        reason: '失败卡退役：同一件事不两处说');
   });
 
   // Q1：注入被拒/投递失败必须显示出来，并给出「可能是权限」的解释。
