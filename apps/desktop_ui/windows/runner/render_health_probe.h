@@ -16,6 +16,8 @@
 //   screen=Blank & printwindow=Content → 内容已经在 DWM 的窗口合成树里，只是没上屏；
 //   screen=Blank & printwindow=Blank   → 内容根本没进 DWM（合成/呈现路径问题）。
 // 这两种情况的修法不同，只测一条腿分不开（NYCD-243 的四路对比给的就是这个教训）。
+// 另外 PrintWindow 腿还承担**否决**：它判 Blank 而屏幕腿因边线/残影判 Content 时，
+// 按 Blank 降级（NYCD-435；合成规则见 render_fallback.hpp 的 CombineRenderHealthVerdicts）。
 namespace nycdesk {
 namespace platform {
 

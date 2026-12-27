@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b255d7cf7a6fdf22",
-          "value": 30504,
-          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
+          "digest": "798c5a712ffd18db",
+          "value": 30577,
+          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "bf7db3a1fea244ba",
-          "value": 598,
-          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
+          "digest": "60f070e3393291d6",
+          "value": 591,
+          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "98493e8553f86a79",
-          "value": 29906,
-          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
+          "digest": "f9e0bca5f77d9183",
+          "value": 29986,
+          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
         },
         "files": {
-          "digest": "0594f04659a605a1",
-          "value": 1438,
-          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
+          "digest": "a4ff3ad278c7b057",
+          "value": 1440,
+          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "5b7bfbd9610b83b4",
-          "value": "485624dc84b082a9d33eb76cad141d50a989d9d15ca3f88072373b568c07f761",
-          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
+          "digest": "0cb7fdca581ab98a",
+          "value": "96d94912270a0ce79155b5db2b0fd03a400c64ac03b59b766176d3c385152028",
+          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "003b69f643522efc",
-          "value": 2033615,
-          "why": "NYCD-427 新增 Win10 TLS 1.2 回退与 Win11 1.3→1.2 重试（windows_version/tls_schannel_policy/测试），按门禁要求刷新 dup 基线"
+          "digest": "a778de6260506a43",
+          "value": 2038471,
+          "why": "NYCD-435 渲染健康判据改腿间否决（新增 common 判据与三例夹具），按门禁要求刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
