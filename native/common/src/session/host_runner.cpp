@@ -2379,7 +2379,14 @@ Status RunHost(const HostConfig& config) {
     media::TickSpanWindow& window;
     const std::uint64_t begin_us;
     std::uint64_t pump_us{0};
-    ~LoopSpanMark() {
+    bool finished{false};
+    // 显式收口：空闲睡眠必须落在计时作用域之外（PR-2 复核 low 6）。不显式调用时由
+    // 析构兜底 —— 循环里有好几个提前 return 的出口，漏一个就会把那一拍记成 0。
+    void Finish() {
+      if (finished) {
+        return;
+      }
+      finished = true;
       const std::uint64_t dur_us = clock_ref.NowUs() - begin_us;
       if (dur_us >= 100000ull) {
         // `pump_us` 与 `dur_us` 一起打，是为了把「读/写 socket 堵住」与「采集/编码堵住」
@@ -2391,6 +2398,7 @@ Status RunHost(const HostConfig& config) {
       }
       window.Add(dur_us);
     }
+    ~LoopSpanMark() { Finish(); }
   };
   // ---- 会话存活与自家卡死：判活的节拍必须在这条循环**之外** ----
   //
@@ -2830,14 +2838,9 @@ Status RunHost(const HostConfig& config) {
       lock_share_retry_at_ms = 0;
     }
 
-    // 空闲睡眠（NYCD-433 PR-2，2026-12-27 拍板）：会话循环原本没有任何 sleep，实测
-    // 空转 5.7-12.5 万拍/秒、常年烧掉约 1 个核——视频关掉（video_enable off）后用户
-    // 以为省电了，循环照样满转。名义 1ms 一拍；本机实测（2026-12-27）：
-    // 未开采集时 Windows 定时器粒度 ~15.6ms → 实际 ~64 拍/秒（省电超过 ~1000/秒的目标，
-    // 真 WGC 采集在跑时 capture_wgc 会 timeBeginPeriod(1)，粒度回到 ~1ms 量级）。
-    // 代价：输入/回声链路最多多等一拍（空闲 ~15.6ms、采集态 ~1-2ms），在 NYCD-132
-    // 回声 p99 ≤ 50ms 预算内；30fps 视频节拍（33ms）不受影响。
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // 单拍收口必须在睡眠之前（PR-2 复核 low 6）：loop_span 量的是「这一拍干了多久」，
+    // 把空闲睡眠算进去会让 p99 预算被悄悄收紧，慢拍日志也会把正常睡眠报成慢拍。
+    loop_span_mark.Finish();
     // 单拍分布（60 秒窗口）：判据 p99 ≤ 100 ms、max ≤ 250 ms（TickSpanBudget）。
     // 为什么按窗口而不是全程：30 分钟长稳里几十万拍会把一次 2 秒的停顿稀释掉，
     // p99 再也看不见它 —— 而「偶尔卡两秒」正是用户能感觉到的那种故障。
@@ -2887,6 +2890,20 @@ Status RunHost(const HostConfig& config) {
       print_video_stats();
       emit_session_done(nullptr);
       return Status::Ok;
+    }
+    // 空闲睡眠（NYCD-433 PR-2，2026-12-27 拍板）：会话循环原本没有任何 sleep，实测
+    // 空转 5.7-12.5 万拍/秒、常年烧掉约 1 个核——视频关掉（video_enable off）后用户
+    // 以为省电了，循环照样满转。名义 1ms 一拍；本机实测（2026-12-27）：
+    // 未开采集时 Windows 定时器粒度 ~15.6ms → 实际 ~64 拍/秒（省电超过 ~1000/秒的目标，
+    // 真 WGC 采集在跑时 capture_wgc 会 timeBeginPeriod(1)，粒度回到 ~1ms 量级）。
+    // 代价：输入/回声链路最多多等一拍（空闲 ~15.6ms、采集态 ~1-2ms），在 NYCD-132
+    // 回声 p99 ≤ 50ms 预算内；30fps 视频节拍（33ms）不受影响。
+    //
+    // 文件复制在飞时不睡（PR-2 复核 medium 3）：PumpCopy 每拍只给 2ms 预算，空闲态
+    // 15.6ms 一拍会把复制占空比压到 ~12.8%。不睡时循环满转，2ms 预算连续兑现，
+    // 吞吐回到加睡眠之前的水平；复制收口后下一拍自动恢复睡眠。
+    if (!files.CopyActive()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
 

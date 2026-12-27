@@ -77,6 +77,10 @@ class AudioSession {
   // 等下去，而主控端只看到「没声音」—— 这正是「不许静默发静音」的另一面。
   bool TakeDeviceLost(protocol::AudioState* out);
 
+  // 跟随默认设备时系统默认变了（PR-2 复核 medium 1）：停旧开新，返回 true（**只报一次**）。
+  // out 是新状态（Streaming 或 Error{no_device}）；显式 id 不跟随默认，恒 false。
+  bool TakeDefaultChanged(protocol::AudioState* out);
+
   // 会话结束/断开：停流并释放设备（幂等）。
   void Shutdown();
 
@@ -87,6 +91,8 @@ class AudioSession {
  private:
   protocol::AudioState MakeState(protocol::AudioStreamState state, protocol::ErrorCode error,
                                  std::string message) const;
+  protocol::AudioState BeginCapture(const AudioDeviceInfo& device, media::AudioEndpoint endpoint,
+                                    bool follow_default);
   void ResetToStopped();
 
   AudioSessionConfig config_;
@@ -95,6 +101,9 @@ class AudioSession {
   // 在推的设备属于哪类端点（PR-2，NYCD-433）：「听麦克风 ↔ 听扬声器」的切换判据，
   // 只比 id 不够——空 id 表示"该类型默认"，类型变了必须先停再开。
   media::AudioEndpoint active_endpoint_{media::AudioEndpoint::Capture};
+  // 当前这一路是不是「跟随该类型默认设备」（请求时 audio_id 为空）。默认变化时只有
+  // 这一路要停旧开新；显式 id 是用户的固定选择，不许被系统默认变化悄悄改掉。
+  bool following_default_{false};
   // 上一次失败的错误码（枚举，不是字符串）：字符串只在生成 AudioState 时拼一次。
   protocol::ErrorCode last_error_{protocol::ErrorCode::Internal};
   std::uint16_t sample_rate_{media::kAudioSampleRate};

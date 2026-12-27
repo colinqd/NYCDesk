@@ -1609,7 +1609,14 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ++dropped_messages_;
       return;
     }
-    // audio.list 在 native client/FFI 没有消费者：吃掉、不回调。
+    // 主控端据此判断对端有没有 Render 端点（PR-2 复核 medium 2）：旧宿主 audio_list
+    // 全是 Capture，新主控端请求 Loopback 时必须拒绝而不是静默听成麦克风。
+    if (audio_list_handler_) {
+      try {
+        audio_list_handler_(list);
+      } catch (...) {
+      }
+    }
     return;
   }
   if (protocol::IsAudioStateJson(root)) {

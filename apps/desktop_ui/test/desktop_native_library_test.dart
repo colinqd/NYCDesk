@@ -3,17 +3,21 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart' show Utf8Pointer;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart'
     show
         NycdeskFfi,
+        audioStartWithBindings,
         clampedOutputLength,
+        nycdeskErrUnsupported,
         nycdeskEventConnected,
         nycdeskEventDisconnected,
         nycdeskEventFailed,
         nycdeskEventFrameFailed,
-        nycdeskEventFrameReady;
+        nycdeskEventFrameReady,
+        nycdeskOk;
 
 /// 只记录调用的假 [NycdeskFfi]：不加载 DLL，验证 dispose 顺序与事件守卫。
 class _FakeFfi implements NycdeskFfi {
@@ -155,6 +159,64 @@ void main() {
       expect(clampedOutputLength(0, 64), 0);
       expect(clampedOutputLength(-1, 64), 0);
       expect(clampedOutputLength(10, 0), 0);
+    });
+  });
+
+  group('audioStart source 路由（PR-2 复核 low 7）', () {
+    test('source != 0 必须走 _ex，绝不退回普通 audio_start', () {
+      final List<String> calls = <String>[];
+      final int rc = audioStartWithBindings(
+        start: (instance, id, kbps) {
+          calls.add('start:${id.toDartString()}:$kbps');
+          return nycdeskOk;
+        },
+        startEx: (instance, id, kbps, source) {
+          calls.add('ex:${id.toDartString()}:$kbps:$source');
+          return nycdeskOk;
+        },
+        instance: Pointer<Void>.fromAddress(0x1000),
+        audioId: 'spk-a',
+        kbps: 128,
+        source: 1,
+      );
+      expect(rc, nycdeskOk);
+      expect(calls, <String>['ex:spk-a:128:1']);
+    });
+
+    test('老 DLL 缺 _ex：source != 0 返回 Unsupported，不退回普通 start', () {
+      final List<String> calls = <String>[];
+      final int rc = audioStartWithBindings(
+        start: (instance, id, kbps) {
+          calls.add('start');
+          return nycdeskOk;
+        },
+        startEx: null,
+        instance: Pointer<Void>.fromAddress(0x1000),
+        audioId: 'spk-a',
+        kbps: 128,
+        source: 1,
+      );
+      expect(rc, nycdeskErrUnsupported);
+      expect(calls, isEmpty);
+    });
+
+    test('source == 0 仍走普通 audio_start（正对照）', () {
+      final List<String> calls = <String>[];
+      final int rc = audioStartWithBindings(
+        start: (instance, id, kbps) {
+          calls.add('start:${id.toDartString()}:$kbps');
+          return nycdeskOk;
+        },
+        startEx: (instance, id, kbps, source) {
+          calls.add('ex');
+          return nycdeskOk;
+        },
+        instance: Pointer<Void>.fromAddress(0x1000),
+        audioId: '',
+        kbps: 64,
+      );
+      expect(rc, nycdeskOk);
+      expect(calls, <String>['start::64']);
     });
   });
 

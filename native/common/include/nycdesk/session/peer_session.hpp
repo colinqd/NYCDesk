@@ -278,6 +278,7 @@ class PeerSession {
   //   * list/state 是只读推送（客户端 UI 更新），回调即可。
   // 为什么单独一族而不是复用 camera_*：两条流的同意开关不同（--allow-audio /
   // --allow-camera），主控端也要求能只开麦克风不开摄像头。合成一族就把两个同意绑死了。
+  using AudioListHandler = std::function<void(const protocol::AudioList&)>;
   using AudioStateHandler = std::function<void(const protocol::AudioState&)>;
   using AudioStartHandler =
       std::function<void(const protocol::AudioStart&, protocol::AudioState* response)>;
@@ -581,6 +582,7 @@ class PeerSession {
   void SetCameraStopHandler(CameraStopHandler handler) {
     camera_stop_handler_ = std::move(handler);
   }
+  void SetAudioListHandler(AudioListHandler handler) { audio_list_handler_ = std::move(handler); }
   void SetAudioStateHandler(AudioStateHandler handler) { audio_state_handler_ = std::move(handler); }
   void SetAudioStartHandler(AudioStartHandler handler) {
     audio_start_handler_ = std::move(handler);
@@ -731,6 +733,7 @@ class PeerSession {
   CameraStartHandler camera_start_handler_;
   CameraStopHandler camera_stop_handler_;
   std::uint64_t camera_requests_handled_{0};
+  AudioListHandler audio_list_handler_;
   AudioStateHandler audio_state_handler_;
   AudioStartHandler audio_start_handler_;
   AudioStopHandler audio_stop_handler_;

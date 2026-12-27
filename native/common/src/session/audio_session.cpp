@@ -49,7 +49,56 @@ void AudioSession::ResetToStopped() {
   state_ = protocol::AudioStreamState::Stopped;
   active_audio_id_.clear();
   active_endpoint_ = media::AudioEndpoint::Capture;
+  following_default_ = false;
   last_error_ = protocol::ErrorCode::Internal;
+}
+
+protocol::AudioState AudioSession::BeginCapture(const AudioDeviceInfo& device,
+                                                media::AudioEndpoint endpoint,
+                                                bool follow_default) {
+  // 先停旧设备：麦克风在独占模式驱动上是独占资源，共享模式下重开也要先释放上一次的
+  // 捕获客户端，否则某些驱动会把新流报成 Busy。
+  StopIfRunning(config_.backend);
+  state_ = protocol::AudioStreamState::Starting;
+  active_audio_id_ = device.audio_id;
+  active_endpoint_ = endpoint;
+  following_default_ = follow_default;
+  media::AudioCaptureRequest capture{};
+  capture.audio_id = device.audio_id;
+  capture.sample_rate = media::kAudioSampleRate;
+  capture.channels = media::kAudioChannels;
+  capture.endpoint = endpoint;
+  capture.follow_default = follow_default;
+  std::uint16_t actual_rate = capture.sample_rate;
+  std::uint8_t actual_channels = capture.channels;
+  AudioStartOutcome outcome = AudioStartOutcome::Failed;
+  const Status started =
+      config_.backend->Start(capture, &actual_rate, &actual_channels, &outcome);
+  if (!IsOk(started) || outcome != AudioStartOutcome::Started) {
+    state_ = outcome == AudioStartOutcome::Denied ? protocol::AudioStreamState::Denied
+                                                  : protocol::AudioStreamState::Error;
+    if (outcome == AudioStartOutcome::NoDevice) {
+      last_error_ = protocol::ErrorCode::AudioNoDevice;
+    } else if (outcome == AudioStartOutcome::Busy) {
+      last_error_ = protocol::ErrorCode::AudioBusy;
+    } else if (outcome == AudioStartOutcome::Denied) {
+      last_error_ = protocol::ErrorCode::AudioDenied;
+    } else {
+      last_error_ = protocol::ErrorCode::CaptureFailed;
+    }
+    const bool loopback = endpoint == media::AudioEndpoint::Render;
+    return MakeState(state_, last_error_,
+                     state_ == protocol::AudioStreamState::Denied
+                         ? (loopback ? "speaker loopback access is blocked on this host"
+                                     : "microphone access is blocked on this host")
+                         : (loopback ? "speaker loopback start failed"
+                                     : "microphone start failed"));
+  }
+  sample_rate_ = actual_rate != 0 ? actual_rate : capture.sample_rate;
+  channels_ = actual_channels != 0 ? actual_channels : capture.channels;
+  state_ = protocol::AudioStreamState::Streaming;
+  last_error_ = protocol::ErrorCode::Internal;
+  return MakeState(protocol::AudioStreamState::Streaming, protocol::ErrorCode::Internal, "");
 }
 
 protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
@@ -66,7 +115,8 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
     state_ = protocol::AudioStreamState::Denied;
     last_error_ = protocol::ErrorCode::AudioDenied;
     return MakeState(protocol::AudioStreamState::Denied, protocol::ErrorCode::AudioDenied,
-                     "microphone is not allowed on this host (start with --allow-audio)");
+                     loopback ? "speaker loopback is not allowed on this host (start with --allow-audio)"
+                              : "microphone is not allowed on this host (start with --allow-audio)");
   }
   if (config_.backend == nullptr) {
     active_audio_id_ = request.audio_id;
@@ -78,13 +128,17 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
 
   // 2) 已在推流：同一台设备且同类型就是幂等回当前状态；另一台或另一类型则先停旧的
   //    （不隐式并存两路）。类型也算「另一台」：麦克风推流中收到听扬声器，先停再开新类型。
+  //    「跟随默认」与「显式 id」也是两种模式：显式 id 切回空 id 必须重开才能注册默认跟随。
   if (streaming()) {
-    const bool same_device = request.audio_id.empty() || request.audio_id == active_audio_id_;
+    const bool same_device = request.audio_id.empty()
+                                 ? following_default_
+                                 : (!following_default_ && request.audio_id == active_audio_id_);
     if (same_device && active_endpoint_ == wanted_endpoint) {
       return MakeState(protocol::AudioStreamState::Streaming, protocol::ErrorCode::Internal, "");
     }
     (void)config_.backend->Stop();
     state_ = protocol::AudioStreamState::Stopped;
+    following_default_ = false;
   }
 
   // 3) 设备解析。空 id = 该类型的系统默认设备；显式 id 必须存在且**类型一致** ——
@@ -96,7 +150,7 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
     active_audio_id_ = request.audio_id;
     last_error_ = protocol::ErrorCode::AudioNoDevice;
     return MakeState(protocol::AudioStreamState::Error, protocol::ErrorCode::AudioNoDevice,
-                     "microphone enumeration failed");
+                     loopback ? "speaker enumeration failed" : "microphone enumeration failed");
   }
   const AudioDeviceInfo* device = nullptr;
   if (request.audio_id.empty()) {
@@ -128,7 +182,8 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
       active_audio_id_ = request.audio_id;
       last_error_ = protocol::ErrorCode::AudioNoDevice;
       return MakeState(protocol::AudioStreamState::Error, protocol::ErrorCode::AudioNoDevice,
-                       "requested audio_id is not present");
+                       loopback ? "requested speaker is not present"
+                                : "requested microphone is not present");
     }
     device = &*match;
   }
@@ -136,50 +191,13 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
   // 4) 请求值夹取：码率按策略上限。采样率/声道数是产品口径，不接受请求覆盖
   //    （客户端拿到的数值以 audio_state 为准，不是以它请求的为准）。
   kbps_ = media::ClampAudioKbps(request.kbps);
-
-  // 先停旧设备：麦克风在独占模式驱动上是独占资源，共享模式下重开也要先释放上一次的
-  // 捕获客户端，否则某些驱动会把新流报成 Busy。
-  StopIfRunning(config_.backend);
-  state_ = protocol::AudioStreamState::Starting;
-  active_audio_id_ = device->audio_id;
-  active_endpoint_ = wanted_endpoint;
-  media::AudioCaptureRequest capture{};
-  capture.audio_id = device->audio_id;
-  capture.sample_rate = media::kAudioSampleRate;
-  capture.channels = media::kAudioChannels;
-  capture.endpoint = wanted_endpoint;
-  std::uint16_t actual_rate = capture.sample_rate;
-  std::uint8_t actual_channels = capture.channels;
-  AudioStartOutcome outcome = AudioStartOutcome::Failed;
-  const Status started =
-      config_.backend->Start(capture, &actual_rate, &actual_channels, &outcome);
-  if (!IsOk(started) || outcome != AudioStartOutcome::Started) {
-    state_ = outcome == AudioStartOutcome::Denied ? protocol::AudioStreamState::Denied
-                                                  : protocol::AudioStreamState::Error;
-    if (outcome == AudioStartOutcome::NoDevice) {
-      last_error_ = protocol::ErrorCode::AudioNoDevice;
-    } else if (outcome == AudioStartOutcome::Busy) {
-      last_error_ = protocol::ErrorCode::AudioBusy;
-    } else if (outcome == AudioStartOutcome::Denied) {
-      last_error_ = protocol::ErrorCode::AudioDenied;
-    } else {
-      last_error_ = protocol::ErrorCode::CaptureFailed;
-    }
-    return MakeState(state_, last_error_,
-                     state_ == protocol::AudioStreamState::Denied
-                         ? "microphone access is blocked on this host"
-                         : "microphone start failed");
-  }
-  sample_rate_ = actual_rate != 0 ? actual_rate : capture.sample_rate;
-  channels_ = actual_channels != 0 ? actual_channels : capture.channels;
-  state_ = protocol::AudioStreamState::Streaming;
-  last_error_ = protocol::ErrorCode::Internal;
-  return MakeState(protocol::AudioStreamState::Streaming, protocol::ErrorCode::Internal, "");
+  return BeginCapture(*device, wanted_endpoint, request.audio_id.empty());
 }
 
 protocol::AudioState AudioSession::Stop(const std::string& reason) {
   // 幂等：没在推流也回 stopped（调用方据此确认设备已释放）。
   StopIfRunning(config_.backend);
+  following_default_ = false;
   const std::string stopped_id = active_audio_id_;
   state_ = protocol::AudioStreamState::Stopped;
   protocol::AudioState out{};
@@ -211,15 +229,58 @@ bool AudioSession::TakeDeviceLost(protocol::AudioState* out) {
   // 设备没了：释放句柄、进入终态。**不重开、不重选设备** —— 系统默认设备一拔可能
   // 切到另一支麦克风上，静默换源等于把「你在跟谁说话」这件事实悄悄改了。
   (void)config_.backend->Stop();
+  const bool loopback = active_endpoint_ == media::AudioEndpoint::Render;
   const std::string lost_id = active_audio_id_;
   state_ = protocol::AudioStreamState::Error;
   last_error_ = protocol::ErrorCode::AudioNoDevice;
+  following_default_ = false;
   if (out != nullptr) {
     *out = MakeState(protocol::AudioStreamState::Error, protocol::ErrorCode::AudioNoDevice,
-                     "microphone disappeared during streaming");
+                     loopback ? "speaker disappeared during streaming"
+                              : "microphone disappeared during streaming");
     out->audio_id = lost_id;
   }
   active_audio_id_.clear();
+  return true;
+}
+
+bool AudioSession::TakeDefaultChanged(protocol::AudioState* out) {
+  if (!streaming() || config_.backend == nullptr || !following_default_) {
+    return false;
+  }
+  if (!config_.backend->TakeDefaultChanged()) {
+    return false;
+  }
+  const bool loopback = active_endpoint_ == media::AudioEndpoint::Render;
+  std::vector<AudioDeviceInfo> devices;
+  const Status listed = config_.backend->Enumerate(&devices);
+  const AudioDeviceInfo* device = nullptr;
+  if (IsOk(listed)) {
+    for (const AudioDeviceInfo& item : devices) {
+      if (item.endpoint == active_endpoint_ && item.is_default) {
+        device = &item;
+        break;
+      }
+    }
+  }
+  if (device == nullptr) {
+    (void)config_.backend->Stop();
+    const std::string lost_id = active_audio_id_;
+    state_ = protocol::AudioStreamState::Error;
+    last_error_ = protocol::ErrorCode::AudioNoDevice;
+    following_default_ = false;
+    active_audio_id_.clear();
+    if (out != nullptr) {
+      *out = MakeState(protocol::AudioStreamState::Error, protocol::ErrorCode::AudioNoDevice,
+                       loopback ? "no speaker on this host" : "no microphone on this host");
+      out->audio_id = lost_id;
+    }
+    return true;
+  }
+  const protocol::AudioState state = BeginCapture(*device, active_endpoint_, true);
+  if (out != nullptr) {
+    *out = state;
+  }
   return true;
 }
 

@@ -94,6 +94,10 @@ struct AudioCaptureRequest {
   // 采哪类端点：Capture = 麦克风；Render = 扬声器 loopback（WASAPI
   // AUDCLNT_STREAMFLAGS_LOOPBACK）。设备 id 指向的类型必须与此一致，由会话层校验。
   AudioEndpoint endpoint{AudioEndpoint::Capture};
+  // 空 id 请求 = 跟随该类型的系统默认设备（PR-2 复核 medium 1）。会话层把解析出的
+  // 具体 id 填进 audio_id 供回报，同时用这一位告诉平台层「默认变了要跟着换」——
+  // 只传具体 id 会让后端丢失「跟随默认」语义，Windows 切默认扬声器后继续采旧端点。
+  bool follow_default{false};
 };
 
 // 起流结果的**分类**，不是错误字符串：会话层要按类翻译成 AUDIO_* 错误码，
@@ -150,6 +154,11 @@ class AudioCaptureBackend {
   // 用户那里的处置完全不同（等一下 vs 换设备/插回去），而宿主**不许**用「持续交静音」
   // 把第二种演成第一种 —— 主控端会以为对端在安静地说话，实际上麦克风早没了。
   virtual bool TakeDeviceLost() = 0;
+
+  // 跟随默认设备（request.follow_default）时系统默认变了：返回 true **一次**。
+  // 会话层据此停旧开新；显式 id 不跟随默认，恒 false。默认实现给不跟随的后端用
+  // （合成后端 / Linux 占位），它们不需要改任何一行。
+  virtual bool TakeDefaultChanged() { return false; }
 
   // 关闭设备并立即释放句柄（幂等）。断开连接/关开关都必须走它：麦克风是隐私设备，
   // 留在后台采着等于用户不知道自己在被录音。

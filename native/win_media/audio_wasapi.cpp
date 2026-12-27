@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -109,19 +110,107 @@ std::string FriendlyName(IMMDevice* device) {
   return name;
 }
 
-// 端点 id（`{0.0.1.00000000}.{...}`）→ 稳定短 id，与摄像头的 camera_id 同一套摘要。
-std::string EndpointId(IMMDevice* device) {
+// 端点原始 id（`{0.0.1.00000000}.{...}`）：通知回调里拿到的也是这一份，比较设备
+// 是否就是当前在采的那台必须用原始串（摘要只用于对外标识）。
+std::wstring RawEndpointId(IMMDevice* device) {
   if (device == nullptr) {
-    return std::string();
+    return std::wstring();
   }
   LPWSTR raw_id = nullptr;
   if (FAILED(device->GetId(&raw_id)) || raw_id == nullptr) {
-    return std::string();
+    return std::wstring();
   }
-  std::string digest = win::HandleDigest(raw_id);
+  std::wstring id(raw_id);
   ::CoTaskMemFree(raw_id);
-  return digest;
+  return id;
 }
+
+// 端点 id（`{0.0.1.00000000}.{...}`）→ 稳定短 id，与摄像头的 camera_id 同一套摘要。
+std::string EndpointId(IMMDevice* device) {
+  const std::wstring raw_id = RawEndpointId(device);
+  return raw_id.empty() ? std::string() : win::HandleDigest(raw_id.c_str());
+}
+
+// 默认设备跟随（PR-2 复核 medium 1）：空 id 请求 = 跟随该类型的系统默认。只解析一次
+// 具体设备会丢掉这层语义 —— Windows 切默认扬声器后旧端点仍在，继续采旧端点就是静音。
+// 通知客户端与后端共享一份状态：回调可能在后端 Stop() 之后才落地，shared_ptr 保证
+// 它只碰状态、不碰已释放的 backend。
+struct EndpointNotifyState {
+  std::mutex mutex;
+  std::wstring device_id;
+  EDataFlow flow{eCapture};
+  bool follow_default{false};
+  std::atomic<bool> default_changed{false};
+  std::atomic<bool> lost{false};
+};
+
+class EndpointNotifyClient final : public IMMNotificationClient {
+ public:
+  explicit EndpointNotifyClient(std::shared_ptr<EndpointNotifyState> state)
+      : state_(std::move(state)) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (out == nullptr) {
+      return E_POINTER;
+    }
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IMMNotificationClient)) {
+      *out = static_cast<IMMNotificationClient*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = --refs_;
+    if (left == 0) {
+      delete this;
+    }
+    return left;
+  }
+
+  HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR device_id, DWORD new_state) override {
+    if (new_state != DEVICE_STATE_ACTIVE) {
+      MarkGone(device_id);
+    }
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR device_id) override {
+    MarkGone(device_id);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role,
+                                                   LPCWSTR) override {
+    // 只认 eConsole：Start 里 GetDefaultAudioEndpoint 用的就是这个角色。
+    if (role != eConsole) {
+      return S_OK;
+    }
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (state_->follow_default && flow == state_->flow) {
+      state_->default_changed.store(true);
+    }
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override {
+    return S_OK;
+  }
+
+ private:
+  void MarkGone(LPCWSTR device_id) {
+    if (device_id == nullptr) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (!state_->device_id.empty() && state_->device_id == device_id) {
+      state_->lost.store(true);
+    }
+  }
+
+  std::atomic<ULONG> refs_{1};
+  std::shared_ptr<EndpointNotifyState> state_;
+};
 
 // 按 digest 找端点（在 flow 那一类里找）。指定了设备就**只**开那一台：退回默认设备等于
 // 把"你在跟谁说话/听哪个扬声器"这件事悄悄改了。
@@ -198,7 +287,7 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     }
     const EDataFlow flow = loopback ? eRender : eCapture;
     ComPtr<IMMDevice> device;
-    if (!request.audio_id.empty()) {
+    if (!request.follow_default && !request.audio_id.empty()) {
       device = FindByAudioId(enumerator.Get(), request.audio_id, flow);
       if (device == nullptr) {
         *outcome = AudioStartOutcome::NoDevice;
@@ -214,7 +303,6 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
         return Status::Internal;
       }
     }
-
     ComPtr<IAudioClient> client;
     HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                                   reinterpret_cast<void**>(client.GetAddressOf()));
@@ -283,6 +371,22 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
       (void)Stop();
       return Status::Internal;
     }
+    if (request.follow_default) {
+      notify_state_ = std::make_shared<EndpointNotifyState>();
+      notify_state_->flow = flow;
+      notify_state_->follow_default = true;
+      notify_state_->device_id = RawEndpointId(device.Get());
+      ComPtr<IMMNotificationClient> endpoint_client;
+      endpoint_client.Attach(new EndpointNotifyClient(notify_state_));
+      if (SUCCEEDED(enumerator->RegisterEndpointNotificationCallback(endpoint_client.Get()))) {
+        notify_client_ = endpoint_client;
+        notify_enumerator_ = enumerator;
+      } else {
+        // 注册失败不拖垮起流：退回「不跟随默认」的旧行为，但留一行可查。
+        std::fprintf(stderr, "audio_wasapi notify_register failed\n");
+        notify_state_.reset();
+      }
+    }
 
     client_ = client;
     capture_ = capture;
@@ -317,7 +421,14 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     return Status::Ok;
   }
 
-  bool TakeDeviceLost() override { return lost_.exchange(false); }
+  bool TakeDeviceLost() override {
+    const bool notify_lost = notify_state_ != nullptr && notify_state_->lost.exchange(false);
+    return lost_.exchange(false) || notify_lost;
+  }
+
+  bool TakeDefaultChanged() override {
+    return notify_state_ != nullptr && notify_state_->default_changed.exchange(false);
+  }
 
   Status Stop() override {
     running_.store(false);
@@ -327,6 +438,12 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
     if (thread_.joinable()) {
       thread_.join();
     }
+    if (notify_enumerator_ != nullptr && notify_client_ != nullptr) {
+      (void)notify_enumerator_->UnregisterEndpointNotificationCallback(notify_client_.Get());
+    }
+    notify_client_.Reset();
+    notify_enumerator_.Reset();
+    notify_state_.reset();
     if (client_ != nullptr) {
       (void)client_->Stop();
       client_.Reset();
@@ -436,6 +553,9 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
 
   ComPtr<IAudioClient> client_;
   ComPtr<IAudioCaptureClient> capture_;
+  std::shared_ptr<EndpointNotifyState> notify_state_;
+  ComPtr<IMMDeviceEnumerator> notify_enumerator_;
+  ComPtr<IMMNotificationClient> notify_client_;
   HANDLE stop_event_{nullptr};
   HANDLE wake_event_{nullptr};
   std::thread thread_;

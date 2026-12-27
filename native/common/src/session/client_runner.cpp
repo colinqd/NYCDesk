@@ -319,6 +319,14 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     ~AudioShutdownGuard() { client.Shutdown(); }
   } audio_guard{audio_client};
 
+  // 对端 audio_list（PR-2 复核 medium 2）：旧宿主只报 Capture（render=0），新主控端
+  // 请求 Loopback 时必须拒绝并给明确文案，不能静默听成麦克风。
+  bool peer_audio_list_seen = false;
+  std::uint32_t peer_audio_render_count = 0;
+  bool loopback_start_pending = config.audio_loopback;
+  std::uint64_t loopback_wait_started_ms = 0;
+  bool loopback_rejected = false;
+
   // session.error（id=10）：可继续的错误只上报，不结束会话（NYCD-87）。致命错误由
   // 会话层先回调、再按 PeerError 结束，两条路径共用这一个上报点。
   session.SetErrorHandler([&event_sink, &config](const protocol::Error& error) {
@@ -586,6 +594,37 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     }
   });
+  session.SetAudioListHandler([&](const protocol::AudioList& list) {
+    peer_audio_list_seen = true;
+    peer_audio_render_count = 0;
+    for (const protocol::AudioDevice& device : list.devices) {
+      if (device.endpoint == protocol::AudioEndpoint::Render) {
+        ++peer_audio_render_count;
+      }
+    }
+    std::printf("audio_list_rx allowed=%d devices=%u render=%u\n", list.allowed ? 1 : 0,
+                static_cast<unsigned>(list.devices.size()),
+                static_cast<unsigned>(peer_audio_render_count));
+    std::fflush(stdout);
+  });
+  const auto reject_loopback_old_peer = [&config](const char* reason) {
+    const std::string message = "被控端版本过旧，不支持扬声器转发";
+    std::printf("audio_loopback_rejected reason=%s render=0 message=%s\n", reason,
+                message.c_str());
+    std::fflush(stdout);
+    if (config.audio_control != nullptr) {
+      config.audio_control->SetStatus(
+          protocol::AudioStreamState::Error,
+          std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported)),
+          message);
+      if (config.on_audio_state) {
+        try {
+          config.on_audio_state(protocol::AudioState{});
+        } catch (...) {
+        }
+      }
+    }
+  };
   // 被控端外放静音的真值（host_audio_state）。按钮只跟它走，不跟"我点过什么"走。
   session.SetHostAudioStateHandler([&config](const protocol::HostAudioState& state) {
     PrintHostMuteLine(state, 0);
@@ -833,18 +872,8 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   std::uint64_t idle_accum_us = 0;
   std::uint64_t last_feedback_idle_us = 0;
   std::uint64_t idle_seen_frames = 0;
-  if (config.audio_loopback) {
-    // 听被控端扬声器（PR-2，NYCD-433）：空 id = 该类型默认设备。结论（denied /
-    // no_device / streaming）经 audio_state 事件回来；CLI 这里只负责发出与计数。
-    protocol::AudioStart start{};
-    start.source = protocol::AudioSource::Loopback;
-    if (IsOk(session.SendAudioStart(start))) {
-      std::printf("audio_start_sent source=Loopback\n");
-      std::fflush(stdout);
-    } else {
-      std::fprintf(stderr, "client: audio_start(source=Loopback) 发送失败\n");
-    }
-  }
+  // --audio-loopback 的发送推迟到主循环收到对端 audio_list 之后（见 loopback_start_pending）：
+  // 旧宿主 audio_list 全为 Capture（render=0），先发 audio_start 会让它把 Loopback 当麦克风起流。
   if (config.request_camera && camera_decoder_owner.decoder != nullptr) {
     protocol::CameraStart request{};
     request.camera_id = config.camera_id;
@@ -980,6 +1009,33 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       break;
     }
     const std::uint64_t now_ms = NowMs(clock);
+    if (loopback_start_pending) {
+      if (peer_audio_list_seen) {
+        loopback_start_pending = false;
+        if (peer_audio_render_count == 0) {
+          reject_loopback_old_peer("peer_old");
+          loopback_rejected = true;
+        } else {
+          protocol::AudioStart start{};
+          start.source = protocol::AudioSource::Loopback;
+          if (IsOk(session.SendAudioStart(start))) {
+            std::printf("audio_start_sent source=Loopback\n");
+            std::fflush(stdout);
+          } else {
+            std::fprintf(stderr, "client: audio_start(source=Loopback) 发送失败\n");
+          }
+        }
+      } else if (loopback_wait_started_ms == 0) {
+        loopback_wait_started_ms = now_ms;
+      } else if (now_ms - loopback_wait_started_ms >= 3000) {
+        loopback_start_pending = false;
+        reject_loopback_old_peer("no_audio_list");
+        loopback_rejected = true;
+      }
+    }
+    if (loopback_rejected) {
+      break;
+    }
     {
       // 空闲累计：相邻两帧之间超过 100ms 的那部分算空闲。100ms 远大于任何正常帧间隔
       // （30fps=33ms、10fps=100ms 的下限），所以它只在"我们没在收帧"时才涨。
@@ -1255,19 +1311,40 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       if (config.audio_control->TakePending(&audio_request)) {
         Status audio_sent = Status::InvalidArgument;
         if (audio_request.start) {
-          protocol::AudioStart start{};
-          start.audio_id = audio_request.audio_id;
-          start.kbps = audio_request.kbps;
-          // source（PR-2，NYCD-433）：UI 传 0/1（与 wire 值一致），非 0 一律按 Loopback。
-          start.source =
-              audio_request.source != 0 ? protocol::AudioSource::Loopback : protocol::AudioSource::Mic;
-          audio_sent = session.SendAudioStart(start);
-          if (IsOk(audio_sent)) {
-            std::printf("audio_start_sent audio_id=%s kbps=%u source=%s\n", start.audio_id.c_str(),
-                        static_cast<unsigned>(start.kbps), protocol::AudioSourceName(start.source).data());
-            std::fflush(stdout);
+          const bool loopback = audio_request.source != 0;
+          if (loopback && !peer_audio_list_seen) {
+            if (loopback_wait_started_ms == 0) {
+              loopback_wait_started_ms = now_ms;
+            }
+            if (now_ms - loopback_wait_started_ms < 3000) {
+              config.audio_control->MarkPending();
+              audio_sent = Status::Ok;
+            } else {
+              loopback_wait_started_ms = 0;
+              reject_loopback_old_peer("no_audio_list");
+              audio_sent = Status::Ok;
+            }
+          } else if (loopback && peer_audio_render_count == 0) {
+            reject_loopback_old_peer("peer_old");
+            audio_sent = Status::Ok;
+          } else {
+            protocol::AudioStart start{};
+            start.audio_id = audio_request.audio_id;
+            start.kbps = audio_request.kbps;
+            // source（PR-2，NYCD-433）：UI 传 0/1（与 wire 值一致），非 0 一律按 Loopback。
+            start.source =
+                loopback ? protocol::AudioSource::Loopback : protocol::AudioSource::Mic;
+            audio_sent = session.SendAudioStart(start);
+            if (IsOk(audio_sent)) {
+              loopback_wait_started_ms = 0;
+              std::printf("audio_start_sent audio_id=%s kbps=%u source=%s\n",
+                          start.audio_id.c_str(), static_cast<unsigned>(start.kbps),
+                          protocol::AudioSourceName(start.source).data());
+              std::fflush(stdout);
+            }
           }
         } else if (!audio_active_id.empty()) {
+          loopback_wait_started_ms = 0;
           protocol::AudioStop stop{};
           stop.audio_id = audio_active_id;
           audio_sent = session.SendAudioStop(stop);
@@ -1684,6 +1761,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   }
   if (frames_done == 0 && decode_errors > 0) {
     return Status::Internal;
+  }
+  if (loopback_rejected) {
+    return Status::NotSupported;
   }
   return Status::Ok;
 }

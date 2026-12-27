@@ -15,6 +15,7 @@
 //
 // 运行：ctest -R host_audio（用例名前缀即过滤词）。
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -34,6 +35,7 @@
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/session/peer_session.hpp"
+#include "nycdesk/common/clock.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "session_probe.hpp"
 #include "stdout_capture.hpp"
@@ -81,6 +83,44 @@ struct Observation {
   std::uint64_t end_ms{0};
   std::uint64_t video_packets_at_stop{0};
   std::uint64_t audio_packets_at_stop{0};
+
+  // 音频端到端延迟（PR-2 复核 low 5）：从合成后端「这一块到期」到主控端收到包的墙钟差。
+  std::vector<std::uint64_t> audio_latency_us;
+  std::uint64_t first_audio_pts_us{0};
+};
+
+// 记录第一块 PCM 的绝对时间戳：宿主把 pts 归一化成「相对第一块」，主控端只有拿到
+// 这个原点才能把 header.timestamp_ms 还原成绝对采集时刻（与 MonotonicUs 同一只表）。
+class TimedAudioBackend final : public nycdesk::media::AudioCaptureBackend {
+ public:
+  explicit TimedAudioBackend(nycdesk::media::AudioCaptureBackend* inner) : inner_(inner) {}
+
+  Status Enumerate(std::vector<nycdesk::media::AudioDeviceInfo>* out) override {
+    return inner_->Enumerate(out);
+  }
+  Status Start(const nycdesk::media::AudioCaptureRequest& request,
+               std::uint16_t* actual_sample_rate, std::uint8_t* actual_channels,
+               nycdesk::media::AudioStartOutcome* outcome) override {
+    first_pts_us_.store(0);
+    return inner_->Start(request, actual_sample_rate, actual_channels, outcome);
+  }
+  Status Acquire(nycdesk::media::PcmBlock* out) override {
+    const Status status = inner_->Acquire(out);
+    if (nycdesk::IsOk(status) && out != nullptr && out->frames > 0) {
+      std::uint64_t expected = 0;
+      (void)first_pts_us_.compare_exchange_strong(expected, out->timestamp_us);
+    }
+    return status;
+  }
+  bool TakeDeviceLost() override { return inner_->TakeDeviceLost(); }
+  bool TakeDefaultChanged() override { return inner_->TakeDefaultChanged(); }
+  Status Stop() override { return inner_->Stop(); }
+  bool running() const override { return inner_->running(); }
+  std::uint64_t first_pts_us() const { return first_pts_us_.load(); }
+
+ private:
+  nycdesk::media::AudioCaptureBackend* inner_;
+  std::atomic<std::uint64_t> first_pts_us_{0};
 };
 
 struct Scenario {
@@ -90,6 +130,7 @@ struct Scenario {
   // > 0 = 收到第 N 个音频包时发 audio_stop（用来验"关音频后视频不掉帧"）。
   std::uint64_t stop_audio_after_packets{0};
   std::uint32_t run_ms{1200};
+  bool measure_latency{false};
 };
 
 std::uint64_t NowMs() {
@@ -108,11 +149,16 @@ Observation RunScenario(const Scenario& scenario, const char* tag) {
     std::fprintf(stderr, "host_audio: 合成麦克风没建起来（%s）\n", nycdesk::StatusName(created));
     return out;
   }
+  std::unique_ptr<TimedAudioBackend> timed;
+  if (scenario.measure_latency) {
+    timed.reset(new TimedAudioBackend(audio_backend.get()));
+  }
 
   nycdesk::session::HostConfig config;
   config.require_code = kPairCode;
   config.allow_audio = scenario.allow_audio;
-  config.audio_backend = audio_backend.get();
+  config.audio_backend = timed != nullptr ? static_cast<nycdesk::media::AudioCaptureBackend*>(timed.get())
+                                          : audio_backend.get();
   config.video = scenario.video;
   config.video_fps = 20;
   config.video_bitrate_kbps = 1500;
@@ -173,6 +219,18 @@ Observation RunScenario(const Scenario& scenario, const char* tag) {
         out.audio_frame_ids.push_back(header.frame_id);
         out.audio_ts_ms.push_back(header.timestamp_ms);
         out.audio_durations.push_back(header.duration_ms);
+        if (timed != nullptr) {
+          const std::uint64_t first_pts_us = timed->first_pts_us();
+          if (first_pts_us != 0) {
+            out.first_audio_pts_us = first_pts_us;
+            const std::uint64_t capture_us =
+                first_pts_us + static_cast<std::uint64_t>(header.timestamp_ms) * 1000ull;
+            const std::uint64_t now_us = nycdesk::MonotonicUs();
+            if (now_us >= capture_us) {
+              out.audio_latency_us.push_back(now_us - capture_us);
+            }
+          }
+        }
         if (scenario.stop_audio_after_packets > 0 &&
             out.audio_packets == scenario.stop_audio_after_packets) {
           nycdesk::protocol::AudioStop stop{};
@@ -462,4 +520,50 @@ TEST(host_audio_denied_without_allow_audio_and_not_retried) {
   // （重试会多出一条 audio_request：宿主的拒绝路径不自动重发）。
   CHECK(obs.log.find("audio_denied") != std::string::npos);
   CHECK(obs.log.find("audio_request") != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// ⑤ 音频端到端延迟的实测判据（PR-2 复核 low 5）
+//
+// 空闲睡眠把宿主一拍拉到 ~15.6ms，loopback 在 video off 时也走这条拍子。这里用真会话
+// 量「合成后端这一块到期 → 主控端收到包」的墙钟差，给 p99 一条可复现的预算，而不是只
+// 在注释里声称「1-2ms」。跳过开头 5 包（编码器攒帧/首包建立），样本 ≥ 20。
+// ---------------------------------------------------------------------------
+TEST(host_audio_end_to_end_latency_within_budget) {
+  Scenario scenario{};
+  scenario.video = false;
+  scenario.run_ms = 2000;
+  scenario.measure_latency = true;
+  const Observation obs = RunScenario(scenario, "audio-latency");
+  PrintEvidence(obs);
+  CHECK(SessionWasReal(obs));
+  if (!SessionWasReal(obs)) {
+    return;
+  }
+  CHECK(obs.audio_latency_us.size() >= 20);
+  if (obs.audio_latency_us.size() < 20) {
+    return;
+  }
+  std::vector<std::uint64_t> latencies = obs.audio_latency_us;
+  if (latencies.size() > 5) {
+    latencies.erase(latencies.begin(), latencies.begin() + 5);
+  }
+  std::sort(latencies.begin(), latencies.end());
+  const auto percentile = [&latencies](double ratio) {
+    std::size_t index = static_cast<std::size_t>(ratio * static_cast<double>(latencies.size()));
+    if (index >= latencies.size()) {
+      index = latencies.size() - 1;
+    }
+    return latencies[index];
+  };
+  const std::uint64_t p50 = percentile(0.50);
+  const std::uint64_t p95 = percentile(0.95);
+  const std::uint64_t p99 = percentile(0.99);
+  const std::uint64_t max = latencies.back();
+  std::printf(
+      "  audio_e2e_latency samples=%zu p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f max_ms=%.1f\n",
+      latencies.size(), static_cast<double>(p50) / 1000.0, static_cast<double>(p95) / 1000.0,
+      static_cast<double>(p99) / 1000.0, static_cast<double>(max) / 1000.0);
+  // 预算：一块 10ms + AAC 攒帧 ~21ms + 空闲拍 ~15.6ms + 客户端 5ms 轮询，实测 p99 留余量。
+  CHECK(p99 <= 150000ull);
 }

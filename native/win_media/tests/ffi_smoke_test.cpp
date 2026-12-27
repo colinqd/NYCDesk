@@ -322,6 +322,17 @@ int main() {
     CHECK(message != nullptr && message[0] == '\0');
   }
 
+  // 7c) v1.30 扬声器 loopback 入口（PR-2 复核 low 7）：符号必须真的导出，参数校验与
+  //     「没有常驻会话」两条拒绝要分得开。source 只接受 0/1，越界是调用方参数错；
+  //     没有会话时是状态问题（UNSUPPORTED），不是假装入队成功。
+  {
+    CHECK(nycdesk_audio_start_ex(nullptr, "", 0, 0) == NYCDESK_ERR_NO_INSTANCE);
+    CHECK(nycdesk_audio_start_ex(instance, "", 0, 2) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_audio_start_ex(instance, "", -1, 0) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_audio_start_ex(instance, "", 0, 1) == NYCDESK_ERR_UNSUPPORTED);
+    CHECK(nycdesk_audio_start_ex(instance, "spk-a", 128, 1) == NYCDESK_ERR_UNSUPPORTED);
+  }
+
   // 8) 纹理释放后不再有帧事件，模拟帧源也必须报 NOT_FOUND 而不是野指针。
   nycdesk_texture_release(instance);
   CHECK(nycdesk_simulate_frame(instance, 640, 480) == NYCDESK_ERR_NOT_FOUND);

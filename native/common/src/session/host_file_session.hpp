@@ -38,6 +38,9 @@ class HostFileSession {
 
   void Wire(PeerSession& session);
   void Pump(PeerSession& session, transport::Channel& channel);
+  // 文件管理器有在途复制（PumpCopy 还没收口）。宿主循环据此禁用空闲睡眠：空闲态
+  // 15.6ms 一拍、每拍只给 2ms 预算，复制占空比会掉到 ~12.8%（PR-2 复核 medium 3）。
+  bool CopyActive() const noexcept { return file_manager.copy_active(); }
   bool ShouldBreak() const;
   void CancelCopies(PeerSession& session);
   void LogSummary();

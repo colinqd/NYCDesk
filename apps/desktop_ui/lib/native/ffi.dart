@@ -812,6 +812,37 @@ int clampedOutputLength(int reported, int capacity) {
   return reported > capacity ? capacity : reported;
 }
 
+/// source 路由与缺符号拒绝的唯一实现（PR-2 复核 low 7）。
+///
+/// 抽成独立函数是为了让 Dart 单测能直接注入两条绑定：source != 0（听扬声器）必须走
+/// `nycdesk_audio_start_ex`，老 DLL 没有 `_ex` 时返回 Unsupported，绝不退回普通
+/// `nycdesk_audio_start`（那会把「听扬声器」悄悄开成默认麦克风）。
+int audioStartWithBindings({
+  required int Function(Pointer<Void>, Pointer<Utf8>, int)? start,
+  required int Function(Pointer<Void>, Pointer<Utf8>, int, int)? startEx,
+  required Pointer<Void> instance,
+  required String audioId,
+  required int kbps,
+  int source = 0,
+}) {
+  if (source != 0) {
+    if (startEx == null) {
+      return nycdeskErrUnsupported;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
+      return startEx(instance, id, kbps, source);
+    });
+  }
+  if (start == null) {
+    return nycdeskErrUnsupported;
+  }
+  return using((Arena arena) {
+    final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
+    return start(instance, id, kbps);
+  });
+}
+
 /// 一层 Dart 类，方法名与 C 函数一一对应（去掉 `nycdesk_` 前缀）。
 class NycdeskFfi {
   NycdeskFfi(DynamicLibrary library) : _library = library {
@@ -1857,26 +1888,14 @@ class NycdeskFfi {
 
   int audioStart(Pointer<Void> instance,
       {required String audioId, required int kbps, int source = 0}) {
-    // source != 0（听扬声器）必须走 _ex：老 DLL 没有 _ex 时不能退回普通 audio_start——
-    // 那会把「听扬声器」悄悄开成默认麦克风（用户以为在听对方房间，实际在听对方说话）。
-    if (source != 0) {
-      final _AudioStartExDart? bindEx = _audioStartEx;
-      if (bindEx == null) {
-        return nycdeskErrUnsupported;
-      }
-      return using((Arena arena) {
-        final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
-        return bindEx(instance, id, kbps, source);
-      });
-    }
-    final _AudioStartDart? bind = _audioStart;
-    if (bind == null) {
-      return nycdeskErrUnsupported;
-    }
-    return using((Arena arena) {
-      final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
-      return bind(instance, id, kbps);
-    });
+    return audioStartWithBindings(
+      start: _audioStart,
+      startEx: _audioStartEx,
+      instance: instance,
+      audioId: audioId,
+      kbps: kbps,
+      source: source,
+    );
   }
 
   int audioStop(Pointer<Void> instance) {
