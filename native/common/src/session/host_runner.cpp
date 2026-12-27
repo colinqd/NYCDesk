@@ -261,6 +261,10 @@ Status RunHost(const HostConfig& config) {
   VideoEncoderOwner video_encoder;
   media::EncoderConfig encoder_config;
   media::CaptureBackend* capture = nullptr;
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：false = 停采停编停发。真值由
+  // session.video_enable 的处理器写；泵（HostVideoPipeline）只读。**输入不归它管**：
+  // 关画面不停键鼠是任务 B 的验收项（用户 12-10 的默认开启原则）。
+  bool video_enabled = true;
   // 锁屏画面共享（本批）：锁定时 capture 临时指向共享段读取器，解锁后换回 base_capture。
   // 这个状态必须与 input_router.locked() 同步——只换一半会让用户看着登录框打不进字。
   bool lock_capture_active = false;
@@ -1114,7 +1118,8 @@ Status RunHost(const HostConfig& config) {
       active_filter,
       capture_backoff,
       encoder_backoff,
-      bitrate_budget);
+      bitrate_budget,
+      video_enabled);
   video.SetPrintStatsCallback([&]() { print_video_stats(); });
   if (config.scale.requested()) {
     // 启动就说清「请求了缩放、本平台有没有」。运维读这一行就能判断：
@@ -1182,7 +1187,7 @@ Status RunHost(const HostConfig& config) {
     geometry_supported = base_geometry_supported;
     reset_capture_state();
     Status reinit = Status::Ok;
-    if (capture != nullptr) {
+    if (video_enabled && capture != nullptr) {
       media::CaptureRequest request;
       request.display_id = capture_display_id;
       request.max_fps = config.video_fps;
@@ -1200,6 +1205,10 @@ Status RunHost(const HostConfig& config) {
           IsOk(video_encoder.encoder->RequestKeyframe())) {
         forced_keyframe_pending = true;
       }
+    } else if (!video_enabled) {
+      // 画面开关关着（433 任务 B）：共享停了就停在停 —— 桌面采集不拉起来，
+      // 否则用户明明关了画面，解锁一次它又回来了。
+      reinit = Status::Ok;
     }
     std::printf("lock_screen share=off why=%s capture_reinit=%s\n", why, StatusName(reinit));
     std::fflush(stdout);
@@ -1550,6 +1559,50 @@ Status RunHost(const HostConfig& config) {
     }
   };
   session.SetStartHandler(switch_capture_display);
+
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：video_enable → 停采/恢复。
+  //
+  // 组合语义（锁屏共享开着时）：
+  //   * off —— 只翻泵门（pipeline 那边整拍跳过），**不动共享段的指针与通道**：
+  //     锁屏共享的生命周期归锁屏功能（看门狗照常起停），画面开关不替它做主；
+  //   * on  —— 锁屏共享活着时不重 Init（capture 现在指向共享段读取器，桌面后端
+  //     没在被用）；共享停掉的那条路（stop_lock_screen_share）会看 video_enabled
+  //     决定要不要把桌面采集拉起来。
+  // 恢复必须补关键帧：对端解码器在断流期间丢了参考帧，从 P 帧接着解只会满屏马赛克。
+  session.SetVideoEnableHandler([&](const protocol::VideoEnable& request) {
+    if (request.enabled == video_enabled) {
+      return;  // 幂等：重复的开关不留半套状态，也不多发一次关键帧。
+    }
+    video_enabled = request.enabled;
+    if (!video_enabled) {
+      if (!lock_capture_active && capture != nullptr) {
+        capture->Shutdown();
+      }
+      std::printf("video_enable off detail=%s lock_share=%d\n", request.detail.c_str(),
+                  lock_capture_active ? 1 : 0);
+      std::fflush(stdout);
+      return;
+    }
+    if (lock_capture_active || capture == nullptr) {
+      std::printf("video_enable on capture_reinit=deferred detail=%s lock_share=%d\n",
+                  request.detail.c_str(), lock_capture_active ? 1 : 0);
+      std::fflush(stdout);
+      return;
+    }
+    media::CaptureRequest reinit_request{};
+    reinit_request.display_id = capture_display_id;
+    reinit_request.max_fps = config.video_fps;
+    reinit_request.allow_cursor = !cursor_channel_active;
+    reinit_request.preferred = capture->level();
+    const Status reinit = capture->Init(reinit_request);
+    if (IsOk(reinit) && video_encoder.encoder != nullptr &&
+        IsOk(video_encoder.encoder->RequestKeyframe())) {
+      forced_keyframe_pending = true;
+    }
+    std::printf("video_enable on capture_reinit=%s detail=%s\n", StatusName(reinit),
+                request.detail.c_str());
+    std::fflush(stdout);
+  });
 
   // ---- 摄像头/麦克风消息接线（schema_rev 21/24）----
   media.WireHandlers(session);

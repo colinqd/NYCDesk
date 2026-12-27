@@ -598,6 +598,13 @@ void HostVideoPipeline::Pump() {
   if (video_done) {
     return;
   }
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：关 = 这一拍什么都不做。采集在后端
+  // 的会话已被 Shutdown（RunHost 的处理器负责），这里连 Acquire 都不再发 —— 停采的
+  // CPU 收益才落得下来（只停编码的话，后端还在按帧率抓屏）。恢复由处理器重走
+  // Init 并补关键帧；这一拍直接回去，不推进任何节拍状态。
+  if (!video_enabled) {
+    return;
+  }
   const std::uint64_t now_us = clock.NowUs();
   if (video_started_us == 0) {
     video_started_us = now_us;

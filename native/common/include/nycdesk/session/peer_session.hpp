@@ -293,6 +293,9 @@ class PeerSession {
       std::function<void(const protocol::HostAudio& request, protocol::HostAudioState* state)>;
   using HostAudioStateHandler = std::function<void(const protocol::HostAudioState&)>;
 
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：见 SetVideoEnableHandler。
+  using VideoEnableHandler = std::function<void(const protocol::VideoEnable& request)>;
+
   // 可视区（schema_rev 22）：主控端上报「在看哪一块」，被控端回报「实际裁了哪一块」。
   //
   // 为什么是两个独立回调而不是一个双向 handler：两条消息的消费者完全不同 —— 被控端拿
@@ -362,6 +365,8 @@ class PeerSession {
   // 外放静音族（schema_rev 29）。
   Status SendHostAudio(const protocol::HostAudio& request);
   Status SendHostAudioState(const protocol::HostAudioState& state);
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）。
+  Status SendVideoEnable(const protocol::VideoEnable& request);
 
   // 回一条控制应答（schema_rev 12）。为什么单独两个方法而不是 AcceptMessage：
   // 两条 ack 的结构不同，合成一个「万能 ack」就得在会话层做字段裁剪，而裁剪规则
@@ -585,6 +590,12 @@ class PeerSession {
   void SetHostAudioStateHandler(HostAudioStateHandler handler) {
     host_audio_state_handler_ = std::move(handler);
   }
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：关 = 被控端停采/停编/停发，开 = 恢复。
+  // 没有应答消息：开关是幂等的事实，被控端照单执行 —— 画面这一路没有独立的授权方
+  // （与 camera/audio 的「等回包才改状态」不同，那里存在拒绝的可能）。
+  void SetVideoEnableHandler(VideoEnableHandler handler) {
+    video_enable_handler_ = std::move(handler);
+  }
   void SetLockScreenHandler(LockScreenHandler handler) { lock_screen_handler_ = std::move(handler); }
   void SetPrivacyScreenHandler(PrivacyScreenHandler handler) {
     privacy_screen_handler_ = std::move(handler);
@@ -724,6 +735,7 @@ class PeerSession {
   AudioStartHandler audio_start_handler_;
   AudioStopHandler audio_stop_handler_;
   HostAudioHandler host_audio_handler_;
+  VideoEnableHandler video_enable_handler_;
   HostAudioStateHandler host_audio_state_handler_;
 
   std::vector<std::uint8_t> incoming_;

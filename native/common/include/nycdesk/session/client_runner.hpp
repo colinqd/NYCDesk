@@ -28,6 +28,7 @@
 #include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/session_budget.hpp"
+#include "nycdesk/session/video_enable_control.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -514,6 +515,9 @@ struct ClientConfig {
   media::AudioPlaybackBackend* audio_playback{nullptr};
   std::shared_ptr<AudioControl> audio_control;
   std::shared_ptr<HostAudioControl> host_audio_control;
+  // 画面开关（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关。
+  // 留空时（CLI/一次性会话）行为逐字节不变 —— 画面跟着会话走，没有独立开关。
+  std::shared_ptr<VideoEnableControl> video_enable_control;
   // 异步通知（运行在会话线程，回调内不得阻塞）：壳据此把状态推到 UI。
   // 与 camera 那两条同一条纪律：状态由 common 决定，壳只搬运。
   std::function<void(const protocol::AudioState&)> on_audio_state;
