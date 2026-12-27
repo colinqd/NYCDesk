@@ -57,6 +57,39 @@ nycdesk::RegionSample TexturedSample() {
   return sample;
 }
 
+// 白屏帧：整块纯白（NYCD-435 现场 D3D 档首帧）。
+std::vector<std::uint8_t> MakeWhiteFrame(int width, int height) {
+  return MakeBgra(width, height, 255, 255, 255);
+}
+
+// 黑边帧：白屏 + 顶部 1px 灰线（luma=161）。按 1264x681、步长 2 采样时
+// mean≈254.7 / stddev≈5.08 —— 与 NYCD-396 现场 mean=254.8 / stddev=5.07 同量级。
+// 这条边线把 stddev 顶过 1.5，旧判据会判 Content；PrintWindow 腿看不到它，判 Blank。
+std::vector<std::uint8_t> MakeBlackBorderFrame(int width, int height) {
+  std::vector<std::uint8_t> pixels = MakeWhiteFrame(width, height);
+  for (int x = 0; x < width; ++x) {
+    const std::size_t i = static_cast<std::size_t>(x) * 4;
+    pixels[i + 0] = 161;
+    pixels[i + 1] = 161;
+    pixels[i + 2] = 161;
+  }
+  return pixels;
+}
+
+// 正常帧：半屏白 + 半屏黑，有纹理。
+std::vector<std::uint8_t> MakeNormalFrame(int width, int height) {
+  std::vector<std::uint8_t> pixels = MakeWhiteFrame(width, height);
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width / 2; ++x) {
+      const std::size_t i = (static_cast<std::size_t>(y) * width + x) * 4;
+      pixels[i + 0] = 0;
+      pixels[i + 1] = 0;
+      pixels[i + 2] = 0;
+    }
+  }
+  return pixels;
+}
+
 }  // namespace
 
 // ---- 判据本身：采样 + 分类 ----
@@ -160,6 +193,101 @@ TEST(render_fallback_window_frame_texture_is_content) {
 
 TEST(render_fallback_window_frame_unmeasured_is_nodata) {
   CHECK(nycdesk::JudgeWindowFrame(nycdesk::RegionSample()) == nycdesk::RegionContent::NoData);
+}
+
+// ---- 腿间共识/否决（NYCD-435）：白屏帧 / 黑边帧 / 正常帧三例夹具 ----
+
+TEST(render_fallback_white_frame_both_legs_blank_falls_back) {
+  // 白屏帧：两条腿都看到纯白 → 都判 Blank → 必须降级。
+  const int width = 1264;
+  const int height = 681;
+  const std::vector<std::uint8_t> white = MakeWhiteFrame(width, height);
+  const nycdesk::RegionSample screen =
+      nycdesk::SampleRegionFromBgra(white.data(), width, height, width * 4, 2);
+  const nycdesk::RegionSample printwindow =
+      nycdesk::SampleRegionFromBgra(white.data(), width, height, width * 4, 2);
+  CHECK(nycdesk::JudgeWindowFrame(screen) == nycdesk::RegionContent::Blank);
+  CHECK(nycdesk::JudgeWindowFrame(printwindow) == nycdesk::RegionContent::Blank);
+  const nycdesk::RegionContent combined = nycdesk::CombineRenderHealthVerdicts(
+      nycdesk::JudgeWindowFrame(screen), nycdesk::JudgeWindowFrame(printwindow));
+  CHECK(combined == nycdesk::RegionContent::Blank);
+  CHECK(nycdesk::NextRendererStage(nycdesk::RendererStage::kDefault, combined) ==
+        nycdesk::RendererStage::kReinitSurface);
+}
+
+TEST(render_fallback_black_border_frame_printwindow_vetoes_screen_content) {
+  // 黑边帧：屏幕腿看到白屏 + 1px 灰线，stddev 过阈值判 Content（旧判据的假阳性）；
+  // PrintWindow 腿看到纯白判 Blank。任一腿强判 Blank → 否决，必须降级。
+  const int width = 1264;
+  const int height = 681;
+  const std::vector<std::uint8_t> bordered = MakeBlackBorderFrame(width, height);
+  const std::vector<std::uint8_t> white = MakeWhiteFrame(width, height);
+  const nycdesk::RegionSample screen =
+      nycdesk::SampleRegionFromBgra(bordered.data(), width, height, width * 4, 2);
+  const nycdesk::RegionSample printwindow =
+      nycdesk::SampleRegionFromBgra(white.data(), width, height, width * 4, 2);
+  CHECK_NEAR(screen.mean, 254.7, 0.5);
+  CHECK_NEAR(screen.stddev, 5.08, 0.5);
+  CHECK(nycdesk::JudgeWindowFrame(screen) == nycdesk::RegionContent::Content);
+  CHECK(nycdesk::JudgeWindowFrame(printwindow) == nycdesk::RegionContent::Blank);
+  // 旧口径只看屏幕腿：Content → 不降级（这正是现场「窗口永远白屏」的原因）。
+  CHECK(nycdesk::NextRendererStage(nycdesk::RendererStage::kDefault,
+                                   nycdesk::JudgeWindowFrame(screen)) ==
+        nycdesk::RendererStage::kDefault);
+  const nycdesk::RegionContent combined = nycdesk::CombineRenderHealthVerdicts(
+      nycdesk::JudgeWindowFrame(screen), nycdesk::JudgeWindowFrame(printwindow));
+  CHECK(combined == nycdesk::RegionContent::Blank);
+  CHECK(nycdesk::NextRendererStage(nycdesk::RendererStage::kDefault, combined) ==
+        nycdesk::RendererStage::kReinitSurface);
+}
+
+TEST(render_fallback_normal_frame_both_legs_content_stays) {
+  // 正常帧：两条腿都有纹理 → 都判 Content → 不降级（不许误伤正常机器）。
+  const int width = 64;
+  const int height = 64;
+  const std::vector<std::uint8_t> normal = MakeNormalFrame(width, height);
+  const nycdesk::RegionSample screen =
+      nycdesk::SampleRegionFromBgra(normal.data(), width, height, width * 4, 1);
+  const nycdesk::RegionSample printwindow =
+      nycdesk::SampleRegionFromBgra(normal.data(), width, height, width * 4, 1);
+  CHECK(nycdesk::JudgeWindowFrame(screen) == nycdesk::RegionContent::Content);
+  CHECK(nycdesk::JudgeWindowFrame(printwindow) == nycdesk::RegionContent::Content);
+  const nycdesk::RegionContent combined = nycdesk::CombineRenderHealthVerdicts(
+      nycdesk::JudgeWindowFrame(screen), nycdesk::JudgeWindowFrame(printwindow));
+  CHECK(combined == nycdesk::RegionContent::Content);
+  CHECK(nycdesk::NextRendererStage(nycdesk::RendererStage::kDefault, combined) ==
+        nycdesk::RendererStage::kDefault);
+}
+
+TEST(render_fallback_consensus_keeps_screen_nodata_and_content) {
+  // 否决只针对 Blank：NoData 仍按屏幕腿原口径（屏幕腿抓不到帧 → 降级），
+  // PrintWindow 腿说 Content 不能把「用户看不到」洗成正常。
+  CHECK(nycdesk::CombineRenderHealthVerdicts(nycdesk::RegionContent::Content,
+                                             nycdesk::RegionContent::NoData) ==
+        nycdesk::RegionContent::Content);
+  CHECK(nycdesk::CombineRenderHealthVerdicts(nycdesk::RegionContent::NoData,
+                                             nycdesk::RegionContent::Content) ==
+        nycdesk::RegionContent::NoData);
+  CHECK(nycdesk::CombineRenderHealthVerdicts(nycdesk::RegionContent::NoData,
+                                             nycdesk::RegionContent::NoData) ==
+        nycdesk::RegionContent::NoData);
+  CHECK(nycdesk::CombineRenderHealthVerdicts(nycdesk::RegionContent::Blank,
+                                             nycdesk::RegionContent::Content) ==
+        nycdesk::RegionContent::Blank);
+  CHECK(nycdesk::CombineRenderHealthVerdicts(nycdesk::RegionContent::Content,
+                                             nycdesk::RegionContent::Blank) ==
+        nycdesk::RegionContent::Blank);
+  CHECK(nycdesk::CombineRenderHealthVerdicts(nycdesk::RegionContent::Blank,
+                                             nycdesk::RegionContent::Blank) ==
+        nycdesk::RegionContent::Blank);
+}
+
+TEST(render_fallback_consensus_log_names_both_legs) {
+  const std::string line = nycdesk::FormatRenderHealthConsensusLog(
+      nycdesk::RendererStage::kDefault, nycdesk::RegionContent::Blank,
+      nycdesk::RegionContent::Content, nycdesk::RegionContent::Blank);
+  CHECK(line ==
+        "render_health_consensus stage=default verdict=Blank screen=Content printwindow=Blank");
 }
 
 TEST(render_fallback_exposed_round_is_never_skipped) {

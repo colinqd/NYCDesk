@@ -97,6 +97,10 @@ inline RegionSample SampleRegionFromBgra(const std::uint8_t* bgra, int width, in
 /// #FEF7FF（luma 249~252）——实测一块纯色空白窗因此被判成「有内容」，整条降级阶梯一次都
 /// 没触发。窗口级的证据比视频帧干净，所以判据收紧到「有纹理才算内容」即可：
 /// 真实界面哪怕大面积留白，文字、边框、圆角也会把 stddev 顶到 1.5 以上。
+///
+/// 这条判据单独用有一个已知假阳性（NYCD-435）：白屏上只要有一条 1px 的边线/标题栏残影，
+/// stddev 就会被顶过 1.5 判成 Content。所以它必须和 PrintWindow 腿一起用 —— 见
+/// CombineRenderHealthVerdicts 的否决规则，不要靠调高这个阈值来「修」。
 constexpr double kWindowUniformStddev = 1.5;
 
 inline RegionContent JudgeWindowFrame(const RegionSample& sample) {
@@ -110,6 +114,22 @@ inline RegionContent JudgeWindowFrame(const RegionSample& sample) {
     return RegionContent::Blank;
   }
   return RegionContent::Content;
+}
+
+/// 两条腿的判据合成：任一腿强判 Blank → Blank（否决），否则沿用屏幕腿的结论。
+///
+/// 为什么不让屏幕腿单方面推翻 PrintWindow 腿的 Blank（NYCD-435）：D3D 档首帧白屏时，
+/// 屏幕腿可能因为一条 1px 的边线/标题栏残影把 stddev 顶过 kWindowUniformStddev，判成
+/// Content；而 PrintWindow 腿按窗口合成树取到的是纯白，判 Blank。旧实现只看屏幕腿，
+/// 于是不降级、窗口永远白屏。Blank 是「这块矩形没有可读内容」的强证据，任一腿给出
+/// 都必须触发降级；Content 仍以屏幕腿为准（PrintWindow 腿只做否决，不做确认），
+/// 这样屏幕腿抓不到帧（NoData）时仍按原口径降级，不会因为 PrintWindow 说 Content
+/// 就把用户看不到的界面当成正常。
+inline RegionContent CombineRenderHealthVerdicts(RegionContent screen, RegionContent printwindow) {
+  if (screen == RegionContent::Blank || printwindow == RegionContent::Blank) {
+    return RegionContent::Blank;
+  }
+  return screen;
 }
 
 /// 屏幕腿被别的窗口盖住时（另一块置顶/前台窗口压在我们客户区上），抓到的是**别人的像素**，
@@ -218,12 +238,22 @@ inline std::string FormatRenderHealthLog(RendererStage stage, RegionContent obse
          " verdict=" + RegionContentName(observed) + " " + detail::FormatSampleFields(sample);
 }
 
-/// 每条捕获腿各一行。屏幕腿是判据，PrintWindow 腿是归因：
-/// 两条腿不一致本身就说明内容到了哪一层（见 runner/render_health_probe.h）。
+/// 每条捕获腿各一行。屏幕腿是主判据，PrintWindow 腿是归因 + 否决：
+/// 两条腿不一致本身就说明内容到了哪一层（见 runner/render_health_probe.h），
+/// 合成规则见 CombineRenderHealthVerdicts。
 inline std::string FormatRenderHealthLegLog(const char* leg, RendererStage stage, RegionContent observed,
                                             const RegionSample& sample) {
   return "render_health_leg leg=" + std::string(leg) + " stage=" + std::string(RendererStageName(stage)) +
          " verdict=" + RegionContentName(observed) + " " + detail::FormatSampleFields(sample);
+}
+
+/// 两条腿合成后的结论一行：把「屏幕腿说了什么、PrintWindow 腿说了什么、最后按哪条走」
+/// 放在同一行，现场只贴这一行也能看出是不是否决触发的降级。
+inline std::string FormatRenderHealthConsensusLog(RendererStage stage, RegionContent effective,
+                                                  RegionContent screen, RegionContent printwindow) {
+  return "render_health_consensus stage=" + std::string(RendererStageName(stage)) +
+         " verdict=" + RegionContentName(effective) + " screen=" + RegionContentName(screen) +
+         " printwindow=" + RegionContentName(printwindow);
 }
 
 /// 降级一行：谁、为什么、从哪到哪、当时的像素数。reason 用英文常量，便于 grep。

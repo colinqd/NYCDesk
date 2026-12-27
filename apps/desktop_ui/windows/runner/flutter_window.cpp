@@ -340,17 +340,23 @@ void FlutterWindow::OnHealthTimer() {
 
   const nycdesk::RegionContent screen_verdict = nycdesk::JudgeWindowFrame(screen.sample);
   const nycdesk::RegionContent printwindow_verdict = nycdesk::JudgeWindowFrame(printwindow.sample);
+  // 腿间否决：任一腿强判 Blank 就按 Blank 降级（NYCD-435）。屏幕腿的 Content 不再能
+  // 单方面推翻 PrintWindow 腿的 Blank —— 白屏+边线的假阳性正是这样漏掉降级的。
+  const nycdesk::RegionContent verdict =
+      nycdesk::CombineRenderHealthVerdicts(screen_verdict, printwindow_verdict);
   LogRunnerLine(nycdesk::FormatRenderHealthLog(renderer_stage_, screen_verdict, screen.sample));
   LogRunnerLine(
       nycdesk::FormatRenderHealthLegLog("printwindow", renderer_stage_, printwindow_verdict, printwindow.sample));
+  LogRunnerLine(
+      nycdesk::FormatRenderHealthConsensusLog(renderer_stage_, verdict, screen_verdict, printwindow_verdict));
   if (!screen.captured) {
     LogRunnerLine("render_health_leg leg=screen capture_failed error=" + std::to_string(screen.error));
   }
 
   last_sample_ = screen.sample;
-  last_verdict_ = screen_verdict;
+  last_verdict_ = verdict;
 
-  if (screen_verdict == nycdesk::RegionContent::Content || health_attempts_ > kMaxHealthAttempts) {
+  if (verdict == nycdesk::RegionContent::Content || health_attempts_ > kMaxHealthAttempts) {
     if (renderer_stage_ != nycdesk::RendererStage::kDefault) {
       LogRunnerLine("render_health recovered stage=" + std::string(nycdesk::RendererStageName(renderer_stage_)));
     }
@@ -361,14 +367,14 @@ void FlutterWindow::OnHealthTimer() {
     return;
   }
 
-  const nycdesk::RendererStage next = nycdesk::NextRendererStage(renderer_stage_, screen_verdict);
+  const nycdesk::RendererStage next = nycdesk::NextRendererStage(renderer_stage_, verdict);
   if (next == renderer_stage_) {
     // 已经在最后一级：用户看得到 GDI 界面，自证到此为止。
     health_check_done_ = true;
     return;
   }
 
-  LogRunnerLine(nycdesk::FormatRendererFallbackLog(renderer_stage_, next, screen_verdict, screen.sample));
+  LogRunnerLine(nycdesk::FormatRendererFallbackLog(renderer_stage_, next, verdict, screen.sample));
   renderer_stage_ = next;
   switch (next) {
     case nycdesk::RendererStage::kReinitSurface:
@@ -388,11 +394,11 @@ void FlutterWindow::OnHealthTimer() {
         ::ExitProcess(0);
       }
       LogRunnerLine("renderer_fallback relaunch_failed stage=software");
-      ShowGdiFallback(screen_verdict, screen.sample);
+      ShowGdiFallback(verdict, screen.sample);
       health_check_done_ = true;
       break;
     case nycdesk::RendererStage::kGdiFallback:
-      ShowGdiFallback(screen_verdict, screen.sample);
+      ShowGdiFallback(verdict, screen.sample);
       health_check_done_ = true;
       break;
     case nycdesk::RendererStage::kDefault:
