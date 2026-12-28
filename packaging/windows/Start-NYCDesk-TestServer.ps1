@@ -4,16 +4,42 @@
 param(
     [string]$LanAddress = '',
     [ValidateRange(1024,65535)][int]$Port = 39000,
-    [string]$DataRoot = ''
+    [string]$DataRoot = '',
+    # 冒烟/CI 专用：监听 127.0.0.1 而不是 0.0.0.0。回环口不暴露局域网、不触发防火墙
+    # 弹窗；真机验收不要用（手机连不到回环），所以不开默认。
+    [switch]$BindLoopback
 )
 $ErrorActionPreference = 'Stop'
 $packageRoot = $PSScriptRoot
 $serverExe = Join-Path $packageRoot 'tools\signaling-windows.exe'
 $devcertExe = Join-Path $packageRoot 'tools\nycdesk-devcert.exe'
+if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf) -or -not (Test-Path -LiteralPath $devcertExe -PathType Leaf)) {
+    # 便携包不再内置信令工具（体积压缩批）：交付形态是 tools zip 放在包根或包根的
+    # 上级目录，首次运行时自动装一次；找不到就给出明确的手工命令，不静默退化。
+    $fetchScript = Join-Path $packageRoot 'scripts\fetch-tools.ps1'
+    $toolsZip = $null
+    foreach ($root in @($packageRoot, (Split-Path -Parent $packageRoot))) {
+        $hit = Get-ChildItem -LiteralPath $root -Filter 'nycdesk-*-win-x64-tools.zip' -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($null -ne $hit) { $toolsZip = $hit.FullName; break }
+    }
+    if ((Test-Path -LiteralPath $fetchScript -PathType Leaf) -and ($null -ne $toolsZip)) {
+        Write-Host ("便携包未内置信令工具，从 {0} 安装一次…" -f $toolsZip)
+        & $fetchScript -FromZip $toolsZip -PackageRoot $packageRoot
+        if ($LASTEXITCODE -ne 0) { throw "信令工具安装失败，exit=$LASTEXITCODE" }
+    } else {
+        throw '缺少信令工具（tools\signaling-windows.exe / nycdesk-devcert.exe）。' +
+              '便携包不内置它们：把随批交付的 nycdesk-*-win-x64-tools.zip 放到包根或其上级目录后重跑，' +
+              '或运行 scripts\fetch-tools.ps1 -FromZip <工具包路径>。'
+    }
+}
 if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) { throw "缺少信令服务：$serverExe" }
 if (-not (Test-Path -LiteralPath $devcertExe -PathType Leaf)) { throw "缺少开发证书工具：$devcertExe" }
 if ([string]::IsNullOrWhiteSpace($DataRoot)) { $DataRoot = Join-Path $env:LOCALAPPDATA 'NYCDesk\test-server' }
 
+if ($BindLoopback) {
+    $LanAddress = '127.0.0.1'
+}
 if ([string]::IsNullOrWhiteSpace($LanAddress)) {
     $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
         Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
@@ -31,7 +57,7 @@ if (-not [System.Net.IPAddress]::TryParse($LanAddress, [ref]$parsed) -or $parsed
 $certDir = Join-Path $DataRoot 'certs'
 $logDir = Join-Path $DataRoot 'logs'
 New-Item -ItemType Directory -Force -Path $certDir,$logDir | Out-Null
-$hosts = "$LanAddress,127.0.0.1,localhost"
+$hosts = if ($BindLoopback) { '127.0.0.1,localhost' } else { "$LanAddress,127.0.0.1,localhost" }
 $certPath = Join-Path $certDir 'server.pem'
 $keyPath = Join-Path $certDir 'server.key'
 $pinPath = Join-Path $certDir 'server.pin'
@@ -100,5 +126,6 @@ Write-Host '请在 Android App 的信令服务器列表中添加上面的地址�
 Write-Host '首次信任确认时核对 pin；Windows 防火墙只允许专用网络访问 TCP 39000。'
 Write-Host '服务将在当前窗口前台运行；验收结束按 Ctrl+C 停止。'
 Write-Host ''
-& $serverExe --listen ("0.0.0.0:" + $Port) --tls-cert $certPath --tls-key $keyPath --require-tls --log-pin
+$bindAddr = if ($BindLoopback) { '127.0.0.1' } else { '0.0.0.0' }
+& $serverExe --listen ($bindAddr + ':' + $Port) --tls-cert $certPath --tls-key $keyPath --require-tls --log-pin
 if ($LASTEXITCODE -ne 0) { throw "信令服务退出，exit=$LASTEXITCODE" }
