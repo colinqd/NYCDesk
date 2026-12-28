@@ -54,6 +54,26 @@ class KeyboardComposer {
         draft = next
     }
 
+    /**
+     * ⌫/⏎ 两颗键的**本地编辑**（457 一轮反馈）：草稿非空时只改草稿并返回 true
+     * （面板据此刷新，不发包——用户在编辑缓冲，绝不能让这两颗键单独漏到远端，否则
+     * 远端先被删字/换行而缓冲里的字还在，两边立刻错位）；空草稿或别的键返回 false
+     * （裸键仍是合法远端键，比如给远端的确认框按回车）。退格按码点回退，不拆代理对。
+     * 键用面板键位表的稳定 id（"backspace"/"enter"）标识，不让本类反向依赖 view 层。
+     */
+    fun editKey(keyId: String): Boolean {
+        if (keyId != "backspace" && keyId != "enter") return false
+        if (draft.isEmpty()) return false
+        draft = if (keyId == "backspace") {
+            draft.substring(0, draft.length - Character.charCount(draft.codePointBefore(draft.length)))
+        } else {
+            draft + "\n"
+        }
+        notice = null
+        failed = false
+        return true
+    }
+
     /** 断开 / 收起面板时清空（不发包：草稿本来就没走到远端）。 */
     fun clear() {
         draft = ""

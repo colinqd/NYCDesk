@@ -10,6 +10,7 @@ import android.util.TypedValue
 import android.view.*
 import android.widget.*
 import android.window.*
+import com.nycdesk.app.connect.DialogImeGuard
 import com.nycdesk.app.net.*
 import com.nycdesk.app.session.*
 import com.nycdesk.app.view.*
@@ -242,9 +243,7 @@ internal fun MainActivity.confirmIgnoreSuggested() {
 
 internal fun MainActivity.ignoreSuggestedServer(addr: String) {
     ignoredSuggestedAddr = addr
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putString(KEY_IGNORED_SUGGESTION, addr)
-        .apply()
+    prefs().edit().putString(KEY_IGNORED_SUGGESTION, addr).apply()
     renderServerRow()
     showServerNotice("已忽略建议值 $addr（它不在服务器列表里）")
     note("忽略建议服务器 $addr")
@@ -257,9 +256,7 @@ internal fun MainActivity.ignoreSuggestedServer(addr: String) {
 internal fun MainActivity.clearIgnoredSuggestedIf(addr: String) {
     if (ignoredSuggestedAddr != null && ignoredSuggestedAddr.equals(addr, ignoreCase = true)) {
         ignoredSuggestedAddr = null
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .remove(KEY_IGNORED_SUGGESTION)
-            .apply()
+        prefs().edit().remove(KEY_IGNORED_SUGGESTION).apply()
     }
 }
 
@@ -348,8 +345,7 @@ internal fun MainActivity.closeLogPage() {
 }
 
 internal fun MainActivity.loadIgnoredSuggestion() {
-    ignoredSuggestedAddr = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .getString(KEY_IGNORED_SUGGESTION, null)
+    ignoredSuggestedAddr = prefs().getString(KEY_IGNORED_SUGGESTION, null)
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
 }
@@ -398,6 +394,8 @@ internal fun MainActivity.pickDirectTarget(index: Int) {
 /** 选中之后：落盘、刷新下拉（实现在 [ConnectFormController]）。 */
 internal fun MainActivity.selectDirectTarget(book: DirectTargetBook.Book, persist: Boolean) {
     connectForm.selectDirectTarget(book, persist)
+    // 配对码按端点留存（457 一轮反馈）：选中即预填留存码；没存过就是空框（手输一次，连上就记住）。
+    directCodeInput.setText(directCodeStore.get(book.selected ?: ""))
 }
 
 internal fun MainActivity.confirmDeleteDirectTarget(addr: String) {
@@ -453,6 +451,16 @@ internal fun MainActivity.showDirectTargetDialog(editAddr: String?) {
         .setNegativeButton("取消", null)
         .create()
     dialog.show()
+    Log.i("NYCDESK", "dc_add_dialog=open edit=" + (existing != null))
+    // COL-281 规避（顺序由 DialogImeGuard 决定，单测钉死）：对话框存续期整窗 ADJUST_NOTHING ——
+    // 「对话框 + IME 同时 resize」的触发序列在开窗期就不成立；关窗先收 IME（对话框窗口的
+    // token，活动窗口的 token 收不掉对话框上弹的键盘）再恢复 RESIZE，恢复时不再有第二个窗口。
+    val imeGuard = DialogImeGuard({ hideIme(dialog.window?.decorView?.windowToken) }) { window.setSoftInputMode(it) }
+    imeGuard.onShown()
+    dialog.setOnDismissListener {
+        Log.i("NYCDESK", "dc_add_dialog=close")
+        imeGuard.onDismissed()
+    }
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
         val entry = try {
             DirectTargetBook.fromInput(
@@ -473,6 +481,7 @@ internal fun MainActivity.showDirectTargetDialog(editAddr: String?) {
         }
         selectDirectTarget(book, persist = true)
         note("已保存被控端 ${entry.addr}")
+        Log.i("NYCDESK", "dc_add_dialog=save")
         dialog.dismiss()
     }
 }
@@ -492,9 +501,7 @@ internal fun MainActivity.loadConnectionHistory() {
 }
 
 internal fun MainActivity.persistConnectionHistory() {
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putString(KEY_CONNECTION_HISTORY, ConnectionHistory.encode(connectionHistory))
-        .apply()
+    prefs().edit().putString(KEY_CONNECTION_HISTORY, ConnectionHistory.encode(connectionHistory)).apply()
 }
 
 /** 连接成功/失败各记一条（直连与信令混在一张表里，靠「方式」分清）。 */
@@ -582,8 +589,7 @@ internal fun MainActivity.unlockRememberRow(): Pair<View, Switch> {
     }
     val row = ui.row(item.title, item.note)
     val toggle = Switch(this).apply {
-        isChecked = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(UnlockSecretSettings.KEY, UnlockSecretSettings.default())
+        isChecked = prefs().getBoolean(UnlockSecretSettings.KEY, UnlockSecretSettings.default())
         contentDescription = item.title
         setOnCheckedChangeListener { _, checked ->
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()

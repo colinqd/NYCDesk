@@ -140,7 +140,7 @@ object SessionDock {
         unlockLabel: String = "解锁",
     ): List<Slot> = listOf(
         Slot(
-            KEYBOARD, "键盘", "键盘输入：点一下直接弹出输入法并停在输入框里；再点一次收起",
+            KEYBOARD, "键盘", "键盘输入：点一下弹出缓冲输入面板；直连开着时点一下切回面板",
             Icon.KEYBOARD, GROUP_INPUT,
         ),
         Slot(

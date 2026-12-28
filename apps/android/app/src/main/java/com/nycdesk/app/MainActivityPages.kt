@@ -1262,6 +1262,8 @@ internal fun MainActivity.buildSessionPane(): View {
         placeSheet()
         // 鼠标面板仍是归一化锚点：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
         placeMousePanel()
+        // 直连修饰键条贴在底栏上方：底栏高度随布局变，键条跟着夹一次。
+        placeDirectBar()
         // 转屏/分屏之后「可视区」变了：不上报，被控端会继续按旧窗口裁剪，
         // 表现为"转屏后画面还是竖屏那块、旁边空一条"。
         requestViewportReport()
@@ -1438,6 +1440,9 @@ internal fun MainActivity.buildSessionPane(): View {
 
     // 灵敏度滑杆与判定器在这里对齐一次（滑杆随「更多」抽屉一起建好）。
     setWheelSensitivity(loadWheelSensitivity(), persist = false)
+
+    // 直连文本输入（缺省关）：隐形落点 + 修饰键条在断线浮层之前建好，开合见 MainActivityDirect。
+    buildDirectIme()
 
     // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
     // 输入只会抛异常；它同时也是「画面为什么停住」的唯一解释。

@@ -12,7 +12,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.nycdesk.app.input.KeyboardComposer
 import com.nycdesk.app.input.ScanCodes
@@ -89,6 +91,12 @@ class KeyboardPanelRenderTest {
 
         override fun onToggleKey(key: KeyboardPad.Key) {
             toggles.add(key.id)
+        }
+
+        val directToggles = ArrayList<Boolean>()
+
+        override fun onDirectMode(enabled: Boolean) {
+            directToggles.add(enabled)
         }
 
         override fun onClose() {
@@ -546,6 +554,112 @@ class KeyboardPanelRenderTest {
         )
         File(out, "sizes.txt").writeText(sizes.toString())
         println(sizes.toString())
+    }
+
+    // ---------- 直连输入（C 融合第二步） ----------
+
+    @Test
+    fun `修饰键条标签点一下回缓冲面板`() {
+        val bar = ModifierBarView(context())
+        assertNotNull("键条左侧必须有「直连」状态标签，点它回缓冲面板", findViewByText(bar, "直连"))
+        var switched = 0
+        bar.onSwitchBack = { switched++ }
+        findViewByText(bar, "直连")!!.performClick()
+        assertEquals(1, switched)
+    }
+
+    @Test
+    fun `缓冲面板退格与回车在草稿非空时只编辑本地草稿`() {
+        // 457 一轮反馈：缓冲里有字时点 ⌫/⏎，用户预期是编辑缓冲，绝不能单独漏到远端
+        // （远端先被删了字/换了行，缓冲里的字却还在 —— 两边立刻错位）。空草稿才走远端。
+        val s = stage()
+        s.panel.field.setText("ab")
+        s.panel.keyButtons.getValue("backspace").performClick()
+        assertEquals("退格编辑的是本地草稿", "a", s.panel.draftText())
+        assertEquals("草稿非空时 ⌫ 不发包", emptyList<String>(), s.host.actions)
+        s.panel.keyButtons.getValue("enter").performClick()
+        assertEquals("回车追加换行进草稿", "a\n", s.panel.draftText())
+        assertEquals(emptyList<String>(), s.host.actions)
+    }
+
+    @Test
+    fun `缓冲面板空草稿时退格与回车照旧发远端`() {
+        val s = stage()
+        s.panel.keyButtons.getValue("enter").performClick()
+        s.panel.keyButtons.getValue("backspace").performClick()
+        assertEquals(
+            "空草稿 = 裸键仍是合法远端键（原样走 onActionKey）",
+            listOf("enter", "backspace"),
+            s.host.actionKeys,
+        )
+        assertEquals("没进缓冲", "", s.panel.draftText())
+    }
+
+    @Test
+    fun `面板头部有直连开关并回调宿主`() {
+        val s = stage()
+        val toggle = findViewByText(s.panel, "直连")
+        assertNotNull("头部必须有「直连」入口（缓冲/直连两种模式一个开关）", toggle)
+        toggle!!.performClick()
+        assertEquals(listOf(true), s.host.directToggles)
+    }
+
+    @Test
+    fun `修饰键条四颗粘滞键同表同回调且高亮随锁存`() {
+        val bar = ModifierBarView(context())
+        bar.measure(
+            View.MeasureSpec.makeMeasureSpec(px(344), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        assertEquals("Ctrl/Win/Alt/Shift 四颗，顺序即屏上顺序", listOf("ctrl", "win", "alt", "shift"), bar.buttons.keys.toList())
+        for (id in ModifierBarView.BAR_KEY_IDS) {
+            val key = KeyboardPad.SPECIAL_KEYS.first { it.id == id }
+            assertEquals("条上的键读同一份键位表", key.label, bar.buttons.getValue(id).text.toString())
+            assertEquals(key.description, bar.buttons.getValue(id).contentDescription)
+        }
+        val pressed = ArrayList<String>()
+        bar.onKey = { key -> pressed.add(key.id) }
+        bar.buttons.getValue("win").performClick()
+        assertEquals(listOf("win"), pressed)
+        val plain = bar.buttons.getValue("ctrl").background
+        bar.refreshLatches(setOf(ScanCodes.LEFT_CTRL))
+        assertNotSame("锁存后 ctrl 的底必须换成强调色那一份（与面板同一份投影）", plain, bar.buttons.getValue("ctrl").background)
+    }
+
+    @Test
+    fun `直连落点不吃画面触控（手势 passthrough）`() {
+        val ctx = context()
+        val root = FrameLayout(ctx)
+        val pad = InputPadView(ctx)
+        val events = ArrayList<String>()
+        pad.onTrack = { _, _ -> events.add("track") }
+        root.addView(pad, FrameLayout.LayoutParams(px(360), px(640)))
+        // 与 buildDirectIme 同款：1dp 透明落点压在输入面上方（左上角）。
+        val field = EditText(ctx).apply {
+            alpha = 0f
+            isFocusableInTouchMode = false
+            layoutParams = FrameLayout.LayoutParams(px(1), px(1))
+        }
+        root.addView(field)
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(px(360), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(px(640), View.MeasureSpec.EXACTLY),
+        )
+        root.layout(0, 0, px(360), px(640))
+        // 画面中央按一下：隐形落点不许拦截，触摸必须整段落到输入面（单指移动/缩放照常）。
+        root.dispatchTouchEvent(MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 180f, 320f, 0))
+        assertTrue("输入面必须收到触摸：$events", events.contains("track"))
+    }
+
+    /** 按文本找按钮（头部开关没有 id，遍历控件树找一次）。 */
+    private fun findViewByText(root: View, text: String): View? {
+        if (root is TextView && root.text.toString() == text) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findViewByText(root.getChildAt(index), text)?.let { return it }
+            }
+        }
+        return null
     }
 
     /** 画一帧：模拟的远端画面底 + 面板本身；并断言画布上真的有非底色的像素。 */

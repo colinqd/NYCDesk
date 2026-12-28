@@ -196,8 +196,7 @@ internal fun MainActivity.buildType(): String =
     }
 
 /** 主控端直连的默认端口（设置 → 主控端 → 默认端口）。 */
-internal fun MainActivity.loadDefaultPort(): Int = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    .getInt(KEY_DEFAULT_PORT, DEFAULT_DIRECT_PORT)
+internal fun MainActivity.loadDefaultPort(): Int = prefs().getInt(KEY_DEFAULT_PORT, DEFAULT_DIRECT_PORT)
 
 /** 设备身份在后台线程读：首次会生成 P-256 密钥，不该拿它卡首帧。 */
 @Suppress("TooGenericExceptionCaught") // Keystore 读取失败要落成可见原因，异常统一转成「读取失败」状态。

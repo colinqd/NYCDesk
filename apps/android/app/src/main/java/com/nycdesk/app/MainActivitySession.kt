@@ -825,6 +825,11 @@ internal fun MainActivity.closeSessionResources() {
     // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
     videoDiagHandler.removeCallbacks(videoDiagTick)
     decoderErrorText = null
+    // 直连落点跟着会话一起收：IME 收起、差分基准清零（开关本身记住，下一场还在）。
+    if (keyboardDirect) {
+        hideIme()
+        clearDirectField()
+    }
     // 文件传输与会话同寿：断开时取消进行中的那份（对端据此删掉 .part），再停推进线程。
     fileTransfer?.stop()
     fileTransfer = null
@@ -1449,10 +1454,16 @@ internal fun MainActivity.applyImmersive(on: Boolean) {
     }
 }
 
-/** 收起系统软键盘（断开/切页时用，避免键盘悬在一个已关闭的会话上）。 */
-internal fun MainActivity.hideIme() {
+/**
+ * 收起系统软键盘（断开/切页/关对话框时用，避免键盘悬在一个已关闭的会话上）。
+ *
+ * [token] 给对话框路径用：对话框里的输入框属于对话框窗口，用自己的 windowToken 才收得掉
+ * —— 活动窗口的 token 收不掉另一个窗口上弹出的键盘（COL-281 关窗先收 IME 就是这一条）。
+ */
+internal fun MainActivity.hideIme(token: android.os.IBinder? = null) {
     val manager = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
-    val token = keyboardPanel?.field?.windowToken ?: currentFocus?.windowToken ?: return
-    manager.hideSoftInputFromWindow(token, 0)
+    val t = token ?: keyboardPanel?.field?.windowToken ?: currentFocus?.windowToken ?: return
+    manager.hideSoftInputFromWindow(t, 0)
+    Log.i("NYCDESK", "ime_hide")
 }
 

@@ -1,5 +1,7 @@
 package com.nycdesk.app
 
+import android.content.Context
+import android.content.SharedPreferences
 import com.nycdesk.app.view.ToolbarAnchor
 
 internal const val TAG = "NycDeskMain"
@@ -53,6 +55,10 @@ internal const val CURSOR_LOG_INTERVAL_MS = 1_000L
 
 /// 本应用自己的 SharedPreferences（服务器列表、会话 pin、TOFU 记录都在这里）。
 internal const val PREFS_NAME = "nycdesk"
+
+/** 本 App 唯一的持久化 store：三十来处 getSharedPreferences(PREFS_NAME, MODE_PRIVATE) 的公共段。 */
+internal fun MainActivity.prefs(): SharedPreferences =
+    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
 /// 用户手填的会话通道 pin（空 = 用端点配置的 session_pins）。
 internal const val KEY_SESSION_PIN = "session_pin"
@@ -156,6 +162,9 @@ internal const val KEY_MOUSE_PANEL_ANCHOR = "mouse_panel_anchor"
 
 /// 键盘面板的位置（COL-265，同一套归一化格式）。「复位」把它写回默认值。
 internal const val KEY_KEYBOARD_PANEL_ANCHOR = "keyboard_panel_anchor"
+
+/// 键盘输入模式（C 融合第二步）：false = 缓冲面板（默认），true = 直连（系统键盘直发）。
+internal const val KEY_KEYBOARD_DIRECT = "keyboard_direct"
 
 /// 底栏的位置（归一化）。默认右下角 = 改前「贴底 / 贴右」的同一个位置，
 /// 所以老用户升级后看到的还是那条贴着边缘的底栏，只是现在可以拖走（用户 2026-12-05）。
