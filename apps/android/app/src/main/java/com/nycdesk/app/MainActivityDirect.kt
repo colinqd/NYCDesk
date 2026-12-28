@@ -89,10 +89,14 @@ internal fun MainActivity.onDirectInputChanged() {
     // 组词区间取第一段（桌面端同口径：IME 组词是一个区间）；区间越界当没有组词，不吞字。
     val span = spanned?.getSpans(0, spanned.length, Any::class.java)
         ?.firstOrNull { spanned.getSpanFlags(it) and Spanned.SPAN_COMPOSING != 0 }
+    // 组词区间与文本必须**同一拍**取：输入线程只收现成数字。若拖到输入线程再去读活的
+    // Editable，IME 在这两步之间又改了文本，区间位置对不上文本快照 —— 组词字被当正文
+    // 发出，或定稿字被当组词吞掉。afterTextChanged 回调时区间已是终态，此处读无竞争。
+    val composingStart = span?.let { spanned.getSpanStart(it) } ?: -1
+    val composingEnd = span?.let { spanned.getSpanEnd(it) } ?: -1
     inputExecutor.execute {
-        val plan = directIme.plan(text, span?.let { spanned.getSpanStart(it) } ?: -1, span?.let { spanned.getSpanEnd(it) } ?: -1)
+        val plan = directIme.plan(text, composingStart, composingEnd)
         if (plan.actions.isEmpty()) return@execute
-        Log.i("NYCDESK", "direct_ime=sent chars=" + plan.committed.length + " actions=" + plan.actions.size)
         try {
             deliverKeyboardChunk(session, KeyboardComposer.Chunk(0, plan.committed.length, plan.actions))
         } catch (e: Exception) {
@@ -102,6 +106,8 @@ internal fun MainActivity.onDirectInputChanged() {
             return@execute
         }
         directIme.ack(plan.committed)
+        // 「sent」在投递成功之后落：失败时基准不动、读数已有报错，日志不再提前抢答。
+        Log.i("NYCDESK", "direct_ime=sent chars=" + plan.committed.length + " actions=" + plan.actions.size)
     }
 }
 
