@@ -1018,6 +1018,48 @@ void main() {
     expect(controller.reconnecting, isFalse);
   });
 
+  // NYCD-451 R2 medium：真实 FFI 先发 CONNECTED 再返回 PairingSuccess；重连成功必须
+  // 把新摘要（新 textureId）装上，否则旧纹理已 unregister，首帧前会黑屏。
+  test('FFI 网关 + 控制器：重连成功后 controller.session 换成新摘要（textureId 新值）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..established = true
+      ..tlsKeepRunning = true
+      ..peerPinValue = 'observed-pin';
+    final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: registrar,
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+    final PairingController controller = PairingController(
+      gateway: gateway,
+      host: '127.0.0.1',
+      port: '3389',
+      code: '123456',
+      timeout: const Duration(milliseconds: 50),
+      retryBackoff: const <Duration>[Duration(milliseconds: 10)],
+    );
+    addTearDown(controller.dispose);
+
+    await controller.submit();
+    expect(controller.phase, PairingPhase.connected);
+    expect(controller.session?.textureId, 99, reason: '前置：首次连接注册的引擎纹理');
+
+    fake.emitSessionEvent(running: false);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    for (int i = 0; i < 200 && controller.reconnecting; ++i) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(controller.reconnecting, isFalse);
+    expect(controller.phase, PairingPhase.connected);
+    expect(controller.session?.textureId, 100,
+        reason: '重连成功必须装上新的 SessionSummary（旧 textureId 99 已 unregister）');
+    expect(registrar.registerCalls, 2);
+  });
+
   test('FFI 网关：老 DLL 没有屏表导出时不给数据、也不假装成功', () async {
     final FakeDesktopNative fake = FakeDesktopNative();
     final FakeTextureRegistrar registrar = FakeTextureRegistrar();

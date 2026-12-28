@@ -3,6 +3,8 @@
 // 判据落在用户最终看到什么：会话建立即死或中途断开时，页面留在会话舞台并给出
 // 重连卡片；重连成功后回到舞台（不回配对表单），胶囊恢复「已连接」。
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
@@ -58,5 +60,40 @@ void main() {
     expectKey('sessionShellPage');
     expectNoKey('pairingConnectField');
     expect(gateway.calls, 2);
+  });
+
+  testWidgets('重连拨号期间：胶囊显示重连中、卡片不消失（disconnect 重置 live 后不冒充已连接）',
+      (WidgetTester tester) async {
+    final Completer<PairingResult> pending = Completer<PairingResult>();
+    final ReconnectPairingGateway gateway =
+        ReconnectPairingGateway(<Future<PairingResult> Function()>[]);
+    gateway.responses.addAll(<Future<PairingResult> Function()>[
+      () async {
+        gateway.live.value = const SessionLiveState(sessionRunning: true);
+        return PairingSuccess(sessionSummaryForTests());
+      },
+      () => pending.future,
+    ]);
+    await tester.pumpWidget(MaterialApp(home: PairingPage(gateway: gateway)));
+    await submitPairingCode(tester);
+    expectKey('sessionShellPage');
+    expectCapsuleText('已连接', exact: true);
+
+    gateway.live.value = const SessionLiveState(sessionRunning: false);
+    await tester.pump();
+    expectKey('sessionDropCard');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.pump();
+
+    // 重连拨号中：disconnect() 已把 live 重置为 const（sessionRunning=null），
+    // 但页面不能回退旧摘要显示「已连接」。
+    expectCapsuleText('重连中');
+    expectCapsuleText('已连接', present: false);
+    expectKey('sessionDropCard');
+
+    pending.complete(PairingSuccess(sessionSummaryForTests()));
+    await tester.pump();
+    await tester.pump();
   });
 }

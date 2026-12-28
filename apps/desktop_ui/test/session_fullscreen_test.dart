@@ -170,6 +170,24 @@ void main() {
     expect(fullscreen.value, isFalse, reason: '快速连按两次应进入再退出，而不是两次都算进入');
   });
 
+  testWidgets('连按两次全屏后立即 dispose：窗口不留在全屏', (WidgetTester tester) async {
+    final _FakeFullscreen fullscreen = _FakeFullscreen()..gate = Completer<void>();
+    await pumpSessionUiPage(tester, fullscreen: fullscreen);
+    final Finder button = find.byKey(const Key('sessionFullscreen'));
+
+    await tester.tap(button);
+    await tester.pump();
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    await tester.pump();
+    fullscreen.gate!.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(fullscreen.value, isFalse, reason: '页面销毁后窗口不能留在全屏');
+  });
+
   testWidgets('没有注入全屏能力时不画全屏入口（测试/旧环境）', (WidgetTester tester) async {
     await pumpSessionUiPage(tester);
     expectNoKey('sessionFullscreen');

@@ -131,6 +131,14 @@ class ReconnectPairingGateway extends FakePairingGateway {
 
   @override
   ValueListenable<SessionLiveState> get liveState => live;
+
+  @override
+  Future<void> disconnect() async {
+    await super.disconnect();
+    // 真实 FfiPairingGateway.disconnect() 会把 live 重置成 const（sessionRunning=null）；
+    // 假网关也照做，否则「重连拨号期间 UI 回退旧摘要显示已连接」这类问题测不出来。
+    live.value = const SessionLiveState();
+  }
 }
 
 /// 内存版端点层：连接页只用它的 load。

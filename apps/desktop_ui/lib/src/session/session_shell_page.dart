@@ -338,6 +338,10 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// [_fullscreen]，否则两次都读到旧值、第二次退不出全屏（NYCD-451 low）。
   Future<void> _fullscreenToggle = Future<void>.value();
 
+  /// 排队/在途的全屏切换数：dispose 时即使 `_fullscreen` 还没翻成 true，也要发
+  /// `setFullscreen(false)` 把窗口收回来（NYCD-451 R2 low）。
+  int _fullscreenPending = 0;
+
   /// 键盘捕获是否开着：点画面进入，`Esc` / 失焦 / 断开 / 离开页面退出。
   ///
   /// 为什么要有这个状态，而不是「页面有焦点就把按键发出去」：那样用户在本机别的窗口
@@ -353,7 +357,15 @@ class _SessionShellPageState extends State<SessionShellPage>
   ///
   /// 摘要里的 [SessionSummary.sessionRunning] 是**配对那一刻**拍的：远端断开以后它仍然
   /// 是 true，于是状态条一直写着「会话进行中」，输入也继续往一个死通道里发。
-  bool get _sessionRunning => live?.sessionRunning ?? widget.session.sessionRunning;
+  bool get _sessionRunning {
+    // 重连中/重连失败时 live 可能被网关 disconnect() 重置成 null；此时不能回退到
+    // 配对时的旧摘要（它永远写着 true），否则拨号期间胶囊显示「已连接」、卡片消失
+    // （NYCD-451 R2 medium）。
+    if (widget.reconnecting || widget.reconnectError != null) {
+      return false;
+    }
+    return live?.sessionRunning ?? widget.session.sessionRunning;
+  }
 
   /// 打开文件管理窗口。
   ///
@@ -1374,8 +1386,12 @@ class _SessionShellPageState extends State<SessionShellPage>
     final Future<void> previous = _fullscreenToggle;
     final Completer<void> gate = Completer<void>();
     _fullscreenToggle = gate.future;
-    await previous;
+    _fullscreenPending++;
     try {
+      await previous;
+      if (!mounted) {
+        return;
+      }
       final bool next = !_fullscreen;
       await fs.setFullscreen(next);
       if (!mounted) {
@@ -1394,6 +1410,7 @@ class _SessionShellPageState extends State<SessionShellPage>
         ),
       );
     } finally {
+      _fullscreenPending--;
       if (!gate.isCompleted) {
         gate.complete();
       }
@@ -1403,7 +1420,7 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 离开会话页/切走页签时退出全屏：全屏是会话页的视图态，不该把应用壳留在里面。
   void _exitFullscreen() {
     final SessionFullscreen? fs = widget.fullscreen;
-    if (fs == null || !_fullscreen) {
+    if (fs == null || (!_fullscreen && _fullscreenPending == 0)) {
       return;
     }
     _fullscreen = false;
@@ -1477,6 +1494,15 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     if (_capturing) {
       _exitCapture(reason: 'escape');
+      // IME 开时退捕获会移除 ImeTextForwarder，焦点落到 ModalScope；面板还开着就把
+      // 焦点收回页面级节点，第二次 Esc 才能到 _onPageKey 关面板（NYCD-451 R2 low）。
+      if (_panelVisible) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _panelVisible) {
+            _pageFocus.requestFocus();
+          }
+        });
+      }
       return true;
     }
     if (_panelVisible) {

@@ -901,11 +901,13 @@ class PairingController extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      if (_disposed || generation != _generation || !_reconnecting) {
+      if (_disposed || generation != _generation) {
         return;
       }
       switch (result) {
         case PairingSuccess(session: final SessionSummary session):
+          // 即使 _onLiveChanged 已因 CONNECTED 提前 settle（旧摘要），新摘要也必须装上：
+          // 旧 textureId 已 unregister，留着会黑屏（NYCD-451 R2 medium）。
           _settleConnected(session);
           notifyListeners();
           // 重连成功但会话立即再死（进场即死）→ 与 [_attemptLoop] 同一处理，继续重连。
@@ -913,6 +915,9 @@ class PairingController extends ChangeNotifier {
             _beginReconnect();
           }
         case PairingFailure(wire: final String wire, detail: final String? detail):
+          if (!_reconnecting) {
+            return;
+          }
           final String reason =
               detail != null && detail.isNotEmpty ? detail : pairingErrorMessage(wire);
           _reconnectError = reason;
@@ -925,9 +930,15 @@ class PairingController extends ChangeNotifier {
             notifyListeners();
           }
         case PairingTimeout():
+          if (!_reconnecting) {
+            return;
+          }
           _reconnectError = kPairingTimeoutMessage;
           _scheduleReconnect();
         case PairingCancelled():
+          if (!_reconnecting) {
+            return;
+          }
           _haltReconnect();
           notifyListeners();
       }

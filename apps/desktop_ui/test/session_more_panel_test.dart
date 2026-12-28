@@ -62,4 +62,28 @@ void main() {
     await tester.pump();
     expectNoKey('controlPanel');
   });
+
+  testWidgets('IME 开：捕获态 Esc 先退捕获，第二次 Esc 关面板', (WidgetTester tester) async {
+    await pumpSessionUiPage(
+      tester,
+      onInput: (DesktopInputEvent event) => 0,
+      onText: (String text, int replaceLen, int coveredKey) => 0,
+      initialLocalImeEnabled: true,
+      openDesktop: true,
+      enterCapture: true,
+    );
+    expectKey('sessionCaptureBadge');
+    await openSessionMore(tester);
+    expectKey('controlPanel');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump();
+    expectKey('controlPanel');
+    expectNoKey('sessionCaptureBadge');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expectNoKey('controlPanel');
+  });
 }
