@@ -11,13 +11,13 @@
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
 | `native/common` | 276 | 51725 |
-| `apps/desktop_ui/lib` | 120 | 34489 |
+| `apps/desktop_ui/lib` | 121 | 35066 |
 | `server/signaling/internal` | 106 | 23291 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2186 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 86 | 12121 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 4 | 332 |
 
-共享合计：**124144** 行。
+共享合计：**124721** 行。
 
 ### 1.2 平台适配层代码
 
@@ -29,15 +29,15 @@
 
 平台合计：**43198** 行。
 
-**复用率 = 124144 / (124144 + 43198) = 74.2%** → PASS（阈值 ≥ 60%）
+**复用率 = 124721 / (124721 + 43198) = 74.3%** → PASS（阈值 ≥ 60%）
 
 > 判定依据：平台层 LOC = 43198，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：30564 / 2068241，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 31024 / 余量 460，input_digest `ce3d6120656f`。
+重复 token：30926 / 2078650，重复率 **1.49%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 31180 / 余量 254，input_digest `ac3556203132`。
 
-诊断口径（额外纳入 Python 工具链）：37054 / 2210405 token，**1.68%**。
+诊断口径（额外纳入 Python 工具链）：37416 / 2220814 token，**1.68%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -52,7 +52,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
   2. `harness.Dial` 与 `harness.DialWS` 的「拨号 + 失败即 Fatal」同构 → `harness.dialTCP`；
   3. 收尾轮（F10/F11）新增 ws 客户端 + 真子进程 e2e 后一度冲到 2.87%，继续按消除重复处理：
      三处「关闭幂等」→ `assertCloseIsIdempotent`、四处「协议错误 + 文案」→ `assertBadFrameMentions`、两处「跳握手 + 读帧」→ `readClientFrame`、两处 126/127 扩展长度 → `decodeTestFrameLength`（测试侧独立实现）、两处半关闭断言 → `assertServerClosedAfterHalfClose`、三处配对码失效 → `assertPairCodeInvalid`、生产侧帧组装 → `ws_frame.go`（`appendFrame`/`frameWriter`）。
-  净效果：重复率由修复前的 1.83% 降到 **1.48%**（没有排除文件、没有调阈值）。
+  净效果：重复率由修复前的 1.83% 降到 **1.49%**（没有排除文件、没有调阈值）。
 
 剩余重复（约 1.5%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
 
@@ -64,7 +64,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
 | `native/common` | 276 | 51725 | 共享 |
-| `apps/desktop_ui/lib` | 120 | 34489 | 共享 |
+| `apps/desktop_ui/lib` | 121 | 35066 | 共享 |
 | `server/signaling/internal` | 106 | 23291 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2186 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 86 | 12121 | 共享 |
@@ -87,8 +87,8 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 指标 | 实测 | 阈值 | 结论 |
 |---|---|---|---|
-| 复用率 | 74.2% | ≥ 60% | PASS |
-| 重复率（门禁口径） | 1.48% | ≤ 3% | PASS |
+| 复用率 | 74.3% | ≥ 60% | PASS |
+| 重复率（门禁口径） | 1.49% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.68% | — | 观测项 |
 | 平台目录 LOC | 43198 | 各目录 ≤ 其预算（默认 15100） | PASS |
 

@@ -230,11 +230,7 @@ class WireContractTest {
         // Android 主控端没有这个入口，只解析（双向消息里被控端方向是 PR-2 之后的事）。
         "session.video_enable.json" to "画面开关，desktop_ui lane 驱动；Android 不发，只解析",
         // schema_rev 33（独立文件通道）：Android 已接入（NYCD-328 阶段三）。
-        // hello / file_resume / file_task_control 三条已转成生产端（见 fileProducers）；
-        // 剩下这三条是**被控端下发**，Android 只解析。
-        "session.file_channel.json" to "被控端下发（host → client），Android 只解析",
-        "session.file_channel_ready.json" to "被控端回包，Android 只解析",
-        "session.file_task_status.json" to "被控端推送的任务状态，Android 只解析",
+        // hello / file_resume / file_task_control 三条已转成生产端（见 fileProducers）。
         "session.unlock_ack.json" to "被控端回包，Android 只解析",
         "session.unlock_service_state.json" to "被控端上报的服务状态，Android 只解析",
         "session.viewport_ack.json" to "被控端回包，Android 只解析",

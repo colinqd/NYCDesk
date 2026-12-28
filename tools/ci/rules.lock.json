@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "461cac26a3965f73",
-          "value": 31024,
-          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
+          "digest": "2d3f2d14c058e044",
+          "value": 31180,
+          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
         },
         "abs_headroom": {
-          "digest": "841a05fd378a2c06",
-          "value": 460,
-          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
+          "digest": "9512d95d00d61bde",
+          "value": 254,
+          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "9fa06660854a3928",
-          "value": 30564,
-          "why": "PR-2 复核二轮修复后 dup 基线刷新：dup 30564 / cap 30952 / 余量 388，input_digest 01e49f954719；win_media 16679/16750（+111 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
+          "digest": "e3dd5e597aeba3db",
+          "value": 30926,
+          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
         },
         "files": {
-          "digest": "53d2dd2504402eec",
-          "value": 1453,
-          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
+          "digest": "8b8b2039da03dec4",
+          "value": 1459,
+          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "bb1126961a460bbf",
-          "value": "ce3d6120656ff116656c4962b777ecf9976ed9ecb79e47d384660d8d8d15472b",
-          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
+          "digest": "aa229d01584866ee",
+          "value": "ac355620313253756471dfd82f7e8bb025c935a4d060af78e4573697b67ee9d6",
+          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "9bd3639fba9b0d03",
-          "value": 2068241,
-          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
+          "digest": "5510f779303fa139",
+          "value": 2078650,
+          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

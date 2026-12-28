@@ -66,6 +66,11 @@ reports/*.tmp
 reports/*.log
 *.bak
 
+# 根目录临时运行输出（bb8e35b13 曾把 dup_runall_now.out 等 4 个误入库，2026-12-28 清理）。
+# 只锚定仓库根：DOC/visual-acceptance/ 与 reports/evidence/ 的 .log/.out 是有意入库的文本证据，不能盖掉。
+/*.log
+/*.out
+
 # --- Э�����ظ�֤�ݲ���⣨�� reports/evidence/gcad0-local ͬԴͬ���棬����� coord/verify_evidence.py��---
 reports/evidence/p1-hil/capture/*.bmp
 .screenshots/
