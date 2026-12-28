@@ -853,7 +853,7 @@ class _SessionShellPageState extends State<SessionShellPage>
       dotColor = const Color(0xFFF59E0B);
       label = '连接中…';
     }
-    return Container(
+    final Widget capsule = Container(
       key: const Key('sessionStatusCapsule'),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
@@ -904,6 +904,16 @@ class _SessionShellPageState extends State<SessionShellPage>
           ],
         ],
       ),
+    );
+    // 439 残留：胶囊单行省略收尾，长原因（TLS_PIN_MISMATCH 两段 pin）悬停看全文。
+    final String? tooltip = error ?? widget.reconnectError;
+    if (tooltip == null) {
+      return capsule;
+    }
+    return Tooltip(
+      key: const Key('sessionStatusCapsuleTooltip'),
+      message: tooltip,
+      child: capsule,
     );
   }
 
@@ -1556,6 +1566,7 @@ class _SessionShellPageState extends State<SessionShellPage>
             session: session,
             live: widget.live,
             textureTip: _textureTip(),
+            sessionError: _sessionError ?? widget.reconnectError,
             displays: _displays,
             selectedDisplayId: _selectedDisplayId,
             onSelectDisplay: widget.onSelectDisplay,
