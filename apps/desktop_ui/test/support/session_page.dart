@@ -121,6 +121,17 @@ Future<void> pumpSessionShellPage(
   }
 }
 
+/// 打开工具条「更多」弹层（NYCD-450 批 2 起面板默认收起，不盖画面）。
+///
+/// 已经打开时是空操作：同一用例里多次断言面板内容不必自己记状态。
+Future<void> openSessionMore(WidgetTester tester) async {
+  if (find.byKey(const Key('controlPanel')).evaluate().isNotEmpty) {
+    return;
+  }
+  await tester.tap(find.byKey(const Key('sessionToolbarMore')));
+  await tester.pump();
+}
+
 /// 点一下画面进入捕获态。这一下点击本身也会发往远端（move + 左键 down/up），
 /// 需要干净事件列表的用例把 [events] 传进来，由这里清空。
 Future<void> enterInputCapture(

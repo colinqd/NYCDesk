@@ -42,6 +42,7 @@ void main() {
       onInput: (DesktopInputEvent event) => 0,
       pumps: 2,
     );
+    await openSessionMore(tester);
     expect(
       find.byKey(const Key('sessionMetaCard')),
       findsNothing,

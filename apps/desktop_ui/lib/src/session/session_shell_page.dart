@@ -472,6 +472,9 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 浮动控制面板：位置/收起（归一化，落盘见 [ControlPanelLayoutStore]）。
   ControlPanelLayout _panelLayout = const ControlPanelLayout();
 
+  /// 面板是否展开（NYCD-450 批 2）：默认收起，点工具条「更多」才出现，不盖画面。
+  bool _panelVisible = false;
+
   @override
   void initState() {
     super.initState();
@@ -832,6 +835,15 @@ class _SessionShellPageState extends State<SessionShellPage>
           color: _fullscreen ? kSuccess : Colors.white70,
           onPressed: () => unawaited(_toggleFullscreen()),
         ),
+      // 批 2（NYCD-450）：面板收进「更多」弹层——默认不盖画面，点开才出现
+      // 连接详情 / 发送文本逃生门 / 通道读数。
+      _toolbarIcon(
+        key: const Key('sessionToolbarMore'),
+        tooltip: _panelVisible ? '收起更多（连接详情/发送文本/通道）' : '更多：连接详情 / 发送文本 / 通道',
+        icon: Icons.more_horiz,
+        color: _panelVisible ? kSuccess : Colors.white70,
+        onPressed: () => setState(() => _panelVisible = !_panelVisible),
+      ),
     ];
   }
 
@@ -1521,9 +1533,9 @@ class _SessionShellPageState extends State<SessionShellPage>
             cursorSource: widget.cursorSource,
             toolbarActions: _buildToolbarActions(),
             toolbarTrailing: _buildDisconnectPill(),
+            dropOverlay: showDropCard ? _buildDropOverlay(theme) : null,
           ),
         ),
-        if (showDropCard) _buildDropOverlay(theme),
         Positioned(
           top: 0,
           left: 0,
@@ -1637,36 +1649,37 @@ class _SessionShellPageState extends State<SessionShellPage>
     final Widget stacked = Stack(
       children: <Widget>[
         Positioned.fill(child: body),
-        Positioned.fill(
-          child: ControlPanel(
-            layout: _panelLayout,
-            onLayoutChanged: _onPanelLayoutChanged,
-            session: session,
-            live: widget.live,
-            textureTip: _textureTip(),
-            sessionError: _sessionError ?? widget.reconnectError,
-            displays: _displays,
-            selectedDisplayId: _selectedDisplayId,
-            onSelectDisplay: widget.onSelectDisplay,
-            onText: _sendText,
-            textEnabled: textEnabled,
-            // 不可用的三种成因分开说：没有通道 / 还没接管键盘 / 没开本机输入法。
-            // 一律写「文本通道不可用」会让用户以为功能坏了（2026-12-25 实测）。
-            textDisabledHint: widget.onText == null
-                ? '文本通道不可用'
-                : (!capturing ? '点击画面接管键盘后可用' : '开启「使用本机输入法」后可用'),
-            transfer: _transfer,
-            clipboard: _clipboard,
-            audio: _audio,
-            hostAudio: _hostAudio,
-            // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
-            // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
-            media: _lanes,
-            onToggleLane: _toggleLane,
-            mediaEnabled: _sessionRunning,
-            onOpenFileManager: _openFileManager,
+        if (_panelVisible)
+          Positioned.fill(
+            child: ControlPanel(
+              layout: _panelLayout,
+              onLayoutChanged: _onPanelLayoutChanged,
+              session: session,
+              live: widget.live,
+              textureTip: _textureTip(),
+              sessionError: _sessionError ?? widget.reconnectError,
+              displays: _displays,
+              selectedDisplayId: _selectedDisplayId,
+              onSelectDisplay: widget.onSelectDisplay,
+              onText: _sendText,
+              textEnabled: textEnabled,
+              // 不可用的三种成因分开说：没有通道 / 还没接管键盘 / 没开本机输入法。
+              // 一律写「文本通道不可用」会让用户以为功能坏了（2026-12-25 实测）。
+              textDisabledHint: widget.onText == null
+                  ? '文本通道不可用'
+                  : (!capturing ? '点击画面接管键盘后可用' : '开启「使用本机输入法」后可用'),
+              transfer: _transfer,
+              clipboard: _clipboard,
+              audio: _audio,
+              hostAudio: _hostAudio,
+              // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
+              // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
+              media: _lanes,
+              onToggleLane: _toggleLane,
+              mediaEnabled: _sessionRunning,
+              onOpenFileManager: _openFileManager,
+            ),
           ),
-        ),
         CameraWindow(controller: _camera, onClose: _closeCameraWindow),
         if (_textErrorCode != null)
           Positioned(
@@ -2135,6 +2148,7 @@ class SessionVideoDock extends StatefulWidget {
     // 工具条只负责把它们排进一行，不拥有其中任何一个状态。
     this.toolbarActions = const <Widget>[],
     this.toolbarTrailing,
+    this.dropOverlay,
   });
 
   /// 四路开关的唯一状态源（COL-254）。null = 没有 lane（旧测试/预览）：
@@ -2191,6 +2205,10 @@ class SessionVideoDock extends StatefulWidget {
   /// 工具条最右端的常驻项：「断开连接」主入口。收起工具条时它保留（唯一停止
   /// 入口不跟着让位）。
   final Widget? toolbarTrailing;
+
+  /// D6：断线/重连/失败的居中卡片。放在工具条**下面**（先画），工具条仍可点
+  /// （「更多」打开连接详情、断开连接都还要够得着）。
+  final Widget? dropOverlay;
 
   /// 画面内容矩形的**客户端物理像素**矩形（原点 = 窗口内容区左上角）。
   ///
@@ -2542,6 +2560,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                     ),
                   if (widget.frameError != null && desktopOn)
                     _buildFrameError(theme),
+                  if (widget.dropOverlay != null) widget.dropOverlay!,
                   _buildToolbar(
                     theme,
                     geometry,

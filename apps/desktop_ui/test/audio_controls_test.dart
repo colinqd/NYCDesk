@@ -198,6 +198,7 @@ void main() {
     channel.emitMute(haveState: true, ok: true, muted: false);
     await tester.idle();
     await tester.pump();
+    await openSessionMore(tester);
 
     expect(find.byKey(const Key('controlPanelHostAudioStatus')), findsOneWidget);
     expect(find.text('被控端扬声器未静音'), findsOneWidget);
@@ -248,6 +249,7 @@ void main() {
       find.descendant(of: button, matching: find.byType(Icon)).first,
     );
     expect(icon.color, Colors.white38, reason: '没能力 = 灰（工具条状态语言）');
+    await openSessionMore(tester);
     expect(find.text('本版本不支持在本机播放声音'), findsOneWidget);
   });
 }

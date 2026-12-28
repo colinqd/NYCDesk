@@ -150,6 +150,7 @@ void main() {
       session: sessionSummaryForTests(textureId: 42),
       enterCapture: false,
     );
+    await openSessionMore(tester);
     _expectRelocated(tester, _kSessionTips[0]);
 
     await tester.pumpWidget(MaterialApp(

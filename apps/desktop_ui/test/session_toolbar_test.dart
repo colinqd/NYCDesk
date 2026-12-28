@@ -177,6 +177,8 @@ void main() {
     expectNoKey('controlPanelAudio');
     expectNoKey('controlPanelHostAudio');
     expectNoKey('controlPanelLocalIme');
+    // 批 2：面板收进「更多」弹层，读数点开才出现。
+    await openSessionMore(tester);
     // reason: '面板保留读数：为什么不可用、现在什么状态'
     expectKey('controlPanelAudioStatus');
   });

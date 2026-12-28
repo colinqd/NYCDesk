@@ -83,6 +83,11 @@ Future<void> openDesktop(WidgetTester tester) async {
   await tapKey(tester, 'sessionLaneDesktop');
 }
 
+/// 批 2：面板收进工具条「更多」弹层；要读连接详情/输入延迟/纹理问号先点开。
+Future<void> openMore(WidgetTester tester) async {
+  await tapKey(tester, 'sessionToolbarMore');
+}
+
 Future<void> fillValid(WidgetTester tester) async {
   await tester.enterText(
       find.byKey(const Key('pairingConnectField')), '123456@127.0.0.1:3389');
@@ -181,6 +186,7 @@ void main() {
     await fillValid(tester);
     await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
+    await openMore(tester);
 
     expectKey('sessionShellPage');
     // D1（NYCD-433 批 1）：meta 卡退役，地址随设备名并进面板「连接详情」同一行。
@@ -198,6 +204,7 @@ void main() {
     await fillValid(tester);
     await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
+    await openMore(tester);
 
     expectKey('sessionShellPage');
     expectKey('sessionTexture');
@@ -215,6 +222,7 @@ void main() {
     await fillValid(tester);
     await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
+    await openMore(tester);
 
     expectKey('sessionShellPage');
     expectKey('sessionTexture');
@@ -258,6 +266,7 @@ void main() {
     await fillValid(tester);
     await tapKey(tester, 'pairingSubmitButton');
     await openDesktop(tester);
+    await openMore(tester);
     // 配对快照里没有远端分辨率 → 按 16:9 猜；纹理 id 是 99。
     expectTextureTip(tester, 'FFI 纹理 #99');
 
@@ -299,6 +308,7 @@ void main() {
     await pumpPage(tester, fake);
     await fillValid(tester);
     await tapKey(tester, 'pairingSubmitButton');
+    await openMore(tester);
 
     expect(find.text('输入延迟：—'), findsOneWidget);
 

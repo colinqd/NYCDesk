@@ -113,6 +113,7 @@ void main() {
     );
     events.clear();
 
+    await openSessionMore(tester);
     await tester.tap(find.byKey(const Key('controlPanelText')));
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.f11);

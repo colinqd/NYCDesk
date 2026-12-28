@@ -33,6 +33,7 @@ void main() {
       reason: 'Tooltip 必须是完整原因，不能是省略后的半句',
     );
 
+    await openSessionMore(tester);
     final Finder panelError = find.byKey(const Key('controlPanelSessionError'));
     expect(panelError, findsOneWidget, reason: '完整原因必须住进面板「连接详情」');
     expect(tester.widget<Text>(panelError).data, kLongError);
@@ -62,6 +63,7 @@ void main() {
       tester.widget<Tooltip>(find.byKey(const Key('sessionStatusCapsuleTooltip'))).message,
       kLongError,
     );
+    await openSessionMore(tester);
     expect(
       tester.widget<Text>(find.byKey(const Key('controlPanelSessionError'))).data,
       kLongError,
