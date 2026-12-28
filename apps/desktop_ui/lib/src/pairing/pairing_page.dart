@@ -30,6 +30,7 @@ import '../trust/manifest_trust.dart';
 import '../trust/peer_identity.dart';
 import '../trust/trust_hints.dart';
 import '../session/control_panel.dart';
+import '../session/session_fullscreen.dart';
 import '../session/session_shell_page.dart';
 import '../file_manager/remote_files_ffi.dart';
 import '../transfer/file_manager_ffi.dart' show FileManagerChannel;
@@ -133,6 +134,7 @@ class PairingPage extends StatefulWidget {
     this.audioChannel,
     this.videoChannel,
     this.hostAudioChannel,
+    this.fullscreen,
   });
 
   final PairingGateway gateway;
@@ -153,6 +155,9 @@ class PairingPage extends StatefulWidget {
   /// 画面开关通道（NYCD-433 任务 B），透传给会话页。
   final VideoControlChannel? videoChannel;
   final HostAudioChannel? hostAudioChannel;
+
+  /// D3（NYCD-450）：会话页全屏/窗口切换能力；null = 不提供入口（测试/旧环境）。
+  final SessionFullscreen? fullscreen;
 
   /// 外部（应用壳）持有的控制器：壳要读它的状态来画顶部状态条。
   /// null = 本页自己建一个（旧调用点/测试保持原行为）。
@@ -1071,6 +1076,7 @@ class _PairingPageState extends State<PairingPage> {
             embedded: widget.embedded,
             panelLayoutStore: widget.panelLayoutStore,
             visible: widget.visible,
+            fullscreen: widget.fullscreen,
           );
         }
         return _buildForm(context);

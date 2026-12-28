@@ -29,6 +29,7 @@ import '../pairing/pairing_controller.dart';
 import '../pairing/pairing_gateway.dart';
 import '../pairing/pairing_page.dart';
 import '../session/control_panel.dart';
+import '../session/session_fullscreen.dart';
 import '../settings/desktop_settings.dart';
 import '../settings/identity_probe.dart';
 import '../settings/log_buffer.dart';
@@ -109,6 +110,7 @@ class AppShell extends StatefulWidget {
     this.videoChannel,
     this.hostAudioChannel,
     this.clipboardChannel,
+    this.fullscreen,
   });
 
   /// 托盘菜单「设置」用它把壳切到设置页；null = 没人从外部切页（测试）。
@@ -133,6 +135,9 @@ class AppShell extends StatefulWidget {
   /// 剪贴板通道（v1.27，schema_rev 34）；null = 老 DLL 没有这组导出，会话页不显示剪贴板区。
   final ClipboardChannel? clipboardChannel;
   final HostAudioChannel? hostAudioChannel;
+
+  /// D3（NYCD-450）：会话页全屏/窗口切换能力；null = 不提供入口（测试/旧环境）。
+  final SessionFullscreen? fullscreen;
 
   final EndpointStore? endpointStore;
 
@@ -394,6 +399,7 @@ class _AppShellState extends State<AppShell> {
       signalingServers: widget.signalingServers,
       endpointRevision: _endpointRevision,
       panelLayoutStore: widget.panelLayoutStore,
+      fullscreen: widget.fullscreen,
     );
     final Widget controlledPage = ControlledPage(
       controller: widget.controlled,

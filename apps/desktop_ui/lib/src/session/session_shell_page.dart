@@ -34,6 +34,7 @@ import 'letterbox_fit.dart';
 import 'media_lanes.dart';
 import 'mouse_lock.dart';
 import 'scan_code_map.dart';
+import 'session_fullscreen.dart';
 
 /// 文本通道 BUSY 重试的**次数上限**（不含首次发送）。
 ///
@@ -115,6 +116,7 @@ class SessionShellPage extends StatefulWidget {
     this.reconnectIn,
     this.reconnectError,
     this.onReconnect,
+    this.fullscreen,
   });
 
   /// 所在页签当前是否可见（壳用 IndexedStack 保活，切走时页面仍在树里）。
@@ -240,6 +242,9 @@ class SessionShellPage extends StatefulWidget {
   /// 用户点「重新连接」：立即发起一次重连（不等倒计时）。
   final VoidCallback? onReconnect;
 
+  /// D3（NYCD-450）：全屏/窗口切换的窗口能力；null = 不提供入口（测试/旧环境）。
+  final SessionFullscreen? fullscreen;
+
   @override
   State<SessionShellPage> createState() => _SessionShellPageState();
 }
@@ -325,6 +330,9 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   /// 当前是否处于锁定态（来自 [MouseLock.onChanged]，只驱动 UI）。
   bool _mouseLocked = false;
+
+  /// D3（NYCD-450）：当前是否处于全屏（由 [SessionFullscreen] 回报）。
+  bool _fullscreen = false;
 
   /// 键盘捕获是否开着：点画面进入，`Esc` / 失焦 / 断开 / 离开页面退出。
   ///
@@ -481,6 +489,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     unawaited(_applyLocalIme(_localImeEnabled));
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
+    unawaited(_refreshFullscreen());
     WidgetsBinding.instance.addObserver(this);
     // 截图入口（见 [kInitialLanesDefine]）：**只在 debug 构建里**才可能生效。
     //
@@ -541,6 +550,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     if (oldWidget.visible && !widget.visible) {
       _exitCapture(reason: 'hidden');
       _unlockMouse();
+      _exitFullscreen();
     }
   }
 
@@ -585,6 +595,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     _mouseLock?.dispose();
     _mouseLock = null;
+    _exitFullscreen();
     super.dispose();
   }
 
@@ -812,6 +823,15 @@ class _SessionShellPageState extends State<SessionShellPage>
                 ? () => unawaited(_applyLocalIme(!_localImeEnabled))
                 : null,
       ),
+      // D3（NYCD-450）：全屏/窗口切换（与 F11 同一个动作）。
+      if (widget.fullscreen != null)
+        _toolbarIcon(
+          key: const Key('sessionFullscreen'),
+          tooltip: _fullscreen ? '退出全屏（F11）' : '全屏（F11）',
+          icon: _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+          color: _fullscreen ? kSuccess : Colors.white70,
+          onPressed: () => unawaited(_toggleFullscreen()),
+        ),
     ];
   }
 
@@ -1305,6 +1325,62 @@ class _SessionShellPageState extends State<SessionShellPage>
     ));
   }
 
+  /// D3：读一次窗口当前的全屏状态（页面重建/切回时对齐真实窗口）。
+  Future<void> _refreshFullscreen() async {
+    final SessionFullscreen? fs = widget.fullscreen;
+    if (fs == null) {
+      return;
+    }
+    try {
+      final bool value = await fs.isFullscreen();
+      if (!mounted || value == _fullscreen) {
+        return;
+      }
+      setState(() => _fullscreen = value);
+    } on Object catch (error) {
+      debugPrint('[nycdesk] 读取全屏状态失败：$error');
+    }
+  }
+
+  /// D3：全屏/窗口切换（工具条按钮与 F11 共用）。
+  Future<void> _toggleFullscreen() async {
+    final SessionFullscreen? fs = widget.fullscreen;
+    if (fs == null) {
+      return;
+    }
+    final bool next = !_fullscreen;
+    try {
+      await fs.setFullscreen(next);
+      if (!mounted) {
+        return;
+      }
+      setState(() => _fullscreen = next);
+    } on Object catch (error) {
+      debugPrint('[nycdesk] 切换全屏失败：$error');
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          key: const Key('sessionFullscreenFailed'),
+          content: Text('无法切换全屏：$error'),
+        ),
+      );
+    }
+  }
+
+  /// 离开会话页/切走页签时退出全屏：全屏是会话页的视图态，不该把应用壳留在里面。
+  void _exitFullscreen() {
+    final SessionFullscreen? fs = widget.fullscreen;
+    if (fs == null || !_fullscreen) {
+      return;
+    }
+    _fullscreen = false;
+    unawaited(fs.setFullscreen(false).catchError((Object error) {
+      debugPrint('[nycdesk] 退出全屏失败：$error');
+    }));
+  }
+
   /// 工具条上的锁定开关。夹不上（切桌面/UAC/无前台窗口）时不进入锁定态，
   /// 并用一句话说明「为什么点了没反应」——静默失败会让用户以为按钮坏了。
   Future<void> _toggleMouseLock() async {
@@ -1529,6 +1605,8 @@ class _SessionShellPageState extends State<SessionShellPage>
       onInput: widget.onInput,
       modifiers: _modifiers,
       onEscape: _onEscape,
+      onToggleFullscreen:
+          widget.fullscreen == null ? null : () => unawaited(_toggleFullscreen()),
       imeComposing: textEnabled ? _imeComposing : null,
       onTextEditingKey: textEnabled
           ? (int scanCode) {
@@ -1622,13 +1700,27 @@ class _SessionShellPageState extends State<SessionShellPage>
           ),
       ],
     );
+    // D3：F11 在页面任意焦点位置都切换全屏（捕获态由 KeyboardForwarder 先消费，
+    // 面板/工具条持焦点时由这层兜住）；没有全屏能力时不绑，F11 照旧走远端。
+    final Widget withShortcuts = widget.fullscreen == null
+        ? stacked
+        : CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              const SingleActivator(LogicalKeyboardKey.f11): () {
+                if (widget.visible) {
+                  unawaited(_toggleFullscreen());
+                }
+              },
+            },
+            child: stacked,
+          );
     if (widget.embedded) {
-      return KeyedSubtree(key: const Key('sessionShellPage'), child: stacked);
+      return KeyedSubtree(key: const Key('sessionShellPage'), child: withShortcuts);
     }
     return Scaffold(
       key: const Key('sessionShellPage'),
       appBar: AppBar(title: const Text('NYCDesk · 会话')),
-      body: stacked,
+      body: withShortcuts,
     );
   }
 
@@ -1680,6 +1772,7 @@ class KeyboardForwarder extends StatefulWidget {
     this.onInput,
     this.modifiers,
     this.onEscape,
+    this.onToggleFullscreen,
     this.takeFocus = true,
     this.imeComposing,
     this.onTextEditingKey,
@@ -1695,6 +1788,9 @@ class KeyboardForwarder extends StatefulWidget {
   /// Esc 的第一处消费者（鼠标锁定用它退出锁定）。返回 true = 已消费，
   /// 这一条 Esc 不再转发给远端；false/null = 照常转发。
   final bool Function()? onEscape;
+
+  /// D3：F11 本地全屏切换；非 null 时 F11 被本地消费，不再转发给远端。
+  final VoidCallback? onToggleFullscreen;
 
   /// 是否由本 widget 的焦点节点**占住**焦点（autofocus + 重连重取）。
   ///
@@ -1838,6 +1934,15 @@ class KeyboardForwarderState extends State<KeyboardForwarder>
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape &&
         (widget.onEscape?.call() ?? false)) {
+      return KeyEventResult.handled;
+    }
+    // D3：F11 是本地全屏键，按下/抬起都消费掉，不能顺手发给远端。
+    if ((event is KeyDownEvent || event is KeyUpEvent) &&
+        event.logicalKey == LogicalKeyboardKey.f11 &&
+        widget.onToggleFullscreen != null) {
+      if (event is KeyDownEvent) {
+        widget.onToggleFullscreen!();
+      }
       return KeyEventResult.handled;
     }
     if (!widget.enabled || widget.onInput == null) {

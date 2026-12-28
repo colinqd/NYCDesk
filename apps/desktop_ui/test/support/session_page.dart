@@ -8,6 +8,7 @@ import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_window_host.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
+import 'package:nycdesk_desktop_ui/src/session/session_fullscreen.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
 /// 会话页 widget 测试的挂载与摘要夹具。
@@ -74,6 +75,8 @@ Future<void> pumpSessionShellPage(
   Duration? reconnectIn,
   String? reconnectError,
   VoidCallback? onReconnect,
+  SessionFullscreen? fullscreen,
+  bool visible = true,
 }) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = const Size(1280, 2000);
@@ -98,6 +101,8 @@ Future<void> pumpSessionShellPage(
       reconnectIn: reconnectIn,
       reconnectError: reconnectError,
       onReconnect: onReconnect,
+      fullscreen: fullscreen,
+      visible: visible,
     ),
   ));
   for (int index = 0; index < pumps; ++index) {
