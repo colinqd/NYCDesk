@@ -335,7 +335,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   const std::string kLoopbackNotAllowed = "被控端没有允许使用音频（--allow-audio）";
   const std::string kLoopbackNoRender =
       "被控端没有可用的扬声器端点（可能没有扬声器，或版本过旧不支持扬声器转发）";
-  const std::string kLoopbackOldPeer = "被控端版本过旧，不支持扬声器转发";
+  const std::string kLoopbackOldPeer = "未收到设备列表（版本过旧或链路慢）";
 
   // session.error（id=10）：可继续的错误只上报，不结束会话（NYCD-87）。致命错误由
   // 会话层先回调、再按 PeerError 结束，两条路径共用这一个上报点。

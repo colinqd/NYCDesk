@@ -2666,6 +2666,7 @@ Status RunHost(const HostConfig& config) {
         const std::size_t tick_lane_bytes = send_queue.stats().video.queued_bytes;
         const std::size_t tick_inflight_keyframe = video.InflightKeyframeBytes();
         // 这一秒里 `session.Pump()` 的分布：验收判据是 p90 ≤ 50 ms、max ≤ 200 ms（NYCD-132）。
+        // 空闲态（video off + 1ms 睡眠拍）不套这条 50ms：回声 p99 ~55-60ms 单独记账（见下方「空闲睡眠」注释；NYCD-453 复审要求分开口径）。
         // 改前这里只打 ≥100 ms 的单点（host_slow_tick），答不出"是常态还是意外"。
         const std::uint32_t tick_p50_us = PercentileMs(tick_us_window, 50.0);
         const std::uint32_t tick_p90_us = PercentileMs(tick_us_window, 90.0);
