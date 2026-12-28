@@ -4,6 +4,8 @@
 // 持焦点时都必须被本地消费（不能顺手把 F11 发给远端）；离开会话页/切走页签时
 // 退出全屏，不把应用壳留在全屏里。
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +19,7 @@ class _FakeFullscreen implements SessionFullscreen {
   bool value = false;
   int sets = 0;
   bool fail = false;
+  Completer<void>? gate;
 
   @override
   Future<bool> isFullscreen() async => value;
@@ -26,6 +29,10 @@ class _FakeFullscreen implements SessionFullscreen {
     sets++;
     if (fail) {
       throw StateError('窗口不允许全屏');
+    }
+    final Completer<void>? pending = gate;
+    if (pending != null) {
+      await pending.future;
     }
     value = next;
   }
@@ -143,6 +150,24 @@ void main() {
     await tester.pump();
     expect(find.byKey(const Key('sessionFullscreenFailed')), findsOneWidget);
     expect(fullscreen.value, isFalse);
+  });
+
+  testWidgets('快速连按两次全屏：第二次看到最新状态并退出，不是两次都算进入',
+      (WidgetTester tester) async {
+    final _FakeFullscreen fullscreen = _FakeFullscreen()..gate = Completer<void>();
+    await pumpSessionUiPage(tester, fullscreen: fullscreen);
+    final Finder button = find.byKey(const Key('sessionFullscreen'));
+
+    await tester.tap(button);
+    await tester.pump();
+    await tester.tap(button);
+    await tester.pump();
+    fullscreen.gate!.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(fullscreen.sets, 2);
+    expect(fullscreen.value, isFalse, reason: '快速连按两次应进入再退出，而不是两次都算进入');
   });
 
   testWidgets('没有注入全屏能力时不画全屏入口（测试/旧环境）', (WidgetTester tester) async {

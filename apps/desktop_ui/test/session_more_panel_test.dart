@@ -4,7 +4,9 @@
 // 收进工具条的「更多」：默认不占画面，点开才出现连接详情/发送文本/通道读数。
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 
 import 'support/expect_keys.dart';
 import 'support/session_page.dart';
@@ -24,6 +26,39 @@ void main() {
     expectKey('controlPanelText');
 
     await tester.tap(find.byKey(const Key('sessionToolbarMore')));
+    await tester.pump();
+    expectNoKey('controlPanel');
+  });
+
+  testWidgets('「更多」面板：Esc 关闭（未捕获态）', (WidgetTester tester) async {
+    await pumpSessionUiPage(tester);
+    await tester.tap(find.byKey(const Key('sessionToolbarMore')));
+    await tester.pump();
+    expectKey('controlPanel');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expectNoKey('controlPanel');
+  });
+
+  testWidgets('捕获态 Esc 先退捕获，再按一次关面板', (WidgetTester tester) async {
+    await pumpSessionUiPage(
+      tester,
+      onInput: (DesktopInputEvent event) => 0,
+      openDesktop: true,
+      enterCapture: true,
+    );
+    expectKey('sessionCaptureBadge');
+    await tester.tap(find.byKey(const Key('sessionToolbarMore')));
+    await tester.pump();
+    expectKey('controlPanel');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expectKey('controlPanel');
+    expectNoKey('sessionCaptureBadge');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     expectNoKey('controlPanel');
   });

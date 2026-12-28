@@ -334,6 +334,10 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// D3（NYCD-450）：当前是否处于全屏（由 [SessionFullscreen] 回报）。
   bool _fullscreen = false;
 
+  /// 全屏切换的串行链：快速连按两次时，后一次必须等前一次落定再读最新
+  /// [_fullscreen]，否则两次都读到旧值、第二次退不出全屏（NYCD-451 low）。
+  Future<void> _fullscreenToggle = Future<void>.value();
+
   /// 键盘捕获是否开着：点画面进入，`Esc` / 失焦 / 断开 / 离开页面退出。
   ///
   /// 为什么要有这个状态，而不是「页面有焦点就把按键发出去」：那样用户在本机别的窗口
@@ -475,6 +479,10 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 面板是否展开（NYCD-450 批 2）：默认收起，点工具条「更多」才出现，不盖画面。
   bool _panelVisible = false;
 
+  /// 页面级焦点：面板展开且当前没有任何焦点时占住焦点，让 Esc 能关面板
+  /// （NYCD-451 low 6）；不参与 Tab 遍历，不抢转发器/输入法的焦点。
+  final FocusNode _pageFocus = FocusNode(debugLabel: 'nycdesk-session-page');
+
   @override
   void initState() {
     super.initState();
@@ -598,6 +606,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     _mouseLock?.dispose();
     _mouseLock = null;
+    _pageFocus.dispose();
     _exitFullscreen();
     super.dispose();
   }
@@ -842,7 +851,7 @@ class _SessionShellPageState extends State<SessionShellPage>
         tooltip: _panelVisible ? '收起更多（连接详情/发送文本/通道）' : '更多：连接详情 / 发送文本 / 通道',
         icon: Icons.more_horiz,
         color: _panelVisible ? kSuccess : Colors.white70,
-        onPressed: () => setState(() => _panelVisible = !_panelVisible),
+        onPressed: _togglePanel,
       ),
     ];
   }
@@ -1360,8 +1369,14 @@ class _SessionShellPageState extends State<SessionShellPage>
     if (fs == null) {
       return;
     }
-    final bool next = !_fullscreen;
+    // 快速连按时后一次必须看到前一次的结果：把切换排成串行链，每次轮到自己时
+    // 再读最新 _fullscreen（否则两次都读到旧值，第二次退不出全屏，NYCD-451 low）。
+    final Future<void> previous = _fullscreenToggle;
+    final Completer<void> gate = Completer<void>();
+    _fullscreenToggle = gate.future;
+    await previous;
     try {
+      final bool next = !_fullscreen;
       await fs.setFullscreen(next);
       if (!mounted) {
         return;
@@ -1378,6 +1393,10 @@ class _SessionShellPageState extends State<SessionShellPage>
           content: Text('无法切换全屏：$error'),
         ),
       );
+    } finally {
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
     }
   }
 
@@ -1422,9 +1441,33 @@ class _SessionShellPageState extends State<SessionShellPage>
     );
   }
 
+  /// 打开/收起「更多」面板；展开时若当前没有焦点（鼠标点工具条按钮不会自动聚焦），
+  /// 让页面级焦点占住，Esc 才有地方可落（NYCD-451 low 6）。
+  void _togglePanel() {
+    setState(() => _panelVisible = !_panelVisible);
+    if (!_panelVisible) {
+      return;
+    }
+    final FocusNode? primary = FocusManager.instance.primaryFocus;
+    if (primary == null || primary is FocusScopeNode) {
+      _pageFocus.requestFocus();
+    }
+  }
+
+  /// 页面级 Esc：焦点在面板/页面空白处时也能按「锁定 → 捕获 → 关面板」的顺序消费。
+  KeyEventResult _onPageKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        _onEscape()) {
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   /// Esc 的第一处消费者（两段式，各用一次 Esc）：
   ///   1. 锁定态下先退锁定（远端收到 Esc 会退出全屏/取消对话框，那不是用户此刻想要的）；
-  ///   2. 捕获态下退捕获，并给远端补一条 ReleaseAll。
+  ///   2. 捕获态下退捕获，并给远端补一条 ReleaseAll；
+  ///   3. 「更多」面板展开时关面板（对齐 proto.html:315；捕获态要先退捕获再关）。
   /// 返回 true = 这一条 Esc 已被本地消费，不再转发给远端。
   bool _onEscape() {
     final MouseLock? lock = _mouseLock;
@@ -1434,6 +1477,10 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     if (_capturing) {
       _exitCapture(reason: 'escape');
+      return true;
+    }
+    if (_panelVisible) {
+      setState(() => _panelVisible = false);
       return true;
     }
     return false;
@@ -1715,18 +1762,32 @@ class _SessionShellPageState extends State<SessionShellPage>
     );
     // D3：F11 在页面任意焦点位置都切换全屏（捕获态由 KeyboardForwarder 先消费，
     // 面板/工具条持焦点时由这层兜住）；没有全屏能力时不绑，F11 照旧走远端。
-    final Widget withShortcuts = widget.fullscreen == null
-        ? stacked
-        : CallbackShortcuts(
-            bindings: <ShortcutActivator, VoidCallback>{
-              const SingleActivator(LogicalKeyboardKey.f11): () {
-                if (widget.visible) {
-                  unawaited(_toggleFullscreen());
-                }
-              },
-            },
-            child: stacked,
-          );
+    // 「更多」面板展开时 Esc 也要能关（焦点在面板文本框里时 KeyboardForwarder
+    // 收不到 Esc，由这层兜住；面板收起时不绑，Esc 照旧走远端）。
+    final Map<ShortcutActivator, VoidCallback> shortcuts =
+        <ShortcutActivator, VoidCallback>{
+      if (widget.fullscreen != null)
+        const SingleActivator(LogicalKeyboardKey.f11): () {
+          if (widget.visible) {
+            unawaited(_toggleFullscreen());
+          }
+        },
+      if (_panelVisible)
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_panelVisible) {
+            setState(() => _panelVisible = false);
+          }
+        },
+    };
+    final Widget focusable = Focus(
+      focusNode: _pageFocus,
+      skipTraversal: true,
+      onKeyEvent: _onPageKey,
+      child: stacked,
+    );
+    final Widget withShortcuts = shortcuts.isEmpty
+        ? focusable
+        : CallbackShortcuts(bindings: shortcuts, child: focusable);
     if (widget.embedded) {
       return KeyedSubtree(key: const Key('sessionShellPage'), child: withShortcuts);
     }
