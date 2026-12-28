@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 29
+#define NYCDESK_FFI_VERSION_MINOR 30
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -71,8 +71,12 @@ extern "C" {
    把远端文件推给本端）；老导出与老事件一个都没动。
    v1.29：画面开关 nycdesk_video_enable(instance, enabled, detail)（schema_rev 36，
    NYCD-433 任务 B）。v1.22–v1.28 的 DLL 没有这条导出（功能没进发布版）；绑定侧的查找
-   单独一组 try，缺符号只让画面开关退回本地行为，声音/静音不受牵连。 */
-#define NYCDESK_FFI_ABI 0x0001001D
+   单独一组 try，缺符号只让画面开关退回本地行为，声音/静音不受牵连。
+   v1.30：新增 nycdesk_audio_start_ex(instance, audio_id, kbps, source)（PR-2，NYCD-433）——
+   source=1 走被控端扬声器 loopback（采被控端正在播放的声音）。**新增导出而不给
+   nycdesk_audio_start 加参数**：老 DLL 有同名导出，加参数没法用符号缺失探测能力，
+   调用方会以为「能选设备」却悄悄开成麦克风；_ex 缺符号时绑定只显示麦克风设备。 */
+#define NYCDESK_FFI_ABI 0x0001001E
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -868,6 +872,12 @@ NYCDESK_FFI_API int32_t nycdesk_audio_available(NycdeskInstance* instance);
    结果（含 denied / no_device）经 AUDIO_STATE 事件回来。 */
 NYCDESK_FFI_API int32_t nycdesk_audio_start(NycdeskInstance* instance, const char* audio_id,
                                             int32_t kbps);
+/* v1.30：请求开声音并指定源（只入队）。source：0 = 麦克风（与 nycdesk_audio_start 同义）；
+   1 = 扬声器 loopback——采被控端**正在播放**的声音转发给主控端（NYCD-433 任务 B PR-2）。
+   audio_id 为空 = 该类型的系统默认设备。结果同样经 AUDIO_STATE 事件回来。
+   老 DLL 没有这条导出：绑定只显示麦克风设备（audio_list 里 endpoint=render 的项不显示）。 */
+NYCDESK_FFI_API int32_t nycdesk_audio_start_ex(NycdeskInstance* instance, const char* audio_id,
+                                               int32_t kbps, int32_t source);
 /* 请求关声音（只入队）。关声音不等于静音：它只是不再听被控端的麦克风，
    对面房间照样听得见自己的声音。 */
 NYCDESK_FFI_API int32_t nycdesk_audio_stop(NycdeskInstance* instance);

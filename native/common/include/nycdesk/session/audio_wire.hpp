@@ -45,8 +45,15 @@ inline void PrintHostMuteLine(const protocol::HostAudioState& state, std::uint32
 }
 
 inline void PrintAudioListLine(const protocol::AudioList& list) {
-  std::printf("audio_list allowed=%d devices=%u\n", list.allowed ? 1 : 0,
-              static_cast<unsigned>(list.devices.size()));
+  // render=N：扬声器类端点几台（PR-2，NYCD-433）——老脚本按前缀解析，只加尾部字段。
+  unsigned render = 0;
+  for (const protocol::AudioDevice& device : list.devices) {
+    if (device.endpoint == protocol::AudioEndpoint::Render) {
+      ++render;
+    }
+  }
+  std::printf("audio_list allowed=%d devices=%u render=%u\n", list.allowed ? 1 : 0,
+              static_cast<unsigned>(list.devices.size()), render);
   std::fflush(stdout);
 }
 

@@ -282,8 +282,8 @@ String audioErrorText(int errorCode, String message) {
   final String? next = switch (errorCode) {
     nycdeskAudioErrNoDevice => '本机没有可用的播放设备（检查耳机/扬声器）',
     nycdeskAudioErrBusy => '本机播放设备被别的程序独占（关掉它再试一次）',
-    nycdeskAudioErrDenied => '被控端没有允许使用麦克风',
-    nycdeskAudioErrUnsupported => '本版本不支持在本机播放声音',
+    nycdeskAudioErrDenied => '被控端没有允许使用音频',
+    nycdeskAudioErrUnsupported => '当前环境不支持这个音频功能',
     nycdeskAudioErrFailed => '播放失败',
     _ => null,
   };

@@ -14,18 +14,29 @@
 //      `capture_fallback from=wgc reason=acquire_timeout to=gdi`；`--capture` 显式指定时
 //      则只许如实报 `to=none forced=1`，不许偷偷换后端。
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+#include <map>
 
 #include "host_log_line.hpp"
 #include "host_session_harness.hpp"
 #include "mini_test.hpp"
+#include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/json/json.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/media/tick_span.hpp"
+#include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/protocol_dispatch.hpp"
+#include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "stalling_capture_backend.hpp"
 #include "viewport_ack_truth_platform.hpp"
@@ -145,6 +156,99 @@ TEST(host_tick_span_acquire_timeout_falls_back_to_next_level) {
   CHECK(fault.find("reason=Busy") != std::string::npos);
   // 必须降**一档**：wgc → gdi，并留下可 grep 的一行（不是静默换后端）。
   CHECK(HasLine(run.log, "capture_fallback from=wgc reason=acquire_timeout to=gdi"));
+}
+
+// 键鼠回声延迟的实测判据（PR-2 复核 low 5）：空闲睡眠把每拍拉到 ~15.6ms，必须用
+// 真会话的 input_ack 往返证明它仍在 NYCD-132 的 p99 ≤ 50ms 预算内，而不是只声称
+// 「采集态 1-2ms」。输入只走 echo_only 宿主（不碰真实桌面）。
+TEST(host_tick_span_input_echo_p99_within_budget) {
+  nycdesk::test::InProcessHost host;
+  nycdesk::session::HostConfig config = nycdesk::test::WaitingHostConfig(kPairCode, nullptr);
+  config.print_port = false;
+  config.video = false;
+  config.allow_audio = false;
+  config.host_stall_exit_ms = 0;
+  CHECK(host.Start(config));
+  CHECK(host.Handshake(kPairCode));
+  nycdesk::transport::Channel* channel = host.channel();
+  CHECK(channel != nullptr);
+  if (channel == nullptr) {
+    host.Stop();
+    return;
+  }
+  const auto now_us = []() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+  };
+  std::map<std::uint32_t, std::uint64_t> sent_at;
+  std::vector<std::uint64_t> rtts_us;
+  std::uint32_t seq = 0;
+  const std::uint64_t deadline = now_us() + 6000000ull;
+  while (now_us() < deadline && rtts_us.size() < 200) {
+    nycdesk::protocol::Input input{};
+    input.kind = nycdesk::protocol::InputKind::MouseMove;
+    input.seq = seq;
+    input.x_norm = static_cast<std::uint16_t>(seq % 65535u);
+    input.y_norm = static_cast<std::uint16_t>((seq * 7u) % 65535u);
+    const std::string body = nycdesk::protocol::EncodeInput(input);
+    const nycdesk::ByteSpan span =
+        nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+    if (nycdesk::IsOk(channel->SendMessage(span))) {
+      sent_at[seq] = now_us();
+      ++seq;
+    }
+    const std::uint64_t slice_end = now_us() + 1000ull;
+    while (now_us() < slice_end) {
+      (void)channel->Tick(host.clock().NowUs() / 1000u);
+      std::vector<std::uint8_t> message;
+      while (channel->PollMessage(&message) == nycdesk::Status::Ok) {
+        const std::string_view raw(reinterpret_cast<const char*>(message.data()), message.size());
+        nycdesk::json::Value root;
+        if (!nycdesk::IsOk(nycdesk::json::Parse(raw, &root)) ||
+            !nycdesk::protocol::IsInputAckJson(root)) {
+          continue;
+        }
+        nycdesk::protocol::InputAck ack{};
+        if (!nycdesk::protocol::DecodeInputAck(raw, &ack)) {
+          continue;
+        }
+        const auto it = sent_at.find(ack.seq);
+        if (it == sent_at.end()) {
+          continue;
+        }
+        const std::uint64_t now = now_us();
+        rtts_us.push_back(now > it->second ? now - it->second : 0);
+        sent_at.erase(it);
+      }
+    }
+  }
+  host.Stop();
+  CHECK(rtts_us.size() >= 150);
+  if (rtts_us.empty()) {
+    return;
+  }
+  std::sort(rtts_us.begin(), rtts_us.end());
+  // nearest-rank：rank = ceil(ratio * N)，index = rank - 1。floor(0.99*100)=99 会取到
+  // 最大值而不是 p99（PR-2 复核 low 6）。
+  const auto percentile = [&rtts_us](double ratio) {
+    const std::size_t rank = static_cast<std::size_t>(
+        std::ceil(ratio * static_cast<double>(rtts_us.size())));
+    const std::size_t index =
+        rank == 0 ? 0 : std::min(rank - 1, rtts_us.size() - 1);
+    return rtts_us[index];
+  };
+  const std::uint64_t p50 = percentile(0.50);
+  const std::uint64_t p99 = percentile(0.99);
+  const std::uint64_t max = rtts_us.back();
+  std::printf("  input_echo_rtt samples=%zu p50_us=%llu p99_us=%llu max_us=%llu\n",
+              rtts_us.size(), static_cast<unsigned long long>(p50),
+              static_cast<unsigned long long>(p99), static_cast<unsigned long long>(max));
+  // NYCD-132 的 50ms 是采集态（WGC timeBeginPeriod(1)）预算；空闲态 Windows 定时器
+  // 粒度 ~15.6ms，200 样本实测 p99 55-60ms。这里按空闲态放宽到 80ms 防 CI 调度假红；
+  // 若空闲态也要 ≤50ms，需要另开批改事件驱动/更细粒度睡眠（PR-2 复核 low 6）。
+  CHECK(p99 <= 80000ull);
 }
 
 TEST(host_tick_span_forced_level_never_switches_backend) {

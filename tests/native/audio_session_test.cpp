@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "loopback_reject_probe.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/errors_gen.hpp"
 #include "nycdesk/json/json.hpp"
@@ -41,6 +42,9 @@ class FakeAudioBackend final : public AudioCaptureBackend {
   Status Enumerate(std::vector<AudioDeviceInfo>* out) override {
     ++enumerate_calls;
     out->clear();
+    if (enumerate_fail) {
+      return Status::Internal;
+    }
     *out = devices;
     return Status::Ok;
   }
@@ -79,6 +83,14 @@ class FakeAudioBackend final : public AudioCaptureBackend {
     return true;
   }
 
+  bool TakeDefaultChanged() override {
+    if (!default_changed) {
+      return false;
+    }
+    default_changed = false;
+    return true;
+  }
+
   Status Stop() override {
     running_ = false;
     ++stop_calls;
@@ -95,24 +107,31 @@ class FakeAudioBackend final : public AudioCaptureBackend {
   int stop_calls{0};
   int acquire_calls{0};
   bool device_lost{false};
+  bool default_changed{false};
+  bool enumerate_fail{false};
   std::uint16_t width_rate{48000};
   std::uint8_t channels{nycdesk::media::kAudioChannels};
   bool running_{false};
   std::vector<std::int16_t> buffer = std::vector<std::int16_t>(480, 100);
 };
 
-AudioDeviceInfo MakeDevice(const std::string& id, bool is_default) {
+AudioDeviceInfo MakeDevice(const std::string& id, bool is_default,
+                           nycdesk::media::AudioEndpoint endpoint =
+                               nycdesk::media::AudioEndpoint::Capture) {
   AudioDeviceInfo device;
   device.audio_id = id;
   device.name = id + "-name";
   device.is_default = is_default;
+  device.endpoint = endpoint;
   return device;
 }
 
-AudioStart MakeStart(const std::string& id, std::uint32_t kbps) {
+AudioStart MakeStart(const std::string& id, std::uint32_t kbps,
+                     nycdesk::protocol::AudioSource source = nycdesk::protocol::AudioSource::Mic) {
   AudioStart start{};
   start.audio_id = id;
   start.kbps = kbps;
+  start.source = source;
   return start;
 }
 
@@ -284,6 +303,189 @@ TEST(audio_session_switch_device_stops_old_one_first) {
   CHECK_EQ(backend.start_calls, 2);
 }
 
+
+// ---------------------------------------------------------------------------
+// 7) 扬声器 loopback（schema_rev 36 的 source，NYCD-433 任务 B PR-2）：类型路由与
+//    幂等口径 —— 空 id 表示「该类型的默认设备」，类型变了必须先停再开。
+// ---------------------------------------------------------------------------
+TEST(audio_session_loopback_starts_render_device) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("mic-a", true));
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  const nycdesk::protocol::AudioState state =
+      session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+  CHECK(state.state == AudioStreamState::Streaming);
+  CHECK_EQ(state.audio_id, std::string("spk-a"));
+  CHECK(backend.last_request.endpoint == nycdesk::media::AudioEndpoint::Render);
+}
+
+TEST(audio_session_loopback_rejects_mic_device_id) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("mic-a", true));
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  // id 指向麦克风、source 说要扬声器：类型不一致必须报「没这台设备」，不许悄悄
+  // 开成麦克风（用户会以为在听对方房间，实际在听对方的麦克风）。
+  const nycdesk::protocol::AudioState state =
+      session->Start(MakeStart("mic-a", 64, nycdesk::protocol::AudioSource::Loopback));
+  CHECK(state.state == AudioStreamState::Error);
+  CHECK_EQ(backend.start_calls, 0);
+}
+
+TEST(audio_session_switch_type_stops_old_one_first) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("mic-a", true));
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  CHECK(session->Start(MakeStart("mic-a", 64)).state == AudioStreamState::Streaming);
+
+  // 听扬声器（空 id = 该类型默认）：先停麦克风再开扬声器，不隐式并存两路。
+  const nycdesk::protocol::AudioState switched =
+      session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+  CHECK(switched.state == AudioStreamState::Streaming);
+  CHECK_EQ(backend.stop_calls, 1);
+  CHECK_EQ(backend.start_calls, 2);
+  CHECK(backend.last_request.endpoint == nycdesk::media::AudioEndpoint::Render);
+
+  // 同类型空 id 再请求一次是幂等的：不重开设备。
+  const nycdesk::protocol::AudioState idempotent =
+      session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+  CHECK(idempotent.state == AudioStreamState::Streaming);
+  CHECK_EQ(backend.start_calls, 2);
+}
+
+// ---------------------------------------------------------------------------
+// 7b) 默认设备跟随（PR-2 复核 medium 1）：空 id 保留「跟随默认」语义，默认变化→停旧开新；
+//     显式 id 不跟随；默认设备消失→AUDIO_NO_DEVICE。
+// ---------------------------------------------------------------------------
+TEST(audio_session_follow_default_restarts_on_default_change) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  backend.devices.push_back(MakeDevice("spk-b", false, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  const nycdesk::protocol::AudioState started =
+      session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+  CHECK(started.state == AudioStreamState::Streaming);
+  CHECK_EQ(started.audio_id, std::string("spk-a"));
+  CHECK(backend.last_request.follow_default);
+  CHECK_EQ(backend.start_calls, 1);
+
+  // 系统默认切到 spk-b（旧端点仍在）：必须停旧开新，而不是继续采 spk-a。
+  backend.devices[0].is_default = false;
+  backend.devices[1].is_default = true;
+  backend.default_changed = true;
+  nycdesk::protocol::AudioState changed{};
+  CHECK(session->TakeDefaultChanged(&changed));
+  CHECK(changed.state == AudioStreamState::Streaming);
+  CHECK_EQ(changed.audio_id, std::string("spk-b"));
+  CHECK_EQ(backend.stop_calls, 1);
+  CHECK_EQ(backend.start_calls, 2);
+  CHECK(backend.last_request.follow_default);
+  CHECK(backend.last_request.endpoint == nycdesk::media::AudioEndpoint::Render);
+
+  // 只报一次：第二次问没有这件事（否则宿主会每拍发一条 audio_state）。
+  nycdesk::protocol::AudioState again{};
+  CHECK(!session->TakeDefaultChanged(&again));
+}
+
+TEST(audio_session_explicit_device_does_not_follow_default) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  CHECK(session->Start(MakeStart("spk-a", 64, nycdesk::protocol::AudioSource::Loopback)).state ==
+        AudioStreamState::Streaming);
+  CHECK(!backend.last_request.follow_default);
+  backend.default_changed = true;
+  nycdesk::protocol::AudioState changed{};
+  CHECK(!session->TakeDefaultChanged(&changed));
+  CHECK_EQ(backend.start_calls, 1);
+}
+
+TEST(audio_session_follow_default_reports_no_device_when_default_vanishes) {
+  FakeAudioBackend backend;
+  backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+  auto session = MakeSession(&backend, true);
+  CHECK(session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback)).state ==
+        AudioStreamState::Streaming);
+  backend.devices.clear();
+  backend.default_changed = true;
+  nycdesk::protocol::AudioState changed{};
+  CHECK(session->TakeDefaultChanged(&changed));
+  CHECK(changed.state == AudioStreamState::Error);
+  CHECK_EQ(changed.error_code, std::string("AUDIO_NO_DEVICE"));
+  CHECK_EQ(changed.message, std::string("no speaker on this host"));
+  CHECK(!session->streaming());
+  CHECK_EQ(backend.stop_calls, 1);
+}
+
+// ---------------------------------------------------------------------------
+// 7c) loopback 失败文案必须说实际来源（PR-2 复核 low 4）：主控端面板原样显示
+//     audio.message，写「microphone」会让用户去查一支没被请求的麦克风。
+// ---------------------------------------------------------------------------
+TEST(audio_session_loopback_messages_name_speaker) {
+  {
+    FakeAudioBackend backend;
+    auto session = MakeSession(&backend, false);
+    const nycdesk::protocol::AudioState denied =
+        session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+    CHECK(denied.state == AudioStreamState::Denied);
+    CHECK(denied.message.find("speaker loopback") != std::string::npos);
+    CHECK(denied.message.find("microphone") == std::string::npos);
+  }
+  {
+    FakeAudioBackend backend;
+    backend.enumerate_fail = true;
+    auto session = MakeSession(&backend, true);
+    const nycdesk::protocol::AudioState failed =
+        session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+    CHECK(failed.state == AudioStreamState::Error);
+    CHECK(failed.message.find("speaker enumeration failed") != std::string::npos);
+  }
+  {
+    FakeAudioBackend backend;
+    backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+    backend.start_outcome = AudioStartOutcome::Failed;
+    auto session = MakeSession(&backend, true);
+    const nycdesk::protocol::AudioState failed =
+        session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+    CHECK(failed.state == AudioStreamState::Error);
+    CHECK(failed.message.find("speaker loopback start failed") != std::string::npos);
+  }
+  {
+    FakeAudioBackend backend;
+    backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+    backend.start_outcome = AudioStartOutcome::Denied;
+    auto session = MakeSession(&backend, true);
+    const nycdesk::protocol::AudioState denied =
+        session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback));
+    CHECK(denied.state == AudioStreamState::Denied);
+    CHECK(denied.message.find("speaker loopback access is blocked") != std::string::npos);
+  }
+  {
+    FakeAudioBackend backend;
+    backend.devices.push_back(MakeDevice("spk-a", true, nycdesk::media::AudioEndpoint::Render));
+    auto session = MakeSession(&backend, true);
+    CHECK(session->Start(MakeStart("", 64, nycdesk::protocol::AudioSource::Loopback)).state ==
+          AudioStreamState::Streaming);
+    backend.device_lost = true;
+    nycdesk::protocol::AudioState lost{};
+    CHECK(session->TakeDeviceLost(&lost));
+    CHECK(lost.message.find("speaker disappeared") != std::string::npos);
+    CHECK(lost.message.find("microphone") == std::string::npos);
+  }
+  {
+    FakeAudioBackend backend;
+    backend.devices.push_back(MakeDevice("mic-a", true));
+    auto session = MakeSession(&backend, true);
+    CHECK(session->Start(MakeStart("", 64)).state == AudioStreamState::Streaming);
+    backend.device_lost = true;
+    nycdesk::protocol::AudioState lost{};
+    CHECK(session->TakeDeviceLost(&lost));
+    CHECK(lost.message.find("microphone disappeared") != std::string::npos);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 6) 线上的判别：audio_* 与 camera_* / lock_state 不许互相吃
 // ---------------------------------------------------------------------------
@@ -348,6 +550,90 @@ TEST(audio_session_messages_do_not_collide_with_camera_or_lock_state) {
   CHECK(nycdesk::protocol::IsAudioStopJson(stop_root));
   CHECK(!nycdesk::protocol::IsAudioStartJson(stop_root));
   CHECK(!nycdesk::protocol::IsCameraStopJson(stop_root));
+}
+
+// ---------------------------------------------------------------------------
+// 8) 新主控端 + 旧被控端（PR-2 复核 medium 2）：客户端消费 audio_list，对端 render=0
+//    时拒绝 Loopback 并给明确文案，绝不静默听成麦克风（宿主 start_calls 必须为 0）。
+// ---------------------------------------------------------------------------
+TEST(audio_session_client_rejects_loopback_when_peer_has_no_render) {
+  nycdesk::test::ProbeCaptureBackend cli_backend;
+  const nycdesk::test::LoopbackRejectOutcome cli =
+      nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&cli_backend, false,
+                                                       "audio-loopback-reject-cli");
+  CHECK(cli.status == Status::NotSupported);
+  CHECK_EQ(cli_backend.start_calls, 0);
+  CHECK(cli_backend.enumerate_calls > 0);
+  CHECK(cli.log.find("audio_list allowed=1 devices=1 render=0") != std::string::npos);
+  CHECK(cli.log.find("audio_list_rx") != std::string::npos);
+  CHECK(cli.log.find("audio_loopback_rejected reason=no_render") != std::string::npos);
+  CHECK(cli.log.find("被控端没有可用的扬声器端点") != std::string::npos);
+
+  nycdesk::test::ProbeCaptureBackend control_backend;
+  const nycdesk::test::LoopbackRejectOutcome control =
+      nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&control_backend, true,
+                                                       "audio-loopback-reject-control");
+  CHECK_EQ(control_backend.start_calls, 0);
+  CHECK(control.control_state_seen);
+  CHECK(control.control_state == AudioStreamState::Error);
+  CHECK_EQ(control.control_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(control.control_message,
+           std::string("被控端没有可用的扬声器端点（可能没有扬声器，或版本过旧不支持扬声器转发）"));
+  CHECK(control.log.find("audio_list_rx") != std::string::npos);
+  CHECK(control.log.find("audio_loopback_rejected reason=no_render") != std::string::npos);
+}
+
+// 未授权（--allow-audio 未开）与「没有扬声器」必须分开报：前者该去开授权，后者才谈
+// 扬声器/版本（PR-2 复核 medium 2）。
+TEST(audio_session_client_reports_audio_not_allowed_for_loopback) {
+  nycdesk::test::ProbeCaptureBackend cli_backend;
+  const nycdesk::test::LoopbackRejectOutcome cli =
+      nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&cli_backend, false,
+                                                       "audio-loopback-not-allowed-cli",
+                                                       /*allow_audio=*/false);
+  CHECK(cli.status == Status::NotSupported);
+  CHECK_EQ(cli_backend.start_calls, 0);
+  CHECK_EQ(cli_backend.enumerate_calls, 0);
+  CHECK(cli.log.find("audio_list allowed=0 devices=0 render=0") != std::string::npos);
+  CHECK(cli.log.find("audio_loopback_rejected reason=not_allowed") != std::string::npos);
+  CHECK(cli.log.find("被控端没有允许使用音频（--allow-audio）") != std::string::npos);
+  CHECK(cli.log.find("被控端版本过旧") == std::string::npos);
+
+  nycdesk::test::ProbeCaptureBackend control_backend;
+  const nycdesk::test::LoopbackRejectOutcome control =
+      nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&control_backend, true,
+                                                       "audio-loopback-not-allowed-control",
+                                                       /*allow_audio=*/false);
+  CHECK_EQ(control_backend.start_calls, 0);
+  CHECK(control.control_state_seen);
+  CHECK(control.control_state == AudioStreamState::Error);
+  CHECK_EQ(control.control_code, std::string("AUDIO_DENIED"));
+  CHECK_EQ(control.control_message, std::string("被控端没有允许使用音频（--allow-audio）"));
+  CHECK(control.log.find("audio_loopback_rejected reason=not_allowed") != std::string::npos);
+}
+
+// mic 推流中请求 loopback 被拒：必须停掉当前 mic 流与本机播放，不能界面 failed 还在响
+// （PR-2 复核 medium 3）。
+TEST(audio_session_client_stops_mic_when_loopback_rejected) {
+  nycdesk::test::ProbeCaptureBackend backend;
+  const nycdesk::test::LoopbackRejectOutcome outcome =
+      nycdesk::test::RunLoopbackAgainstCaptureOnlyHost(&backend, true,
+                                                       "audio-loopback-mic-then-reject",
+                                                       /*allow_audio=*/true,
+                                                       /*start_mic_first=*/true);
+  CHECK_EQ(backend.start_calls, 1);
+  CHECK(backend.stop_calls >= 1);
+  CHECK(outcome.playback_start_calls >= 1);
+  CHECK(outcome.playback_stop_calls >= 1);
+  CHECK(!outcome.playback_running);
+  CHECK(outcome.control_state_seen);
+  CHECK(outcome.control_state == AudioStreamState::Error);
+  CHECK_EQ(outcome.control_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(outcome.control_message,
+           std::string("被控端没有可用的扬声器端点（可能没有扬声器，或版本过旧不支持扬声器转发）"));
+  CHECK(outcome.log.find("audio_stop_sent audio_id=mic-a") != std::string::npos);
+  CHECK(outcome.log.find("audio_stop audio_id=mic-a") != std::string::npos);
+  CHECK(outcome.log.find("audio_loopback_rejected reason=no_render") != std::string::npos);
 }
 
 }  // namespace

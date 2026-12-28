@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "nycdesk/common/clock.hpp"
 #include "byte_pattern.hpp"
 #include "file_channel_client_support.hpp"
 #include "file_io.hpp"
@@ -26,13 +27,14 @@
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "stdout_capture.hpp"
+#include "nycdesk/session/file_manager.hpp"
 
 namespace {
 
-namespace fs = std::filesystem;
+namespace fsys = std::filesystem;
 
-using nycdesk::IsOk;
 using nycdesk::Status;
+using nycdesk::IsOk;
 using nycdesk::protocol::FileChannel;
 using nycdesk::session::FileChannelClient;
 using nycdesk::session::HostConfig;
@@ -58,14 +60,14 @@ constexpr const char* kPairCode = "360360";
 TEST(host_send_file_completes_via_file_channel) {
   ScratchDirectory dir("host-send-file-fc");
   CHECK(dir.ok);
-  const fs::path source = dir.root / "payload.bin";
+  const fsys::path source = dir.root / "payload.bin";
   const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(256u * 1024u, 0x5A);
   nycdesk_test::WriteBytes(source, bytes);
-  const fs::path host_recv = dir.root / "host-recv";
-  const fs::path client_recv = dir.root / "client-recv";
+  const fsys::path host_recv = dir.root / "host-recv";
+  const fsys::path client_recv = dir.root / "client-recv";
   std::error_code error;
-  fs::create_directories(host_recv, error);
-  fs::create_directories(client_recv, error);
+  fsys::create_directories(host_recv, error);
+  fsys::create_directories(client_recv, error);
 
   HostConfig config;
   config.require_code = kPairCode;
@@ -117,11 +119,11 @@ TEST(host_send_file_completes_via_file_channel) {
                 return file_client.connected();
               },
               5000);
-          const fs::path received_path = client_recv / "payload.bin";
+          const fsys::path received_path = client_recv / "payload.bin";
           received = WaitUntil(
               [&]() {
                 (void)session.Pump();
-                return fs::exists(received_path);
+                return fsys::exists(received_path);
               },
               10000);
           if (received) {
@@ -160,11 +162,11 @@ TEST(host_send_file_completes_via_file_channel) {
 TEST(host_serve_file_channel_ends_session_and_reissues_token) {
   ScratchDirectory dir("host-serve-file-channel");
   CHECK(dir.ok);
-  const fs::path host_recv = dir.root / "host_recv";
-  const fs::path client_recv = dir.root / "client_recv";
+  const fsys::path host_recv = dir.root / "host_recv";
+  const fsys::path client_recv = dir.root / "client_recv";
   std::error_code error;
-  fs::create_directories(host_recv, error);
-  fs::create_directories(client_recv, error);
+  fsys::create_directories(host_recv, error);
+  fsys::create_directories(client_recv, error);
 
   const std::uint16_t port = nycdesk::test::ReserveFreePort();
   CHECK(port != 0);
@@ -225,4 +227,115 @@ TEST(host_serve_file_channel_ends_session_and_reissues_token) {
   stop.store(true);
   host.join();
   CHECK_EQ(host_status.load(), Status::Ok);
+}
+
+// PR-2 复核 medium 3：空闲睡眠把宿主循环拉到 ~15.6ms 一拍，而 PumpCopy 每拍只给 2ms
+// 预算 → 复制占空比 ~12.8%。这里用真宿主 + 真会话复制 32MiB，并与同机同预算的紧循环
+// 基线比较：修复后宿主复制约 2x 基线（会话循环开销），修复前约 8x 慢，必红。
+TEST(host_file_copy_throughput_not_starved_by_idle_sleep) {
+  ScratchDirectory dir("host-copy-throughput");
+  CHECK(dir.ok);
+  const std::uint64_t kCopyBytes = 32ull * 1024ull * 1024ull;
+  const fsys::path source = dir.root / "big.bin";
+  const std::vector<std::uint8_t> bytes = nycdesk_test::BytePattern(kCopyBytes, 0x3C);
+  nycdesk_test::WriteBytes(source, bytes);
+  const fsys::path dest = dir.root / "dest";
+  const fsys::path baseline_dest = dir.root / "dest-baseline";
+  std::error_code error;
+  fsys::create_directories(dest, error);
+  fsys::create_directories(baseline_dest, error);
+
+  // 基线：同一个 FileManager、同一条 PumpCopy（每拍 2ms 预算），只是没有会话循环与睡眠。
+  nycdesk::session::FileManager baseline(dir.utf8(), true);
+  nycdesk::protocol::FileCopyStart base_request{};
+  base_request.copy_id = "baseline";
+  base_request.sources = {"big.bin"};
+  base_request.dest_dir = "dest-baseline";
+  base_request.recursive = false;
+  base_request.conflict = nycdesk::protocol::FileConflictPolicy::Overwrite;
+  nycdesk::protocol::FileCopyStart base_response{};
+  CHECK(baseline.OnCopyStart(base_request, &base_response));
+  CHECK(base_response.ok);
+  bool base_done = false;
+  std::uint64_t base_now_ms = 0;
+  const std::uint64_t base_started_us = nycdesk::MonotonicUs();
+  for (int round = 0; round < 200000 && baseline.copy_active(); ++round) {
+    base_now_ms += 1;
+    baseline.PumpCopy(
+        base_now_ms, 2000,
+        [](const nycdesk::protocol::FileCopyProgress&) {},
+        [&base_done](const nycdesk::protocol::FileCopyDone&) { base_done = true; });
+  }
+  const std::uint64_t base_elapsed_us = nycdesk::MonotonicUs() - base_started_us;
+  CHECK(base_done);
+  CHECK(!baseline.copy_active());
+  CHECK(fsys::exists(baseline_dest / "big.bin"));
+  CHECK_EQ(fsys::file_size(baseline_dest / "big.bin"), kCopyBytes);
+
+  HostConfig config;
+  config.require_code = kPairCode;
+  config.echo_only = true;
+  config.allow_file_transfer = true;
+  config.file_browse_root = dir.utf8();
+  config.file_recv_dir = (dir.root / "recv").u8string();
+  config.file_port = 0;
+  config.host_stall_exit_ms = 0;
+  InProcessHost host;
+  CHECK(host.Start(config));
+  CHECK(host.Handshake(kPairCode));
+  PeerSessionConfig client_config;
+  client_config.local_role = nycdesk::protocol::Role::Client;
+  client_config.auto_active = true;
+  PeerSession session(*host.channel(), host.clock(), client_config);
+  bool accepted = false;
+  bool done = false;
+  nycdesk::protocol::FileCopyDone done_msg{};
+  session.SetFileCopyStartResponseHandler([&](const nycdesk::protocol::FileCopyStart& response) {
+    accepted = response.ok;
+  });
+  session.SetFileCopyDoneHandler([&](const nycdesk::protocol::FileCopyDone& value) {
+    done_msg = value;
+    done = true;
+  });
+  nycdesk::protocol::FileCopyStart request{};
+  request.copy_id = "copy-big";
+  request.sources = {"big.bin"};
+  request.dest_dir = "dest";
+  request.recursive = false;
+  request.conflict = nycdesk::protocol::FileConflictPolicy::Overwrite;
+  const std::uint64_t host_started_us = nycdesk::MonotonicUs();
+  CHECK(IsOk(session.SendFileCopyStart(request)));
+  const bool finished = WaitUntil(
+      [&]() {
+        (void)session.Pump();
+        return done;
+      },
+      30000);
+  const std::uint64_t host_elapsed_us = nycdesk::MonotonicUs() - host_started_us;
+  host.Stop();
+
+  CHECK(finished);
+  CHECK(accepted);
+  CHECK(done);
+  CHECK(done_msg.ok);
+  CHECK_EQ(done_msg.bytes_done, kCopyBytes);
+  const fsys::path copied = dest / "big.bin";
+  CHECK(fsys::exists(copied));
+  CHECK_EQ(fsys::file_size(copied), kCopyBytes);
+  CHECK(nycdesk_test::ReadBytes(copied) == bytes);
+
+  const double base_mb_s = static_cast<double>(kCopyBytes) / (1024.0 * 1024.0) /
+                           (static_cast<double>(base_elapsed_us) / 1e6);
+  const double host_mb_s = static_cast<double>(kCopyBytes) / (1024.0 * 1024.0) /
+                           (static_cast<double>(host_elapsed_us) / 1e6);
+  std::printf(
+      "  copy_throughput bytes=%llu baseline_ms=%.1f baseline_mb_s=%.1f host_ms=%.1f "
+      "host_mb_s=%.1f\n",
+      static_cast<unsigned long long>(kCopyBytes),
+      static_cast<double>(base_elapsed_us) / 1000.0, base_mb_s,
+      static_cast<double>(host_elapsed_us) / 1000.0, host_mb_s);
+  // 宿主复制不许被空闲睡眠压到 ~12.8% 占空比：相对同机同预算的紧循环基线，
+  // 修复后实测 ~2x（会话循环本身的开销），修复前 ~8x。阈值取 4x + 50ms：
+  // 修复后留 ~3x 余量，修复前必红（实测 176-190ms vs 阈值 131-148ms）。
+  CHECK(host_elapsed_us <= base_elapsed_us * 4 + 50000ull);
 }

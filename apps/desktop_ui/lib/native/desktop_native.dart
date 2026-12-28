@@ -420,7 +420,10 @@ abstract class AudioChannel {
   /// 现在能不能开声音（常驻会话 + 本构建有播放后端）。
   bool get audioAvailable;
 
-  int audioStart({String audioId = '', int kbps = 0});
+  /// [source]：0 = 麦克风（既有语义）；1 = 扬声器 loopback（PR-2）。非 0 且 DLL 没有
+  /// `nycdesk_audio_start_ex` 时返回 Unsupported——绝不退回普通 start（那会把
+  /// 「听扬声器」悄悄开成默认麦克风）。
+  int audioStart({String audioId = '', int kbps = 0, int source = 0});
   int audioStop();
 
   /// 状态快照；null = 老 DLL 没有这条导出。
@@ -666,8 +669,8 @@ class FfiDesktopNative
   bool get audioAvailable => audioSupported && _ffi.audioAvailable(_instance) != 0;
 
   @override
-  int audioStart({String audioId = '', int kbps = 0}) =>
-      _ffi.audioStart(_instance, audioId: audioId, kbps: kbps);
+  int audioStart({String audioId = '', int kbps = 0, int source = 0}) =>
+      _ffi.audioStart(_instance, audioId: audioId, kbps: kbps, source: source);
 
   @override
   int audioStop() => _ffi.audioStop(_instance);

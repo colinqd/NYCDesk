@@ -152,7 +152,8 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(controller.state, AudioState.denied);
-    expect(controller.message, contains('被控端没有允许使用麦克风'));
+    expect(controller.message, contains('被控端没有允许使用音频'));
+    expect(controller.message, isNot(contains('被控端没有允许使用麦克风')));
     expect(controller.message, contains('--allow-audio'));
   });
 
@@ -171,6 +172,16 @@ void main() {
     final String busy = controller.message ?? '';
     expect(busy, contains('独占'));
     expect(busy, isNot(noDevice));
+  });
+
+  test('CAPABILITY_UNSUPPORTED 文案中性：不把被控端旧说成本机不支持', () {
+    final String text = audioErrorText(
+      nycdeskAudioErrUnsupported,
+      '被控端没有可用的扬声器端点（可能没有扬声器，或版本过旧不支持扬声器转发）',
+    );
+    expect(text, contains('当前环境不支持这个音频功能'));
+    expect(text, isNot(contains('本版本不支持在本机播放声音')));
+    expect(text, contains('被控端没有可用的扬声器端点'));
   });
 
   testWidgets('工具条静音入口：点一下只进入等待，回包后才改状态', (WidgetTester tester) async {

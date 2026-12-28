@@ -477,6 +477,8 @@ set(NYCDESK_TEST_SUITES
     host_punch_relay_race
     # 麦克风会话状态机（schema_rev 24）：用例名前缀即过滤词。
     audio_session
+    # 宿主文件复制吞吐（PR-2 复核 medium 3）：用例名前缀即过滤词，拼错 = 一条都没跑。
+    host_file_copy
     # 被控端外放静音（schema_rev 29）：用例名前缀即过滤词，拼错 = 一条都没跑。
     host_mute
     # 主控端播放（schema_rev 29）：抖动缓冲与状态机各一条 ctest。

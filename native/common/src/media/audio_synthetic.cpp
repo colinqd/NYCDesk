@@ -36,6 +36,8 @@ class SyntheticAudioCaptureBackend final : public AudioCaptureBackend {
                                Clock* clock)
       : audio_id_(std::move(audio_id)),
         name_(std::move(name)),
+        render_audio_id_(audio_id_ + ":render"),
+        render_name_(name_ + " (render)"),
         is_default_(is_default),
         clock_(clock) {
     buffer_.assign(static_cast<std::size_t>(kAudioBlockFrames) * kMaxBlocksPerAcquire, 0);
@@ -46,11 +48,21 @@ class SyntheticAudioCaptureBackend final : public AudioCaptureBackend {
       return Status::InvalidArgument;
     }
     out->clear();
-    AudioDeviceInfo info{};
-    info.audio_id = audio_id_;
-    info.name = name_;
-    info.is_default = is_default_;
-    out->push_back(std::move(info));
+    // 两台各挂一类端点（PR-2，NYCD-433）：synthetic-mic（Capture）与
+    // synthetic-speaker（Render）——「听扬声器」的 synthetic 端到端判据走后者，
+    // 波形同源（同一只 440 Hz 振荡器），让 wire 路径与真实 loopback 同构。
+    AudioDeviceInfo mic{};
+    mic.audio_id = audio_id_;
+    mic.name = name_;
+    mic.is_default = is_default_;
+    mic.endpoint = AudioEndpoint::Capture;
+    out->push_back(std::move(mic));
+    AudioDeviceInfo speaker{};
+    speaker.audio_id = render_audio_id_;
+    speaker.name = render_name_;
+    speaker.is_default = is_default_;
+    speaker.endpoint = AudioEndpoint::Render;
+    out->push_back(std::move(speaker));
     return Status::Ok;
   }
 
@@ -59,10 +71,12 @@ class SyntheticAudioCaptureBackend final : public AudioCaptureBackend {
     if (!BeginAudioStart(actual_sample_rate, actual_channels, outcome)) {
       return Status::InvalidArgument;
     }
-    if (running_) {
-      (void)Stop();
-    }
-    if (!request.audio_id.empty() && request.audio_id != audio_id_) {
+    // 端点类型决定这台合成设备是谁：类型与 id 必须一致，与真实后端同一套纪律。
+    // 无条件重启：synthetic 的 Stop/Start 幂等且代价为零（会话层换设备前也已 Stop）。
+    (void)Stop();
+    const std::string& expected_id =
+        request.endpoint == AudioEndpoint::Render ? render_audio_id_ : audio_id_;
+    if (!request.audio_id.empty() && request.audio_id != expected_id) {
       // 与真实后端一致：指定了一台不存在的设备就如实报「没这台设备」，不退回默认设备。
       *outcome = AudioStartOutcome::NoDevice;
       return Status::Ok;
@@ -70,6 +84,7 @@ class SyntheticAudioCaptureBackend final : public AudioCaptureBackend {
     *actual_sample_rate = kAudioSampleRate;
     *actual_channels = kAudioChannels;
     *outcome = AudioStartOutcome::Started;
+    active_id_ = expected_id;
     running_ = true;
     phase_ = 0.0;
     block_index_ = 0;
@@ -135,9 +150,14 @@ class SyntheticAudioCaptureBackend final : public AudioCaptureBackend {
  private:
   std::string audio_id_;
   std::string name_;
+  // 合成扬声器（Render 端点）：id/name 独立派生，波形与麦克风同源。
+  std::string render_audio_id_;
+  std::string render_name_;
   bool is_default_{false};
   Clock* clock_{nullptr};
   bool running_{false};
+  // 本次推流用的是哪台合成设备（mic / speaker 之一）。
+  std::string active_id_;
   std::vector<std::int16_t> buffer_;
   std::uint64_t next_block_us_{0};
   std::uint64_t block_index_{0};

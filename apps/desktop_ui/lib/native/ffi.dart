@@ -603,6 +603,8 @@ typedef _VideoEnableNative = Int32 Function(Pointer<Void>, Int32, Pointer<Utf8>)
 typedef _VideoEnableDart = int Function(Pointer<Void>, int, Pointer<Utf8>);
 typedef _AudioStartNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32);
 typedef _AudioStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int);
+typedef _AudioStartExNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32, Int32);
+typedef _AudioStartExDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
 
 typedef _AudioStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskAudioStatus>);
 typedef _AudioStatusDart = int Function(Pointer<Void>, Pointer<NycdeskAudioStatus>);
@@ -810,6 +812,37 @@ int clampedOutputLength(int reported, int capacity) {
   return reported > capacity ? capacity : reported;
 }
 
+/// source 路由与缺符号拒绝的唯一实现（PR-2 复核 low 7）。
+///
+/// 抽成独立函数是为了让 Dart 单测能直接注入两条绑定：source != 0（听扬声器）必须走
+/// `nycdesk_audio_start_ex`，老 DLL 没有 `_ex` 时返回 Unsupported，绝不退回普通
+/// `nycdesk_audio_start`（那会把「听扬声器」悄悄开成默认麦克风）。
+int audioStartWithBindings({
+  required int Function(Pointer<Void>, Pointer<Utf8>, int)? start,
+  required int Function(Pointer<Void>, Pointer<Utf8>, int, int)? startEx,
+  required Pointer<Void> instance,
+  required String audioId,
+  required int kbps,
+  int source = 0,
+}) {
+  if (source != 0) {
+    if (startEx == null) {
+      return nycdeskErrUnsupported;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
+      return startEx(instance, id, kbps, source);
+    });
+  }
+  if (start == null) {
+    return nycdeskErrUnsupported;
+  }
+  return using((Arena arena) {
+    final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
+    return start(instance, id, kbps);
+  });
+}
+
 /// 一层 Dart 类，方法名与 C 函数一一对应（去掉 `nycdesk_` 前缀）。
 class NycdeskFfi {
   NycdeskFfi(DynamicLibrary library) : _library = library {
@@ -914,6 +947,7 @@ class NycdeskFfi {
   // v1.22 声音与静音；老 DLL 没有这些导出 → null（界面不显示入口）。
   _Int32InstanceDart? _audioAvailable;
   _AudioStartDart? _audioStart;
+  _AudioStartExDart? _audioStartEx;
   _VideoEnableDart? _videoEnable;
   _Int32InstanceDart? _audioStop;
   _AudioStatusDart? _audioStatus;
@@ -1178,6 +1212,15 @@ class NycdeskFfi {
       _hostAudioSetMute = null;
       _hostAudioStatus = null;
       _hostAudioMessage = null;
+    }
+    // v1.30 扬声器 loopback（PR-2，NYCD-433）：**单独一组 try**（同一条教训）。
+    // _ex 缺符号 = 老 DLL：绑定只显示麦克风设备，不显示「听扬声器」入口。
+    _audioStartEx = null;
+    try {
+      _audioStartEx = _library
+          .lookupFunction<_AudioStartExNative, _AudioStartExDart>('nycdesk_audio_start_ex');
+    } on Object {
+      _audioStartEx = null;
     }
     // v1.29 画面开关（schema_rev 36，NYCD-433 任务 B）：**单独一组 try** —— v1.28 的
     // 教训（本文件 transfer v1.28 组的注释）：同一个 try 里缺一个符号会整组作废。
@@ -1841,15 +1884,18 @@ class NycdeskFfi {
     return bind == null ? 0 : bind(instance);
   }
 
-  int audioStart(Pointer<Void> instance, {required String audioId, required int kbps}) {
-    final _AudioStartDart? bind = _audioStart;
-    if (bind == null) {
-      return nycdeskErrUnsupported;
-    }
-    return using((Arena arena) {
-      final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
-      return bind(instance, id, kbps);
-    });
+  bool get supportsAudioSource => _audioStartEx != null;
+
+  int audioStart(Pointer<Void> instance,
+      {required String audioId, required int kbps, int source = 0}) {
+    return audioStartWithBindings(
+      start: _audioStart,
+      startEx: _audioStartEx,
+      instance: instance,
+      audioId: audioId,
+      kbps: kbps,
+      source: source,
+    );
   }
 
   int audioStop(Pointer<Void> instance) {

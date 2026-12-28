@@ -146,12 +146,15 @@ int main() {
   //   v1.29 / schema_rev 36：nycdesk_video_enable(instance, enabled, detail)（画面开关，
   //                          NYCD-433 任务 B）；绑定侧 lookup 单独一组 try，缺符号只影响
   //                          画面开关，声音/静音不受牵连
+  //   v1.30 / schema_rev 36：nycdesk_audio_start_ex(instance, audio_id, kbps, source)
+  //                          （扬声器 loopback，PR-2）；新增导出而非改旧签名——老 DLL
+  //                          有同名导出没法用符号缺失探测，_ex 缺符号时只显示麦克风
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x0001001D);
+  CHECK(NYCDESK_FFI_ABI == 0x0001001E);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.29.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.30.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：
@@ -317,6 +320,17 @@ int main() {
     // 说明文字在没有状态时是空串，不是野指针。
     const char* message = nycdesk_camera_message(instance);
     CHECK(message != nullptr && message[0] == '\0');
+  }
+
+  // 7c) v1.30 扬声器 loopback 入口（PR-2 复核 low 7）：符号必须真的导出，参数校验与
+  //     「没有常驻会话」两条拒绝要分得开。source 只接受 0/1，越界是调用方参数错；
+  //     没有会话时是状态问题（UNSUPPORTED），不是假装入队成功。
+  {
+    CHECK(nycdesk_audio_start_ex(nullptr, "", 0, 0) == NYCDESK_ERR_NO_INSTANCE);
+    CHECK(nycdesk_audio_start_ex(instance, "", 0, 2) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_audio_start_ex(instance, "", -1, 0) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_audio_start_ex(instance, "", 0, 1) == NYCDESK_ERR_UNSUPPORTED);
+    CHECK(nycdesk_audio_start_ex(instance, "spk-a", 128, 1) == NYCDESK_ERR_UNSUPPORTED);
   }
 
   // 8) 纹理释放后不再有帧事件，模拟帧源也必须报 NOT_FOUND 而不是野指针。

@@ -169,7 +169,8 @@ void PrintUsage() {
       "  --video-off-at <sec>   会话开始第 N 秒发 session.video_enable off（0 = 不发；\n"
       "                         NYCD-433 任务 B 真机判据用）\n"
       "  --video-on-again-at <sec> 第 N 秒再发 on 恢复（须与 --video-off-at 搭配且晚于它）\n"
-      "  --max-recv-kbps <kbps> 弱网复现：按这个速率读 socket（真回压；0 = 不限，默认 0）\n"
+      "  --audio-loopback       听被控端扬声器：发 audio_start(source=Loopback)，并按\n"
+      "                         stats-interval 打一行 audio_rx（synthetic 端到端判据用）\n"      "  --max-recv-kbps <kbps> 弱网复现：按这个速率读 socket（真回压；0 = 不限，默认 0）\n"
       "  --no-video-feedback    不发 video_feedback（模拟老客户端：被控端回落固定码率）\n"
       "  --camera               请求被控端打开摄像头（第二路流 stream_id=1）\n"
       "  --camera-id <id>       指定设备（不给 = 被控端选第一台）\n"
@@ -744,6 +745,8 @@ int main(int argc, char** argv) {
   config.endpoint.port = 0;
   InputMode input_mode;
   bool keyframe_selftest = false;
+  // 听被控端扬声器（PR-2 判据）：见 ClientConfig.audio_loopback。
+  bool audio_loopback = false;
   char signaling_host[64] = {0};
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
@@ -915,6 +918,10 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--keyframe-selftest") == 0) {
       keyframe_selftest = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--audio-loopback") == 0) {
+      audio_loopback = true;
       continue;
     }
     if (std::strcmp(flag, "--frames") == 0 && index + 1 < argc) {
@@ -1571,6 +1578,7 @@ int main(int argc, char** argv) {
       }
     });
   }
+  config.audio_loopback = audio_loopback;
   config.cursor_client = &cursor_client;
   auto run_session = [&]() -> Status {
     configure_udp_punch();

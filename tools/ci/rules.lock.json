@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e86444bc1a38f423",
-          "value": 30796,
-          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "25934f300ee89d88",
+          "value": 30954,
+          "why": "PR-2 三轮复核修复后 dup 基线刷新：dup 30564 / cap 30954 / 余量 390，input_digest 008201d1d1a7；win_media 16679/16750（未变）"
         },
         "abs_headroom": {
-          "digest": "0fecf9247f3ddc84",
-          "value": 156,
-          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "48a1a756f2d83f1d",
+          "value": 390,
+          "why": "PR-2 三轮复核修复后 dup 基线刷新：dup 30564 / cap 30954 / 余量 390，input_digest 008201d1d1a7；win_media 16679/16750（未变）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "86b6b690d8ede508",
-          "value": 30640,
-          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "9fa06660854a3928",
+          "value": 30564,
+          "why": "PR-2 复核二轮修复后 dup 基线刷新：dup 30564 / cap 30952 / 余量 388，input_digest 01e49f954719；win_media 16679/16750（+111 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
         },
         "files": {
-          "digest": "57c03210be824f7a",
-          "value": 1448,
-          "why": "rebase 到 #225（NYCD-441）后重测：dup baseline 随任务 B 分支最终树刷新；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "afd7745eb5969016",
+          "value": 1449,
+          "why": "PR-2 复核修复后 dup 基线刷新：dup 30632 / cap 30920 / 余量 288（上批 184 回升），input_digest 51b346199e49；win_media 16678/16750（+110 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "a0a57576d803211b",
-          "value": "ca4eb10ad35cc73e74354fd84d09d7af82a914234e70c4cec9aed3188c9cf6ed",
-          "why": "合并前基线收口（443 建议）：在 head 9618f8b88 上重签 dup 基线与 rules.lock——上一个测试提交改了 input_digest；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "7bfdc4bea7f2a669",
+          "value": "008201d1d1a75e6684f02a2eed3a5f0952409bc05c3f8e540849885213918d93",
+          "why": "PR-2 三轮复核修复后 dup 基线刷新：dup 30564 / cap 30954 / 余量 390，input_digest 008201d1d1a7；win_media 16679/16750（未变）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "55dc3a1917ef0c04",
-          "value": 2053090,
-          "why": "合并前基线收口（443 建议）：在 head 9618f8b88 上重签 dup 基线与 rules.lock——上一个测试提交改了 input_digest；schema_rev_max 36 随 schema 走，质量阈值未动"
+          "digest": "3e8a043791cdec2d",
+          "value": 2063589,
+          "why": "PR-2 三轮复核修复后 dup 基线刷新：dup 30564 / cap 30954 / 余量 390，input_digest 008201d1d1a7；win_media 16679/16750（未变）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -346,9 +346,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.platform_loc_budget.native/win_media": {
-          "digest": "29b7815b06182c40",
-          "value": 16600,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "bec29f1e78200107",
+          "value": 16750,
+          "why": "NYCD-433 PR-2 扬声器 loopback：boundary.platform_loc_budget native/win_media 16600 -> 16750（改前 16524/16600，本批 audio_wasapi.cpp 新增 93 行平台 API 胶水；拍板 2026-12-27，同 PR 抬 cap 已预授权）"
         },
         "boundary.platform_max_loc": {
           "digest": "d0c15345f88c852c",

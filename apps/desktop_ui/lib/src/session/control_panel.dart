@@ -738,7 +738,7 @@ class _ControlPanelState extends State<ControlPanel> {
                       AudioState.off => '听被控端的麦克风',
                       AudioState.starting => '正在打开：等被控端回报音频状态…',
                       AudioState.on => '正在听被控端麦克风（关闭即停止）',
-                      AudioState.denied => '被控端没有允许使用麦克风',
+                      AudioState.denied => '被控端没有允许使用音频',
                       AudioState.failed => '声音打不开，可以再试一次',
                     };
               final String? message = audio.message;
