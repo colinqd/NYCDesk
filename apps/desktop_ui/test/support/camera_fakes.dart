@@ -99,7 +99,8 @@ class FakeCameraChannel implements CameraChannel {
   void releaseCameraTexture() => texturesReleased++;
 
   /// 模拟对端回报一条状态。
-  void emitState(int state, {String message = '', int width = 640, int height = 480, int fps = 15}) {
+  void emitState(int state,
+      {String message = '', int width = 640, int height = 480, int fps = 15, bool occluded = false}) {
     _message = message;
     _states.add(CameraStateEvent(
       state: state,
@@ -107,6 +108,7 @@ class FakeCameraChannel implements CameraChannel {
       width: width,
       height: height,
       fps: fps,
+      occluded: occluded,
     ));
   }
 
@@ -147,7 +149,7 @@ class RecordingTextureRegistrar implements NativeTextureRegistrar {
 }
 
 /// 界面层用的假网关：只记调用次数与决定结局（成功 / 对方拒绝 / 一般失败）。
-class FakeCameraGateway implements CameraGateway, CameraTextureSource {
+class FakeCameraGateway implements CameraGateway, CameraTextureSource, CameraOcclusionSource {
   FakeCameraGateway({this.available = true, this.deny = false, this.fail = false});
 
   @override
@@ -165,9 +167,13 @@ class FakeCameraGateway implements CameraGateway, CameraTextureSource {
   Completer<void>? gate;
 
   final ValueNotifier<int?> texture = ValueNotifier<int?>(null);
+  final ValueNotifier<bool> occludedNotifier = ValueNotifier<bool>(false);
 
   @override
   ValueListenable<int?> get textureId => texture;
+
+  @override
+  ValueListenable<bool> get occluded => occludedNotifier;
 
   @override
   Future<void> start({CameraStreamParams params = const CameraStreamParams()}) async {
@@ -188,5 +194,8 @@ class FakeCameraGateway implements CameraGateway, CameraTextureSource {
   @override
   Future<void> stop() async => stops++;
 
-  void dispose() => texture.dispose();
+  void dispose() {
+    occludedNotifier.dispose();
+    texture.dispose();
+  }
 }

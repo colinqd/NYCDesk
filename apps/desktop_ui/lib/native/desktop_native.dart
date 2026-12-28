@@ -498,6 +498,7 @@ class CameraStateEvent {
     this.width = 0,
     this.height = 0,
     this.fps = 0,
+    this.occluded = false,
   });
 
   final int state;
@@ -505,6 +506,9 @@ class CameraStateEvent {
   final int width;
   final int height;
   final int fps;
+
+  /// v1.30：对端画面是否被遮挡（硬件隐私开关/挡板/合盖）。
+  final bool occluded;
 }
 
 /// `nycdesk_ffi.dll` 上的实现。
@@ -802,6 +806,7 @@ class FfiDesktopNative
         width: status.width,
         height: status.height,
         fps: status.fps,
+        occluded: status.occluded,
       ));
     } else if (kind == nycdeskEventCameraFrameReady) {
       final CameraStatusSnapshot? status = _ffi.cameraStatus(_instance);

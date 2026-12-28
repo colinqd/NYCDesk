@@ -55,7 +55,7 @@ JSON 夹具不能带注释：它们的生成标记由 manifest 的 sha256 与 `g
 - `[meta]`：`protocol_version ≥ 1`；`schema_rev` / `generator_version` 非空，且**三份 TOML 必须一致**（`load()` 时校验）；
 - `[constants]`：8 个必需键齐全；`reconnect_backoff_ms` 必须是 `[初始 ≤ 上限]`；
 - `[enums]`：值必须是合法标识符（三语言可直接引用）、同枚举内不重复；
-- 消息：`id` 全局唯一；session 恰好 68 条且 id 从 1 连续；signaling 恰好 15 条且 id 从 101 连续；总计 83 条（随 schema_rev 36；schema 增删消息时这两处与 SESSION_COUNT 一起动）；
+- 消息：`id` 全局唯一；session 恰好 68 条且 id 从 1 连续；signaling 恰好 15 条且 id 从 101 连续；总计 83 条（随 schema_rev 37；schema 增删消息时这两处与 SESSION_COUNT 一起动）；
   `direction ∈ {both, client_to_server, server_to_client}`；非媒体消息不得带 `offset`；字段名唯一、
   类型可解析、`enum:X` / `struct:X` 必须已声明；不支持嵌套 `list<list<...>>`；
   字段属性 `allow_empty = true` 只能用在 `required` 的 `list` 字段上（`required` 只要求键存在，

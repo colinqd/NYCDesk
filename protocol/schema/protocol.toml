@@ -376,6 +376,14 @@ protocol_version = 2
 #   "未知消息"分支并回 VERSION_UNSUPPORTED，会话继续；老被控端不发 file_channel，
 #   主控端按"没有独立通道"处理，退回 rev 21 的会话内文件族（行为逐字节不变）。
 #
+# schema_rev 37（摄像头遮挡，NYCD-446）：session.camera_state 增加可选 bool `occluded`。
+# 为什么放在 camera_state 而不是新消息/新事件位：遮挡是摄像头这一路的状态，与
+#   starting/streaming/stopped/denied/error 同一条状态机；主控端已经在消费 camera_state
+#   （FFI 事件 + 状态快照），新增一个可选字段就能让遮挡变化走同一条通道，不需要新事件位。
+# 为什么缺省 false：老被控端不带该字段时按未遮挡解释；老主控端忽略未知键，行为不变。
+# 为什么不是破坏性变更：纯新增可选字段；遮挡变化时宿主发一条 state=Streaming 的
+#   camera_state（occluded=true/false），老主控端按普通 Streaming 状态幂等处理。
+#
 # schema_rev 36（画面开关 + 音频源，NYCD-433 任务 B）：新增 session.video_enable(68)；
 #   audio_start 增加 source；AudioDevice 增加 endpoint。
 # 为什么画面开关声明成双向（而不是 client_to_server）：任务 B 的用户需求是
@@ -398,7 +406,7 @@ protocol_version = 2
 #   兼容性口径（443 ⑧）：**解码方向**逐字节不变（老对端发出的 audio_start/audio_list
 #   不带新键，新端按 Mic/Capture 解释）；**编码方向**新端会多写一个缺省字段
 #   （source=Mic / endpoint=Capture），老对端忽略未知键——兼容，但不是"逐字节不变"。
-schema_rev = "36"
+schema_rev = "37"
 generator_version = "1"
 
 [constants]
@@ -1440,6 +1448,10 @@ width = { type = "u16", doc = "实际输出宽度" }
 height = { type = "u16", doc = "实际输出高度" }
 fps = { type = "u16", doc = "实际帧率上限" }
 kbps = { type = "u32", doc = "实际目标码率" }
+# schema_rev 37（NYCD-446）：画面是否被遮挡（硬件隐私开关/挡板/合盖）。宿主在遮挡状态
+# 变化时发一条 state=Streaming 的 camera_state 带上新值；缺省 false = 未遮挡（老被控端
+# 不带该字段时按未遮挡解释）。主控端据此在摄像头窗口显示提示，解除后自动消失。
+occluded = { type = "bool", doc = "画面是否被遮挡（硬件隐私开关/挡板/合盖）；缺省 false" }
 # 可视区（schema_rev 22）：主控端把自己「正在看哪一块、放大了几倍」告诉被控端。
 #
 # 为什么必须有这两条消息：被控端决定编码分辨率的输入原先只有静态 --max-width 与自适应

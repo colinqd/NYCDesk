@@ -20,11 +20,13 @@ namespace session {
 
 inline void PrintCameraStateLine(const protocol::CameraState& state) {
   const std::string_view name = protocol::CameraStreamStateName(state.state);
-  std::printf("camera_state state=%.*s camera_id=%s error=%s width=%u height=%u fps=%u kbps=%u\n",
-              static_cast<int>(name.size()), name.data(), state.camera_id.c_str(),
-              state.error_code.c_str(), static_cast<unsigned>(state.width),
-              static_cast<unsigned>(state.height), static_cast<unsigned>(state.fps),
-              static_cast<unsigned>(state.kbps));
+  std::printf(
+      "camera_state state=%.*s camera_id=%s error=%s width=%u height=%u fps=%u kbps=%u "
+      "occluded=%d\n",
+      static_cast<int>(name.size()), name.data(), state.camera_id.c_str(),
+      state.error_code.c_str(), static_cast<unsigned>(state.width),
+      static_cast<unsigned>(state.height), static_cast<unsigned>(state.fps),
+      static_cast<unsigned>(state.kbps), state.occluded ? 1 : 0);
   std::fflush(stdout);
 }
 

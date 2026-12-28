@@ -164,6 +164,9 @@ add_library(nycdesk_common STATIC
   # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
   ${NYCDESK_COMMON_DIR}/src/session/camera_session.cpp
   ${NYCDESK_COMMON_DIR}/src/media/camera_synthetic.cpp
+  # schema_rev 37（NYCD-446）：摄像头遮挡检测（像素判据 + 硬件信号状态机）。host 壳直接调它，
+  # 少这行就是 MSVC 上的 LNK2019（common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
+  ${NYCDESK_COMMON_DIR}/src/media/camera_occlusion.cpp
   # schema_rev 24：麦克风（NYCD-154）的会话状态机与合成后端。
   ${NYCDESK_COMMON_DIR}/src/session/audio_session.cpp
   ${NYCDESK_COMMON_DIR}/src/media/audio_synthetic.cpp
@@ -964,6 +967,14 @@ add_test(NAME wheel_axis COMMAND wheel_axis_test)
 # MF 错误码映射与 DIB 头约定（NYCD-351 N-17）：纯机械判据，不碰设备。
 # FromHr 把 MF 错误码合流到公共 8 个状态（上层据此决定重试还是换档）；TopDownBgraInfo
 # 的负高度是「行 0 是屏幕最上面」的唯一约定 —— 两处都没有别的用例盯着。
+add_executable(camera_occlusion_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/camera_occlusion_test.cpp)
+target_include_directories(camera_occlusion_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(camera_occlusion_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(camera_occlusion_tests PRIVATE nycdesk_common)
+add_test(NAME camera_occlusion COMMAND camera_occlusion_tests)
+
 add_executable(mf_common_test ${NYCDESK_ROOT}/tests/native/mf_common_test.cpp)
 target_include_directories(mf_common_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(mf_common_test PRIVATE ${NYCDESK_MSVC_FLAGS})

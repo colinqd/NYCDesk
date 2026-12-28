@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "frame_buffer_shape.hpp"
 #include "fs_test_support.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/input/local_input.hpp"
@@ -40,15 +41,7 @@ FrameBuffer MakeFrame(std::vector<std::uint8_t>* storage, std::uint16_t width, s
     (*storage)[offset + 2] = r;
     (*storage)[offset + 3] = a;
   }
-  FrameBuffer frame;
-  frame.data = storage->data();
-  frame.capacity = storage->size();
-  frame.size = storage->size();
-  frame.width = width;
-  frame.height = height;
-  frame.stride = static_cast<std::uint32_t>(width) * 4u;
-  frame.format = PixelFmt::BGRA8;
-  return frame;
+  return nycdesk::test::MakeBgraFrame(*storage, width, height);
 }
 
 struct InputRecorder {

@@ -42,7 +42,7 @@ class CameraStartCancelledException implements Exception {
   String toString() => '摄像头启动已取消';
 }
 
-class FfiCameraGateway implements CameraGateway, CameraTextureSource {
+class FfiCameraGateway implements CameraGateway, CameraTextureSource, CameraOcclusionSource {
   FfiCameraGateway({
     required this.channel,
     this.registrar = const MethodChannelNativeTextureRegistrar(),
@@ -57,6 +57,7 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
   CameraStreamParams _params = const CameraStreamParams();
 
   final ValueNotifier<int?> _texture = ValueNotifier<int?>(null);
+  final ValueNotifier<bool> _occluded = ValueNotifier<bool>(false);
   StreamSubscription<CameraStateEvent>? _stateSubscription;
   StreamSubscription<DesktopFrame>? _frameSubscription;
   Completer<void>? _pendingStart;
@@ -78,6 +79,9 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
   @override
   ValueListenable<int?> get textureId => _texture;
 
+  @override
+  ValueListenable<bool> get occluded => _occluded;
+
   /// 起流并等到对端确认 streaming。
   ///
   /// 只有三种结局：正常返回（已出画面）、抛 [CameraDeniedException]（对面没授权）、
@@ -92,6 +96,7 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
       throw StateError('会话还没建立，起不了摄像头');
     }
     _params = params;
+    _occluded.value = false;
     _listen();
     final Completer<void> pending = Completer<void>();
     _pendingStart = pending;
@@ -122,6 +127,7 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
     // 先结算悬着的 start：不结算的话调用方要一直等到 12 秒超时，那时它属于哪条会话
     // 已经说不清了（PR #5 review）。
     _finish(const CameraStartCancelledException());
+    _occluded.value = false;
     try {
       channel.cameraStop();
     } finally {
@@ -135,6 +141,8 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
   }
 
   void _onState(CameraStateEvent event) {
+    // 遮挡状态只对 streaming 有意义；denied/error/off 时清掉，避免旧提示留在窗口上。
+    _occluded.value = event.state == nycdeskCameraStateStreaming && event.occluded;
     switch (event.state) {
       case nycdeskCameraStateStreaming:
         unawaited(_ensureTexture(event.width, event.height));
@@ -283,6 +291,8 @@ class FfiCameraGateway implements CameraGateway, CameraTextureSource {
     // 否则每次带摄像头的会话都累积泄漏（D-12）。
     channel.cameraStop();
     unawaited(_releaseTexture());
+    _occluded.value = false;
+    _occluded.dispose();
     _texture.dispose();
   }
 }

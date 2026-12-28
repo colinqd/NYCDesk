@@ -16,6 +16,7 @@ import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
 import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 
 import 'support/camera_fakes.dart';
+import 'support/camera_window_harness.dart';
 import 'support/expect_keys.dart';
 import 'support/session_page.dart';
 
@@ -227,13 +228,7 @@ void main() {
   testWidgets('控制器没有纹理时小窗显示占位说明，不摆假画面', (WidgetTester tester) async {
     final FakeCameraGateway gateway = FakeCameraGateway();
     addTearDown(gateway.dispose);
-    final CameraController controller = CameraController(gateway: gateway);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Stack(children: <Widget>[CameraWindow(controller: controller)])),
-    ));
-
-    await controller.toggle();
-    await tester.pumpAndSettle();
+    await pumpCameraWindow(tester, gateway);
 
     expectKey('cameraWindowPlaceholder');
     expectNoKey('cameraWindowTexture');
@@ -242,12 +237,7 @@ void main() {
   testWidgets('网关给出纹理后小窗画 Texture', (WidgetTester tester) async {
     final FakeCameraGateway gateway = FakeCameraGateway();
     addTearDown(gateway.dispose);
-    final CameraController controller = CameraController(gateway: gateway);
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Stack(children: <Widget>[CameraWindow(controller: controller)])),
-    ));
-    await controller.toggle();
-    await tester.pumpAndSettle();
+    await pumpCameraWindow(tester, gateway);
     expectKey('cameraWindowPlaceholder');
 
     gateway.texture.value = 7;

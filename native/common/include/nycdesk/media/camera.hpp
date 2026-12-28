@@ -148,6 +148,16 @@ class CameraBackend {
   // 摄像头是独占资源，留在后台等于让用户的会议软件打不开相机。
   virtual Status Stop() = 0;
   virtual bool running() const = 0;
+
+  // 硬件遮挡信号（schema_rev 37，NYCD-446）：返回 true 表示本平台/本系统提供了该信号，
+  // 并把当前是否遮挡写入 *occluded；返回 false 表示不可用（Win10 1809 / 合成后端），
+  // 调用方应退回像素统计。默认实现返回 false，平台后端按需覆盖。
+  virtual bool HardwareOcclusion(bool* occluded) const {
+    if (occluded != nullptr) {
+      *occluded = false;
+    }
+    return false;
+  }
 };
 
 // 平台实现入口。**两个平台都必须给一份**：native/host/main.cpp 无条件调用它，

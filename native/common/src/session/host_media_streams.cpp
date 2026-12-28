@@ -176,7 +176,8 @@ void HostMediaStreams::ReportCameraState(const protocol::CameraState& state) {
     camera_event.Role("host")
         .Text("state", std::string(protocol::CameraStreamStateName(state.state)))
         .Text("camera_id", state.camera_id)
-        .Text("error_code", state.error_code);
+        .Text("error_code", state.error_code)
+        .Count("occluded", state.occluded ? 1u : 0u);
     event_sink.Write(camera_event);
     if (state.state == protocol::CameraStreamState::Denied) {
       // 隐私审计行：未授权时的请求必须留下这一行（谁在什么时候要过摄像头）。
@@ -296,8 +297,26 @@ void HostMediaStreams::WireHandlers(PeerSession& session) {
                     static_cast<unsigned>(request.height), static_cast<unsigned>(request.fps),
                     static_cast<unsigned>(request.kbps), config.allow_camera ? 1 : 0);
         std::fflush(stdout);
+        const bool was_streaming = camera.streaming();
+        const std::string previous_camera_id = camera.active_camera_id();
         *response = camera.Start(request);
+        const bool idempotent_start =
+            was_streaming && camera.streaming() &&
+            camera.active_camera_id() == previous_camera_id &&
+            (request.camera_id.empty() || request.camera_id == previous_camera_id);
+        if (!idempotent_start) {
+          // 每次真正起流/停流/失败都重置遮挡检测：上一场的遮挡状态不能带进新会话。
+          // 幂等 camera_start（已 streaming 且同设备）保留当前遮挡状态，避免响应把
+          // 覆盖层清掉、像素计数重来。合成摄像头（测试源）显式豁免，永不报遮挡。
+          camera_occlusion.Reset();
+          camera_occlusion_reported = false;
+          camera_occlusion_hw_logged = false;
+          camera_occlusion_poll_us = 0;
+        }
         if (camera.streaming()) {
+          if (!idempotent_start) {
+            camera_occlusion.SetSynthetic(camera.active_camera_id().rfind("synthetic:", 0) == 0);
+          }
           // 每次起流都重建编码器：分辨率的参考链上一段已经不存在了，复用旧实例只会
           // 让客户端先花屏一段再自愈（而且 IDR 未必紧接着出现）。
           ReleaseCameraEncoder();
@@ -318,6 +337,11 @@ void HostMediaStreams::WireHandlers(PeerSession& session) {
             camera_congested = false;
           }
         }
+        if (idempotent_start) {
+          // 幂等 start 的响应必须带上当前遮挡状态，否则主控端会把覆盖层清掉。
+          camera_occlusion_reported = camera_occlusion.occluded();
+          response->occluded = camera_occlusion_reported;
+        }
         // 只记账，不发：响应由 PeerSession 在处理器返回后统一发出（发两次 = 线上两条同样的状态）。
         ReportCameraState(*response);
       });
@@ -329,6 +353,10 @@ void HostMediaStreams::WireHandlers(PeerSession& session) {
         std::fflush(stdout);
         *response = camera.Stop(request.detail);
         ReleaseCameraEncoder();
+        camera_occlusion.Reset();
+        camera_occlusion_reported = false;
+        camera_occlusion_hw_logged = false;
+        camera_occlusion_poll_us = 0;
         next_camera_us = 0;
         ReportCameraState(*response);
       });
@@ -426,6 +454,7 @@ void HostMediaStreams::DrainCameraEncoded(PeerSession& session) {
         state.height = camera.effective_height();
         state.fps = camera.effective_fps();
         state.kbps = camera.effective_kbps();
+        state.occluded = camera_occlusion_reported;
         PublishCameraState(session, state);
         const char* step = adjustment == CameraAdjustment::ResolutionChanged ? "resolution"
                            : adjustment == CameraAdjustment::FpsChanged        ? "fps"
@@ -463,6 +492,52 @@ void HostMediaStreams::DrainCameraEncoded(PeerSession& session) {
     }
   };
 
+// 摄像头遮挡检测（schema_rev 37，NYCD-446）：每拍喂帧（像素回退）+ 250ms 轮询硬件信号；
+// 只有遮挡状态真的变化时才发一条 state=Streaming 的 camera_state（与起流响应同一条通道）。
+// 为什么不在起流响应里等第一帧：起流响应必须立刻回，遮挡结论要等硬件回调/连续 N 帧。
+void HostMediaStreams::UpdateCameraOcclusion(PeerSession& session,
+                                             const media::FrameBuffer* frame) {
+  if (!camera.streaming()) {
+    return;
+  }
+  if (frame != nullptr) {
+    camera_occlusion.NoteFrame(*frame);
+  }
+  const std::uint64_t now_us = clock.NowUs();
+  if (camera_occlusion_poll_us == 0 || now_us >= camera_occlusion_poll_us) {
+    camera_occlusion_poll_us = now_us + 250000ull;
+    bool hardware_occluded = false;
+    const bool hardware_available = camera.HardwareOcclusion(&hardware_occluded);
+    camera_occlusion.NoteHardware(hardware_available, hardware_occluded);
+    if (!camera_occlusion_hw_logged) {
+      camera_occlusion_hw_logged = true;
+      std::printf("camera_occlusion_signal available=%d\n", hardware_available ? 1 : 0);
+      std::fflush(stdout);
+    }
+  }
+  const bool occluded = camera_occlusion.occluded();
+  if (occluded == camera_occlusion_reported) {
+    return;
+  }
+  camera_occlusion_reported = occluded;
+  protocol::CameraState state{};
+  state.state = protocol::CameraStreamState::Streaming;
+  state.camera_id = camera.active_camera_id();
+  state.width = camera.effective_width();
+  state.height = camera.effective_height();
+  state.fps = camera.effective_fps();
+  state.kbps = camera.effective_kbps();
+  state.occluded = occluded;
+  PublishCameraState(session, state);
+  const char* source = camera_occlusion.hardware_occluded() ? "hardware" : "pixel";
+  std::printf("camera_occlusion occluded=%d source=%s mean=%.2f sd=%.2f frames=%d\n",
+              occluded ? 1 : 0, occluded ? source : "none",
+              static_cast<double>(camera_occlusion.last_stats().luma_mean),
+              static_cast<double>(camera_occlusion.last_stats().luma_stddev),
+              camera_occlusion.consecutive_black_frames());
+  std::fflush(stdout);
+}
+
 void HostMediaStreams::PumpCamera(PeerSession& session) {
     // 摄像头按**自己的节拍**取帧，不再看桌面这一拍有没有帧。
     //
@@ -473,6 +548,8 @@ void HostMediaStreams::PumpCamera(PeerSession& session) {
     if (!camera.streaming()) {
       return;
     }
+    // 硬件遮挡信号不依赖新帧：即使设备这一拍没出帧，也要按节拍轮询并上报变化。
+    UpdateCameraOcclusion(session, nullptr);
     const std::uint64_t now_us = clock.NowUs();
     if (next_camera_us != 0 && now_us < next_camera_us) {
       return;
@@ -487,6 +564,7 @@ void HostMediaStreams::PumpCamera(PeerSession& session) {
       std::fflush(stdout);
       return;
     }
+    UpdateCameraOcclusion(session, &frame);
     const std::uint16_t fps = std::max<std::uint16_t>(1, camera.effective_fps());
     next_camera_us = now_us + 1000000ull / static_cast<std::uint64_t>(fps);
     if (!EnsureCameraEncoder(frame.width, frame.height)) {
@@ -803,12 +881,13 @@ void HostMediaStreams::PrintLiveStats() {
         const std::string_view camera_state_name = protocol::CameraStreamStateName(camera.state());
         std::printf(
             "camera_live fps=%.1f kbps=%.1f target_fps=%u target_kbps=%u queued_bytes=%llu "
-            "dropped_stale=%llu send_failures=%llu state=%.*s\n",
+            "dropped_stale=%llu send_failures=%llu occluded=%d state=%.*s\n",
             camera_fps, camera_kbps, static_cast<unsigned>(camera.effective_fps()),
             static_cast<unsigned>(camera.effective_kbps()),
             static_cast<unsigned long long>(send_queue.stats().camera.queued_bytes),
             static_cast<unsigned long long>(camera_dropped_stale),
             static_cast<unsigned long long>(camera_send_failures),
+            camera_occlusion.occluded() ? 1 : 0,
             static_cast<int>(camera_state_name.size()), camera_state_name.data());
         std::fflush(stdout);
         camera_live_last_ms = camera_now_ms;

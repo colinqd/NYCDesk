@@ -413,6 +413,10 @@ final class NycdeskCameraStatus extends Struct {
 
   @Uint32()
   external int fps;
+
+  /// v1.31：画面是否被遮挡（硬件隐私开关/挡板/合盖）；0/1。
+  @Int32()
+  external int occluded;
 }
 
 /// v1.22 声音状态快照（`nycdesk_audio_status` 的 out 参数）。
@@ -730,6 +734,7 @@ class CameraStatusSnapshot {
     this.width = 0,
     this.height = 0,
     this.fps = 0,
+    this.occluded = false,
   });
 
   /// 见 nycdeskCameraState*。**denied 与 error 是两件事**：前者是对面没授权，
@@ -743,6 +748,9 @@ class CameraStatusSnapshot {
   final int width;
   final int height;
   final int fps;
+
+  /// v1.31：对端画面是否被遮挡（硬件隐私开关/挡板/合盖）。
+  final bool occluded;
 }
 
 /// v1.22 声音状态快照（纯值）。
@@ -1865,6 +1873,7 @@ class NycdeskFfi {
         width: out.ref.width,
         height: out.ref.height,
         fps: out.ref.fps,
+        occluded: out.ref.occluded != 0,
       );
     });
   }
