@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 
+import 'support/expect_keys.dart';
 import 'support/session_page.dart';
 
 void main() {
@@ -18,12 +19,10 @@ void main() {
       (WidgetTester tester) async {
     int reconnects = 0;
     int disconnects = 0;
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
       session: sessionSummaryForTests(running: false),
       live: const SessionLiveState(sessionRunning: false),
-      enterCapture: false,
-      openDesktop: false,
       onReconnect: () => reconnects++,
       onDisconnect: () => disconnects++,
     );
@@ -50,32 +49,24 @@ void main() {
     expect(find.byKey(const Key('sessionReconnectButton')), findsOneWidget);
     expect(find.byKey(const Key('sessionDropBackButton')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('sessionReconnectButton')));
-    await tester.pump();
+    await tapKey(tester, 'sessionReconnectButton');
     expect(reconnects, 1, reason: '重新连接按钮必须真的接上重连回调');
-    await tester.tap(find.byKey(const Key('sessionDropBackButton')));
-    await tester.pump();
+    await tapKey(tester, 'sessionDropBackButton');
     expect(disconnects, 1, reason: '返回按钮必须真的回到连接页（断开）');
   });
 
   testWidgets('重连中：胶囊与卡片都说重连中，卡片带倒计时与次数', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
       session: sessionSummaryForTests(running: false),
       live: const SessionLiveState(sessionRunning: false),
       reconnecting: true,
       reconnectAttempt: 1,
       reconnectIn: const Duration(seconds: 3),
-      enterCapture: false,
-      openDesktop: false,
       onReconnect: () {},
     );
 
-    final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
-    expect(
-      find.descendant(of: capsule, matching: find.textContaining('重连中')),
-      findsOneWidget,
-    );
+    expectCapsuleText('重连中');
     final Finder card = find.byKey(const Key('sessionDropCard'));
     expect(card, findsOneWidget);
     expect(
@@ -95,21 +86,9 @@ void main() {
   });
 
   testWidgets('重连失败（不可重试）：胶囊与卡片都说重连失败并保留原因', (WidgetTester tester) async {
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(running: false),
-      live: const SessionLiveState(sessionRunning: false),
-      reconnectError: '配对认证失败',
-      enterCapture: false,
-      openDesktop: false,
-      onReconnect: () {},
-    );
+    await pumpReconnectFailedPage(tester, error: '配对认证失败');
 
-    final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
-    expect(
-      find.descendant(of: capsule, matching: find.textContaining('重连失败')),
-      findsOneWidget,
-    );
+    expectCapsuleText('重连失败');
     final Finder card = find.byKey(const Key('sessionDropCard'));
     expect(card, findsOneWidget);
     expect(

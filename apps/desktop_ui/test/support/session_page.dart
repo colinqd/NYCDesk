@@ -121,6 +121,101 @@ Future<void> pumpSessionShellPage(
   }
 }
 
+/// 胶囊里必须出现/不得出现某段文字（D6 口态用例共用）。
+void expectCapsuleText(String text, {bool present = true, bool exact = false}) {
+  final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
+  expect(
+    find.descendant(
+      of: capsule,
+      matching: exact ? find.text(text) : find.textContaining(text),
+    ),
+    present ? findsOneWidget : findsNothing,
+  );
+}
+
+/// 挂一张「重连失败、保留原因」的会话页（D6 卡片与失败原因用例共用）。
+Future<void> pumpReconnectFailedPage(
+  WidgetTester tester, {
+  required String error,
+  VoidCallback? onReconnect,
+}) =>
+    pumpSessionUiPage(
+      tester,
+      session: sessionSummaryForTests(running: false),
+      live: const SessionLiveState(sessionRunning: false),
+      reconnectError: error,
+      onReconnect: onReconnect ?? () {},
+    );
+
+/// 挂一张已进入捕获态、带事件记录与面板文本通道的会话页（IME/全屏等用例共用）。
+Future<List<DesktopInputEvent>> pumpCapturedSessionWithEvents(
+  WidgetTester tester, {
+  SessionFullscreen? fullscreen,
+}) async {
+  final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+  int record(DesktopInputEvent event) {
+    events.add(event);
+    return 0;
+  }
+  await pumpSessionUiPage(
+    tester,
+    onInput: record,
+    onText: (String text, int replaceLen, int coveredKey) => 0,
+    initialLocalImeEnabled: true,
+    pumps: 2,
+    fullscreen: fullscreen,
+    openDesktop: true,
+    enterCapture: true,
+  );
+  events.clear();
+  return events;
+}
+
+/// 挂一张会话页（界面呈现类用例共用）：默认不打开画面、不进入捕获。
+///
+/// 与 [pumpSessionShellPage] 的区别只在默认值：D6 断线卡片、D3 全屏、面板「更多」
+/// 这些用例只看界面，不必每次重复 `enterCapture: false, openDesktop: false`；
+/// 需要画面/输入时显式传 `openDesktop: true, enterCapture: true`。
+Future<void> pumpSessionUiPage(
+  WidgetTester tester, {
+  SessionSummary? session,
+  SessionLiveState? live,
+  int Function(DesktopInputEvent event)? onInput,
+  int Function(String text, int replaceLen, int coveredKey)? onText,
+  bool initialLocalImeEnabled = false,
+  int pumps = 1,
+  VoidCallback? onDisconnect,
+  bool reconnecting = false,
+  int reconnectAttempt = 0,
+  Duration? reconnectIn,
+  String? reconnectError,
+  VoidCallback? onReconnect,
+  SessionFullscreen? fullscreen,
+  bool visible = true,
+  bool openDesktop = false,
+  bool enterCapture = false,
+}) async {
+  await pumpSessionShellPage(
+    tester,
+    session: session ?? sessionSummaryForTests(),
+    live: live,
+    onInput: onInput,
+    onText: onText,
+    initialLocalImeEnabled: initialLocalImeEnabled,
+    pumps: pumps,
+    openDesktop: openDesktop,
+    enterCapture: enterCapture,
+    onDisconnect: onDisconnect,
+    reconnecting: reconnecting,
+    reconnectAttempt: reconnectAttempt,
+    reconnectIn: reconnectIn,
+    reconnectError: reconnectError,
+    onReconnect: onReconnect,
+    fullscreen: fullscreen,
+    visible: visible,
+  );
+}
+
 /// 打开工具条「更多」弹层（NYCD-450 批 2 起面板默认收起，不盖画面）。
 ///
 /// 已经打开时是空操作：同一用例里多次断言面板内容不必自己记状态。

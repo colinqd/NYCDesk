@@ -8,37 +8,12 @@
 //   * 显式失败（sessionError 非空）→ 不自动重试（安全错误不许被重试逻辑洗掉）；
 //   * 用户断开 → 取消重连定时器，回表单。
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_controller.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 
+import 'support/pairing_fakes.dart';
 import 'support/session_page.dart';
-
-class _ReconnectGateway extends PairingGateway {
-  _ReconnectGateway(this.responses);
-
-  final List<Future<PairingResult> Function()> responses;
-  final ValueNotifier<SessionLiveState> live =
-      ValueNotifier<SessionLiveState>(const SessionLiveState());
-  final List<PairingRequest> requests = <PairingRequest>[];
-  int disconnects = 0;
-
-  @override
-  Future<PairingResult> pair(PairingRequest request) {
-    final int index = requests.length < responses.length ? requests.length : responses.length - 1;
-    requests.add(request);
-    return responses[index]();
-  }
-
-  @override
-  ValueListenable<SessionLiveState> get liveState => live;
-
-  @override
-  Future<void> disconnect() async {
-    disconnects++;
-  }
-}
 
 PairingController _controller(PairingGateway gateway) => PairingController(
       gateway: gateway,
@@ -49,21 +24,10 @@ PairingController _controller(PairingGateway gateway) => PairingController(
       retryBackoff: const <Duration>[Duration(milliseconds: 10), Duration(milliseconds: 20)],
     );
 
-SessionSummary _summary() => sessionSummaryForTests();
-
 void main() {
   testWidgets('会话建立即死（无错误原因）：自动进入重连，不留在连接中', (WidgetTester tester) async {
-    late _ReconnectGateway gateway;
-    gateway = _ReconnectGateway(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: false);
-        return PairingSuccess(_summary());
-      },
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-    ]);
+    final ReconnectPairingGateway gateway =
+        ReconnectPairingGateway.sessionDiedThenReconnects();
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
@@ -80,17 +44,8 @@ void main() {
   });
 
   testWidgets('对端断开：倒计时后自动重连，成功回到已连接', (WidgetTester tester) async {
-    late final _ReconnectGateway gateway;
-    gateway = _ReconnectGateway(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-    ]);
+    final ReconnectPairingGateway gateway =
+        ReconnectPairingGateway.connectedThenReconnects();
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
@@ -110,18 +65,14 @@ void main() {
   });
 
   testWidgets('重连失败（可重试）：保持重连中并记录原因，下一次成功', (WidgetTester tester) async {
-    late final _ReconnectGateway gateway;
-    gateway = _ReconnectGateway(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-      () async => const PairingFailure('NETWORK_UNREACHABLE', detail: '网络不可达'),
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-    ]);
+    final ReconnectPairingGateway gateway = ReconnectPairingGateway.fromSteps(
+      const <ReconnectStep>[
+        ReconnectStep.live(SessionLiveState(sessionRunning: true)),
+        ReconnectStep.failure(PairingFailure('NETWORK_UNREACHABLE', detail: '网络不可达')),
+        ReconnectStep.live(SessionLiveState(sessionRunning: true)),
+      ],
+      summary: sessionSummaryForTests(),
+    );
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
@@ -143,18 +94,14 @@ void main() {
 
   testWidgets('重连失败（安全/配置类）：停止自动重连，保留原因，手动重连可再试',
       (WidgetTester tester) async {
-    late final _ReconnectGateway gateway;
-    gateway = _ReconnectGateway(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-      () async => const PairingFailure('AUTH_FAILED', detail: '配对认证失败'),
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-    ]);
+    final ReconnectPairingGateway gateway = ReconnectPairingGateway.fromSteps(
+      const <ReconnectStep>[
+        ReconnectStep.live(SessionLiveState(sessionRunning: true)),
+        ReconnectStep.failure(PairingFailure('AUTH_FAILED', detail: '配对认证失败')),
+        ReconnectStep.live(SessionLiveState(sessionRunning: true)),
+      ],
+      summary: sessionSummaryForTests(),
+    );
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
@@ -180,17 +127,8 @@ void main() {
 
   testWidgets('显式失败（sessionError 非空）：不自动重连，等用户点重新连接',
       (WidgetTester tester) async {
-    late final _ReconnectGateway gateway;
-    gateway = _ReconnectGateway(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-    ]);
+    final ReconnectPairingGateway gateway =
+        ReconnectPairingGateway.connectedThenReconnects();
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
@@ -211,14 +149,13 @@ void main() {
   });
 
   testWidgets('重连中用户断开：取消定时器并回 idle，不再拨号', (WidgetTester tester) async {
-    late final _ReconnectGateway gateway;
-    gateway = _ReconnectGateway(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(_summary());
-      },
-      () async => PairingSuccess(_summary()),
-    ]);
+    final ReconnectPairingGateway gateway = ReconnectPairingGateway.fromSteps(
+      const <ReconnectStep>[
+        ReconnectStep.live(SessionLiveState(sessionRunning: true)),
+        ReconnectStep(),
+      ],
+      summary: sessionSummaryForTests(),
+    );
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 

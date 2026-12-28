@@ -5,7 +5,6 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 
 import 'support/expect_keys.dart';
 import 'support/session_page.dart';
@@ -13,13 +12,7 @@ import 'support/session_page.dart';
 void main() {
   testWidgets('默认不显示浮动面板；点「更多」打开连接详情与发送文本，再点收起',
       (WidgetTester tester) async {
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(),
-      onInput: (DesktopInputEvent event) => 0,
-      enterCapture: false,
-      openDesktop: false,
-    );
+    await pumpSessionUiPage(tester);
 
     expectNoKey('controlPanel');
     expectKey('sessionToolbarMore');

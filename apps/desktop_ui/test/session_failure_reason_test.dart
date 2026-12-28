@@ -17,12 +17,10 @@ const String kLongError =
 
 void main() {
   testWidgets('长失败原因：胶囊 Tooltip、居中卡片与面板连接详情都能读全', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
       session: sessionSummaryForTests(running: false),
       live: const SessionLiveState(sessionRunning: false, sessionError: kLongError),
-      enterCapture: false,
-      openDesktop: false,
     );
 
     final Finder tooltip = find.byKey(const Key('sessionStatusCapsuleTooltip'));
@@ -49,15 +47,7 @@ void main() {
   });
 
   testWidgets('重连失败原因同样进 Tooltip 与连接详情', (WidgetTester tester) async {
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(running: false),
-      live: const SessionLiveState(sessionRunning: false),
-      reconnectError: kLongError,
-      enterCapture: false,
-      openDesktop: false,
-      onReconnect: () {},
-    );
+    await pumpReconnectFailedPage(tester, error: kLongError);
 
     expect(
       tester.widget<Tooltip>(find.byKey(const Key('sessionStatusCapsuleTooltip'))).message,

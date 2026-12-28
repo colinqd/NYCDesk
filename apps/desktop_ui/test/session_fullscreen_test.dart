@@ -34,14 +34,7 @@ class _FakeFullscreen implements SessionFullscreen {
 void main() {
   testWidgets('工具条全屏按钮：点一下进入全屏，再点退出', (WidgetTester tester) async {
     final _FakeFullscreen fullscreen = _FakeFullscreen();
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(),
-      onInput: (DesktopInputEvent event) => 0,
-      enterCapture: false,
-      openDesktop: false,
-      fullscreen: fullscreen,
-    );
+    await pumpSessionUiPage(tester, fullscreen: fullscreen);
 
     final Finder button = find.byKey(const Key('sessionFullscreen'));
     expect(button, findsOneWidget);
@@ -68,15 +61,16 @@ void main() {
   testWidgets('F11 在捕获态切换全屏，且不把 F11 转发给远端', (WidgetTester tester) async {
     final _FakeFullscreen fullscreen = _FakeFullscreen();
     final List<DesktopInputEvent> events = <DesktopInputEvent>[];
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       onInput: (DesktopInputEvent event) {
         events.add(event);
         return 0;
       },
       pumps: 2,
       fullscreen: fullscreen,
+      openDesktop: true,
+      enterCapture: true,
     );
     events.clear();
 
@@ -98,20 +92,8 @@ void main() {
 
   testWidgets('面板文本框持焦点时 F11 仍切换全屏且不外发', (WidgetTester tester) async {
     final _FakeFullscreen fullscreen = _FakeFullscreen();
-    final List<DesktopInputEvent> events = <DesktopInputEvent>[];
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(),
-      onInput: (DesktopInputEvent event) {
-        events.add(event);
-        return 0;
-      },
-      onText: (String text, int replaceLen, int coveredKey) => 0,
-      initialLocalImeEnabled: true,
-      pumps: 2,
-      fullscreen: fullscreen,
-    );
-    events.clear();
+    final List<DesktopInputEvent> events =
+        await pumpCapturedSessionWithEvents(tester, fullscreen: fullscreen);
 
     await openSessionMore(tester);
     await tester.tap(find.byKey(const Key('controlPanelText')));
@@ -129,14 +111,7 @@ void main() {
 
   testWidgets('离开会话页（dispose）退出全屏', (WidgetTester tester) async {
     final _FakeFullscreen fullscreen = _FakeFullscreen();
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(),
-      onInput: (DesktopInputEvent event) => 0,
-      enterCapture: false,
-      openDesktop: false,
-      fullscreen: fullscreen,
-    );
+    await pumpSessionUiPage(tester, fullscreen: fullscreen);
     await tester.tap(find.byKey(const Key('sessionFullscreen')));
     await tester.pump();
     await tester.pump();
@@ -149,42 +124,20 @@ void main() {
 
   testWidgets('切走页签（visible=false）退出全屏', (WidgetTester tester) async {
     final _FakeFullscreen fullscreen = _FakeFullscreen();
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(),
-      onInput: (DesktopInputEvent event) => 0,
-      enterCapture: false,
-      openDesktop: false,
-      fullscreen: fullscreen,
-    );
+    await pumpSessionUiPage(tester, fullscreen: fullscreen);
     await tester.tap(find.byKey(const Key('sessionFullscreen')));
     await tester.pump();
     await tester.pump();
     expect(fullscreen.value, isTrue);
 
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(),
-      onInput: (DesktopInputEvent event) => 0,
-      enterCapture: false,
-      openDesktop: false,
-      fullscreen: fullscreen,
-      visible: false,
-    );
+    await pumpSessionUiPage(tester, fullscreen: fullscreen, visible: false);
     await tester.pump();
     expect(fullscreen.value, isFalse, reason: '切到别的页签时全屏必须退出');
   });
 
   testWidgets('全屏失败：显示 SnackBar 而不是静默', (WidgetTester tester) async {
     final _FakeFullscreen fullscreen = _FakeFullscreen()..fail = true;
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(),
-      onInput: (DesktopInputEvent event) => 0,
-      enterCapture: false,
-      openDesktop: false,
-      fullscreen: fullscreen,
-    );
+    await pumpSessionUiPage(tester, fullscreen: fullscreen);
     await tester.tap(find.byKey(const Key('sessionFullscreen')));
     await tester.pump();
     await tester.pump();
@@ -193,13 +146,7 @@ void main() {
   });
 
   testWidgets('没有注入全屏能力时不画全屏入口（测试/旧环境）', (WidgetTester tester) async {
-    await pumpSessionShellPage(
-      tester,
-      session: sessionSummaryForTests(),
-      onInput: (DesktopInputEvent event) => 0,
-      enterCapture: false,
-      openDesktop: false,
-    );
+    await pumpSessionUiPage(tester);
     expectNoKey('sessionFullscreen');
   });
 }
