@@ -169,14 +169,14 @@ bash tools/release/notes.sh 0.5.3      # 输出该版本的 markdown 段，末�
 
 | 平台 | 渠道 | 脚本 | 产物 |
 |---|---|---|---|
-| Windows | portable | `packaging/windows/build-portable.ps1` | `packaging/dist/nycdesk-<ver>-win-x64-portable.zip` + `SHA256SUMS.txt` |
+| Windows | portable | `packaging/windows/build-portable.ps1` | `packaging/dist/nycdesk-<ver>-win-x64-portable.zip`（另产同名 `.7z`，LZMA2 固实，py7zr 可用时）、`nycdesk-<ver>-win-x64-tools.zip`（信令工具，独立交付）+ `SHA256SUMS.txt` |
 | Windows | MSIX | `packaging/windows/build-msix.ps1` | `packaging/dist/nycdesk-<ver>-win-x64.msix`（未签名） |
 | Android | APK | `packaging/android/build-apk.ps1` | `packaging/dist/android/app-debug.apk` 或已签名 release APK |
 | 全平台 | SBOM | `packaging/sbom/gen_cyclonedx.py` | `packaging/dist/sbom/nycdesk-<ver>.cdx.json`（CycloneDX 1.5） |
 
 Linux 目前没有打包脚本：构建产物是 `native/host` 的 `build/linux_host/{nycdesk_host,nycdesk_client,libnycdesk_ffi.so}` 与 Flutter 桌面壳（`flutter build linux --release`），见 [`linux-host.md`](linux-host.md)。
 
-前置：Windows 需构建 `nycdesk_host.exe`、`nycdesk_client.exe`、`nycdesk_ffi.dll`，并构建 Go `signaling-windows.exe` 与 `nycdesk-devcert.exe`；随后用 Flutter 3.29.3 构建 `nycdesk_desktop_ui.exe`。验收 portable ZIP 必须包含桌面 GUI、native runtime、局域网 TLS 信令工具和验收清单。
+前置：Windows 需构建 `nycdesk_host.exe`、`nycdesk_client.exe`、`nycdesk_ffi.dll`，并构建 Go `signaling-windows.exe` 与 `nycdesk-devcert.exe`；随后用 Flutter 3.29.3 构建 `nycdesk_desktop_ui.exe`。验收 portable ZIP 必须包含桌面 GUI、native runtime 和验收清单；信令工具与开发证书工具不再内置（解压 ~10.9MB），随独立 tools zip 交付，包内 `scripts\fetch-tools.ps1` 负责安装，`Start-NYCDesk-TestServer.ps1` 缺工具时自动装一次——「能跑测试服务器」的能力不丢。
 
 ## 4. 构建命令
 
@@ -204,12 +204,14 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 
 | 项 | 判定 |
 |---|---|
-| 安装 | 解压 zip → 包内 `VERSION` 与版本一致 → GUI、host/client/FFI、信令服务、开发证书工具全部存在，逐文件 SHA-256 与 `MANIFEST.txt` 一致 |
+| 安装 | 解压 zip → 包内 `VERSION` 与版本一致 → 桌面 GUI、host/ffi/CA 齐全，逐文件 SHA-256 与 `MANIFEST.txt` 一致；信令工具用 `scripts\fetch-tools.ps1 -FromZip <tools zip>` 安装（verify-portable 第 3 步自动执行） |
 | 升级 | 用新版本 zip 覆盖安装目录 → `VERSION` 变成新版本 → 关键文件齐全且 SHA-256 一致 |
 | 回滚 | 用旧版本 zip 覆盖回去 → `VERSION` 回到旧版本 → 关键文件齐全且 SHA-256 一致 |
 | 卸载 | 删除安装目录 → 目录不存在 |
 
-四项由 `packaging/windows/verify-portable-lifecycle.ps1` 串行执行；脚本每次运行把最新结果写到
+六项（install / upgrade / tools-fetch / tools-smoke / rollback / uninstall）由 `packaging/windows/verify-portable-lifecycle.ps1`
+串行执行；tools-smoke 用 `-BindLoopback` 在 127.0.0.1 起测试服务器、验完即收（端口释放 + 临时证书目录删除），
+不暴露局域网口、不触发防火墙弹窗。脚本每次运行把最新结果写到
 packaging/evidence/portable-lifecycle/portable-lifecycle.json（属运行产物，未入库）。
 
 ### MSIX
@@ -249,6 +251,8 @@ packaging/evidence/portable-lifecycle/portable-lifecycle.json（属运行产物�
 - 格式：CycloneDX 1.5 JSON，随包发布（`packaging/dist/sbom/`）。
 - 组件：包内每个可执行文件一条 `application` 组件（含 SHA-256）、文档一条 `file` 组件，
   外加协议事实源一条 `data` 组件（版本取 `protocol.toml`）。
+- 信令工具随独立 tools zip 交付，不另出 SBOM：其完整性由同批 `SHA256SUMS.txt` 覆盖；
+  portable 包的组件清单随包内容自动增减。
 - 不伪造第三方版本：OS 组件（Schannel/Media Foundation）与系统运行库不在包内，故不列为组件。
 
 ## 7. CI 与合并门禁
@@ -269,7 +273,7 @@ packaging/evidence/portable-lifecycle/portable-lifecycle.json（属运行产物�
 
 - 触发：推送 `main` 或手动 `workflow_dispatch`；只生成短期 Actions 验收 artifacts，不创建公开 GitHub Release。
 - `windows-native`：在 `windows-2025` 构建 MSVC native runtime，并构建 `signaling-windows.exe` / `nycdesk-devcert.exe`。
-- `windows-portable`：在 `windows-2022` 下载 native 产物，使用固定 Flutter 3.29.3 构建完整 Windows GUI；`-RequireDesktop` 强制 GUI 存在，再打 portable ZIP 与 CycloneDX SBOM。
+- `windows-portable`：在 `windows-2022` 下载 native 产物，先 `pip install py7zr==1.1.5`（.7z 产物用），使用固定 Flutter 3.29.3 构建完整 Windows GUI；`-RequireDesktop` 强制 GUI 存在，再打 portable ZIP / `.7z` / tools ZIP 与 CycloneDX SBOM。
 - `android-package`：固定 JDK 17 / Android SDK 34 构建 debug APK 并生成 SHA-256。
 - Linux 不属于本轮 Windows + Android 真机验收范围，暂不运行 Linux 打包车道。
 - **公开 Release 暂停**：本轮 Windows 为未签名 portable、Android 为 debug 签名 APK；不得作为正式发布附件。取得生产签名配置并完成发布验收前，不启用自动 GitHub Release。

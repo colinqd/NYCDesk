@@ -1,5 +1,17 @@
 ﻿# NYCDesk Windows portable 包（完整桌面 GUI + native runtime）。
 # 仅负责收集已构建产物；不在此脚本中编译。验收构建必须传 -RequireDesktop。
+#
+# 体积压缩布局（便携包瘦身批，全部有 sha256/实测数据支撑）：
+#   - 根目录不再拷 host/client/ffi/CA 的「独立运行形态」副本：桌面包里它们与 desktop/
+#     内的同名文件逐字节相同（sha256 实证一致），白占 ~4.4MB 压缩前体积。桌面运行形态
+#     的 host/ffi/CA 全都在 desktop/ 内，能力不变。legacy CLI-only（无桌面壳）时根副本
+#     仍是唯一运行形态，照旧保留根目录布局。
+#   - Go 信令工具（signaling-windows.exe / nycdesk-devcert.exe，解压 ~10.9MB）不进
+#     portable 包，改随 nycdesk-<v>-win-x64-tools.zip 交付；包内 scripts/fetch-tools.ps1
+#     负责安装，Start-NYCDesk-TestServer.ps1 发现缺工具时自动装一次。测试服务器能力不丢。
+#   - 同一份 stage 额外产一份 .7z（LZMA2，py7zr 可用时）：比 zip 再小 ~2MB。Windows 10
+#     与 1809 的资源管理器解不了 .7z，所以 zip 永远保留为兼容形态，.7z 是给能解它的
+#     环境（Win11 23H2+ / 装 7-Zip）省流量的可选件；py7zr 缺席时 WARN 并只交 zip。
 [CmdletBinding()]
 param(
     [string]$Version = '',
@@ -23,6 +35,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $binDir = Join-Path $repoRoot 'build\win_media'
 # 当前 native 构建真实产物：不再依赖历史上已不存在的 nycdesk_peer.exe。
 $nativeRequired = @('nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll')
+# Go 工具仍必须在 build\win_media：它进 tools 包，不进 portable 包。
 $toolRequired = @('signaling-windows.exe', 'nycdesk-devcert.exe')
 # 随包签发 CA（NYCD-431 增量）：1809 降级取链第 2 级来源。权威源在仓库 pki/deploy/，
 # 不从 binDir 取（native 怎么编出来的都要带）；漏拷的包在全新 1809 上仍 ChainIncomplete。
@@ -49,26 +62,6 @@ $packageName = 'nycdesk-' + $Version + '-win-x64-portable'
 $stage = Join-Path $OutDir $packageName
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-foreach ($name in $required) {
-    if ($name -in @('signaling-windows.exe', 'nycdesk-devcert.exe')) { continue }
-    Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $stage $name)
-}
-$toolsDir = Join-Path $stage 'tools'
-New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
-foreach ($name in @('signaling-windows.exe', 'nycdesk-devcert.exe')) {
-    Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $toolsDir $name)
-}
-# 随包签发 CA：根目录覆盖 nycdesk_client.exe / nycdesk_host.exe / nycdesk_ffi.dll 三处运行形态。
-Copy-Item -LiteralPath $bundledCa -Destination (Join-Path $stage 'signaling-ca.pem')
-Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging\windows\Start-NYCDesk-TestServer.ps1') -Destination (Join-Path $stage 'Start-NYCDesk-TestServer.ps1')
-Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $stage 'README.md')
-$docsDir = Join-Path $stage 'docs'
-New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
-Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\contracts.md') -Destination (Join-Path $docsDir 'contracts.md')
-$acceptanceDoc = Join-Path $repoRoot 'DOC\plan\NYCDesk-实机验收清单-2026-12-15.md'
-if (Test-Path -LiteralPath $acceptanceDoc) {
-    Copy-Item -LiteralPath $acceptanceDoc -Destination (Join-Path $docsDir 'DEVICE-ACCEPTANCE.md')
-}
 
 # 桌面壳是验收交付的必需组成；普通旧调用可不传 -RequireDesktop，但不能用于本次验收。
 $desktopSrc = Join-Path $repoRoot 'apps\desktop_ui\build\windows\x64\runner'
@@ -80,13 +73,21 @@ foreach ($config in @('Release', 'Profile', 'Debug')) {
         break
     }
 }
-if ($null -eq $desktopConfig) {
-    if ($RequireDesktop) {
-        Write-Host 'FAIL: 缺少 nycdesk_desktop_ui.exe；验收包禁止退化为 CLI-only。'
-        exit 2
-    }
+$hasDesktop = $null -ne $desktopConfig
+if ($RequireDesktop -and -not $hasDesktop) {
+    Write-Host 'FAIL: 缺少 nycdesk_desktop_ui.exe；验收包禁止退化为 CLI-only。'
+    exit 2
+}
+
+if (-not $hasDesktop) {
+    # legacy CLI-only 包：根目录 exes/CA 是唯一运行形态，保留旧布局。
     Write-Host 'DEFERRED: 未找到 Flutter Windows 桌面壳；本包不具备桌面 GUI 验收条件。'
+    foreach ($name in $nativeRequired) {
+        Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $stage $name)
+    }
+    Copy-Item -LiteralPath $bundledCa -Destination (Join-Path $stage 'signaling-ca.pem')
 } else {
+    # 桌面包：host/ffi/client/CA 全在 desktop/（exe 旁）里，根目录不再重复拷贝。
     $desktopDest = Join-Path $stage 'desktop'
     New-Item -ItemType Directory -Force -Path $desktopDest | Out-Null
     $desktopFiles = Join-Path (Join-Path $desktopSrc $desktopConfig) '*'
@@ -101,6 +102,19 @@ if ($null -eq $desktopConfig) {
     # 可能没有它（copy_runtime_deps 是构建期拷的），这里补一份而不是赌构建目录是新的。
     Copy-Item -LiteralPath $bundledCa -Destination (Join-Path $desktopDest 'signaling-ca.pem') -Force
     Write-Host ("desktop_bundle={0}" -f $desktopConfig)
+}
+
+Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging\windows\Start-NYCDesk-TestServer.ps1') -Destination (Join-Path $stage 'Start-NYCDesk-TestServer.ps1')
+$scriptsDir = Join-Path $stage 'scripts'
+New-Item -ItemType Directory -Force -Path $scriptsDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $repoRoot 'packaging\windows\fetch-tools.ps1') -Destination (Join-Path $scriptsDir 'fetch-tools.ps1')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $stage 'README.md')
+$docsDir = Join-Path $stage 'docs'
+New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\contracts.md') -Destination (Join-Path $docsDir 'contracts.md')
+$acceptanceDoc = Join-Path $repoRoot 'DOC\plan\NYCDesk-实机验收清单-2026-12-15.md'
+if (Test-Path -LiteralPath $acceptanceDoc) {
+    Copy-Item -LiteralPath $acceptanceDoc -Destination (Join-Path $docsDir 'DEVICE-ACCEPTANCE.md')
 }
 
 Set-Content -LiteralPath (Join-Path $stage 'VERSION') -Value $Version -Encoding ASCII
@@ -122,13 +136,51 @@ foreach ($file in (Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Objec
 }
 Set-Content -LiteralPath (Join-Path $stage 'MANIFEST.txt') -Value ($manifest -join "`n") -Encoding UTF8
 
+# tools 包：zip 内布局保持 tools\*，fetch-tools.ps1 把它解到 portable 包根即恢复 tools\。
+$toolsStageName = 'nycdesk-' + $Version + '-win-x64-tools'
+$toolsStage = Join-Path $OutDir $toolsStageName
+if (Test-Path -LiteralPath $toolsStage) { Remove-Item -LiteralPath $toolsStage -Recurse -Force }
+$toolsBin = Join-Path $toolsStage 'tools'
+New-Item -ItemType Directory -Force -Path $toolsBin | Out-Null
+foreach ($name in $toolRequired) {
+    Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination (Join-Path $toolsBin $name)
+}
+
 $zipPath = Join-Path $OutDir ($packageName + '.zip')
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal
-$zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+# .7z（LZMA2 固实）尽力而为：py7zr 缺席时跳过并 WARN，zip 仍是完整交付物。
+$sevenPath = Join-Path $OutDir ($packageName + '.7z')
+if (Test-Path -LiteralPath $sevenPath) { Remove-Item -LiteralPath $sevenPath -Force }
+$py = Get-Command python -ErrorAction SilentlyContinue
+$made7z = $false
+if ($null -eq $py) {
+    Write-Host 'WARN: 找不到 python，跳过 .7z（zip 仍是交付物）'
+} else {
+    & $py.Source (Join-Path $PSScriptRoot 'make_7z.py') $stage $sevenPath
+    if ($LASTEXITCODE -eq 0) {
+        $made7z = $true
+    } else {
+        if (Test-Path -LiteralPath $sevenPath) { Remove-Item -LiteralPath $sevenPath -Force }
+        Write-Host ("WARN: .7z 未生成（make_7z.py 退出码 {0}），zip 仍是交付物" -f $LASTEXITCODE)
+    }
+}
+
+$toolsZipPath = Join-Path $OutDir ($toolsStageName + '.zip')
+if (Test-Path -LiteralPath $toolsZipPath) { Remove-Item -LiteralPath $toolsZipPath -Force }
+Compress-Archive -Path (Join-Path $toolsStage '*') -DestinationPath $toolsZipPath -CompressionLevel Optimal
+
+$sums = New-Object System.Collections.Generic.List[string]
+foreach ($artifact in @($zipPath, $toolsZipPath) + @($(if ($made7z) { $sevenPath } else { $null }))) {
+    if ($null -eq $artifact) { continue }
+    $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sums.Add($hash + '  ' + (Split-Path -Leaf $artifact))
+}
 $sumsPath = Join-Path $OutDir 'SHA256SUMS.txt'
-$sumLine = $zipHash + '  ' + (Split-Path -Leaf $zipPath)
-Set-Content -LiteralPath $sumsPath -Value $sumLine -Encoding ASCII
+Set-Content -LiteralPath $sumsPath -Value ($sums -join "`n") -Encoding ASCII
 Write-Host ("portable_zip={0}" -f $zipPath)
-Write-Host ("sha256={0}" -f $zipHash)
+if ($made7z) { Write-Host ("portable_7z={0}" -f $sevenPath) }
+Write-Host ("tools_zip={0}" -f $toolsZipPath)
+Write-Host ("sha256={0}" -f ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()))
 exit 0

@@ -123,7 +123,8 @@ jobs:
             'packaging/windows/build-portable.ps1',
             'packaging/windows/build-msix.ps1',
             'packaging/windows/verify-portable-lifecycle.ps1',
-            'packaging/windows/Start-NYCDesk-TestServer.ps1'
+            'packaging/windows/Start-NYCDesk-TestServer.ps1',
+            'packaging/windows/fetch-tools.ps1'
           )
           foreach ($file in $files) {
             $tokens = $null
@@ -143,6 +144,8 @@ jobs:
       - name: Flutter pub get
         working-directory: apps/desktop_ui
         run: flutter pub get
+      - name: 安装 py7zr（.7z 产物用，pin 版本）
+        run: python -m pip install --disable-pip-version-check py7zr==1.1.5
       - name: 构建 Windows GUI（Debug 验收构建）
         working-directory: apps/desktop_ui
         run: flutter build windows --debug
@@ -168,6 +171,7 @@ jobs:
           name: windows-artifacts
           path: |
             packaging/dist/*.zip
+            packaging/dist/*.7z
             packaging/dist/*.msix
             packaging/dist/SHA256SUMS.txt
             packaging/dist/sbom/*.json
