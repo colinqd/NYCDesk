@@ -69,6 +69,11 @@ Future<void> pumpSessionShellPage(
   bool openDesktop = true,
   bool enterCapture = true,
   VoidCallback? onDisconnect,
+  bool reconnecting = false,
+  int reconnectAttempt = 0,
+  Duration? reconnectIn,
+  String? reconnectError,
+  VoidCallback? onReconnect,
 }) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = const Size(1280, 2000);
@@ -88,6 +93,11 @@ Future<void> pumpSessionShellPage(
       audioChannel: audioChannel,
       hostAudioChannel: hostAudioChannel,
       videoChannel: videoChannel,
+      reconnecting: reconnecting,
+      reconnectAttempt: reconnectAttempt,
+      reconnectIn: reconnectIn,
+      reconnectError: reconnectError,
+      onReconnect: onReconnect,
     ),
   ));
   for (int index = 0; index < pumps; ++index) {

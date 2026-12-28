@@ -110,6 +110,11 @@ class SessionShellPage extends StatefulWidget {
     this.hostAudioChannel,
     this.videoChannel,
     this.visible = true,
+    this.reconnecting = false,
+    this.reconnectAttempt = 0,
+    this.reconnectIn,
+    this.reconnectError,
+    this.onReconnect,
   });
 
   /// 所在页签当前是否可见（壳用 IndexedStack 保活，切走时页面仍在树里）。
@@ -219,6 +224,21 @@ class SessionShellPage extends StatefulWidget {
   /// null = 走原有纹理/占位路径：Windows 的共享纹理行为一个字节都不变。
   /// Linux embedder 没有外部纹理接口，只能把解码后的 [ui.Image] 画进 RawImage。
   final ValueListenable<ui.Image?>? cpuFrames;
+
+  /// D6（NYCD-450）：会话断开后控制器是否正在自动重连。
+  final bool reconnecting;
+
+  /// 已经发起过的重连次数（0 = 还在等第一次倒计时）。
+  final int reconnectAttempt;
+
+  /// 距下一次自动重连还有多久；null = 不在倒计时（正在拨号或没在重连）。
+  final Duration? reconnectIn;
+
+  /// 最近一次重连失败的原因；null = 没有失败（或已经成功）。
+  final String? reconnectError;
+
+  /// 用户点「重新连接」：立即发起一次重连（不等倒计时）。
+  final VoidCallback? onReconnect;
 
   @override
   State<SessionShellPage> createState() => _SessionShellPageState();
@@ -798,13 +818,19 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// D4 状态胶囊（NYCD-433 批 1）：会话状态一行说清——连接中 / 已连接
   /// （通道 + RTT）/ 已断开 / 失败（原因）。三个旧表达（会话卡、失败卡、
   /// 常驻 chip）都随舞台化退役，胶囊是唯一的常驻状态位。
+  ///
+  /// D6（NYCD-450）：会话建立即死（live 明确说不在跑）时不能落回「连接中…」；
+  /// 重连中/重连失败各有一个准确口态。
   Widget _buildStatusCapsule(ThemeData theme) {
     final String? error = _sessionError;
     final bool running = _sessionRunning;
-    // 「已断开」= 进场快照说在跑、live 明确说停了且没有失败原因（有的话按失败说，
-    // 原因比结论更有用）。
-    final bool dropped =
-        !running && widget.session.sessionRunning && error == null;
+    final bool explicitlyStopped = live?.sessionRunning == false;
+    // 「已断开」= 会话确实停了且没有失败原因（有的话按失败说，原因比结论更有用）。
+    // 进场快照说在跑、live 说停了，或进场即死（快照与 live 都说没在跑）都算。
+    final bool dropped = !running &&
+        error == null &&
+        (explicitlyStopped || widget.session.sessionRunning);
+    final String? detail = error ?? (!widget.reconnecting ? widget.reconnectError : null);
     final Color dotColor;
     final String label;
     if (error != null) {
@@ -813,6 +839,12 @@ class _SessionShellPageState extends State<SessionShellPage>
     } else if (running) {
       dotColor = kSuccess;
       label = '已连接';
+    } else if (widget.reconnecting) {
+      dotColor = const Color(0xFFF59E0B);
+      label = '重连中…';
+    } else if (widget.reconnectError != null) {
+      dotColor = theme.colorScheme.error;
+      label = '重连失败';
     } else if (dropped) {
       dotColor = kDanger;
       label = '已断开';
@@ -841,11 +873,11 @@ class _SessionShellPageState extends State<SessionShellPage>
           Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
           // 已连接才补通道与 RTT：这两条是「连得怎么样」，断开/失败时说别的。
           if (running && error == null) ..._buildCapsuleQuality(),
-          if (error != null) ...<Widget>[
+          if (detail != null) ...<Widget>[
             const SizedBox(width: 6),
             Flexible(
               child: Text(
-                error,
+                detail,
                 style: const TextStyle(color: Colors.white70, fontSize: 12),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -873,6 +905,109 @@ class _SessionShellPageState extends State<SessionShellPage>
         ],
       ),
     );
+  }
+
+  /// D6：断线/重连/失败的居中卡片（画面定格压暗，原因 + 重新连接 + 返回）。
+  ///
+  /// 为什么放在画面层之上、胶囊之下：画面要「定格压暗」告诉用户它停了，但状态胶囊
+  /// 仍是唯一的常驻状态位，不能被卡片盖掉。
+  Widget _buildDropOverlay(ThemeData theme) {
+    final String? error = _sessionError;
+    final bool reconnecting = widget.reconnecting;
+    final String? reconnectError = widget.reconnectError;
+    final String title;
+    final String reason;
+    if (reconnecting) {
+      title = '重连中…';
+      reason = reconnectError != null ? '上次重连失败：$reconnectError' : '正在重新连接…';
+    } else if (error != null) {
+      title = '会话失败';
+      reason = error;
+    } else if (reconnectError != null) {
+      title = '重连失败';
+      reason = reconnectError;
+    } else {
+      title = '会话已断开';
+      reason = '对端关闭了连接或会话已结束。画面停在最后一帧。';
+    }
+    final String? countdown = reconnecting ? _reconnectCountdownText() : null;
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.55),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Material(
+                key: const Key('sessionDropCard'),
+                elevation: 8,
+                borderRadius: BorderRadius.circular(12),
+                color: theme.colorScheme.surface,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        key: const Key('sessionDropTitle'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        reason,
+                        key: const Key('sessionDropReason'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      if (countdown != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(
+                          countdown,
+                          key: const Key('sessionReconnectCountdown'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          FilledButton(
+                            key: const Key('sessionReconnectButton'),
+                            onPressed: widget.onReconnect,
+                            child: const Text('重新连接'),
+                          ),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            key: const Key('sessionDropBackButton'),
+                            onPressed: widget.onDisconnect,
+                            child: const Text('返回'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _reconnectCountdownText() {
+    final Duration? left = widget.reconnectIn;
+    if (left == null) {
+      final int attempt = widget.reconnectAttempt;
+      return attempt > 0 ? '正在重新连接…（第 $attempt 次）' : '正在重新连接…';
+    }
+    final int seconds = left.inSeconds < 1 ? 1 : left.inSeconds;
+    return '约 $seconds 秒后自动重连（第 ${widget.reconnectAttempt + 1} 次）';
   }
 
   /// 已连接态的胶囊尾巴：通道（直连/打洞/中继）与输入 RTT。数据没到就少说。
@@ -1262,6 +1397,17 @@ class _SessionShellPageState extends State<SessionShellPage>
     // 打开本机输入法才让落点接管键盘，上屏结果走 session.text。
     final bool textEnabled =
         capturing && widget.onText != null && _localImeEnabled;
+    final String? sessionError = _sessionError;
+    final bool sessionRunning = _sessionRunning;
+    final bool explicitlyStopped = live?.sessionRunning == false;
+    final bool dropped = !sessionRunning &&
+        sessionError == null &&
+        (explicitlyStopped || session.sessionRunning);
+    final bool showDropCard = !sessionRunning &&
+        (sessionError != null ||
+            dropped ||
+            widget.reconnecting ||
+            widget.reconnectError != null);
     // 页面内容本体：视频区 + 统计卡。1×1 的 IME 探测框不在这一支里
     // （放进 Column 会挤出一行空白），它在 [ImeTextForwarder] 自己的 Stack 里。
     final Widget content = Stack(
@@ -1291,6 +1437,7 @@ class _SessionShellPageState extends State<SessionShellPage>
             toolbarTrailing: _buildDisconnectPill(),
           ),
         ),
+        if (showDropCard) _buildDropOverlay(theme),
         Positioned(
           top: 0,
           left: 0,

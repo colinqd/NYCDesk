@@ -1050,6 +1050,11 @@ class _PairingPageState extends State<PairingPage> {
             hostAudioChannel: widget.hostAudioChannel,
             live: _controller.live,
             onDisconnect: _controller.disconnect,
+            reconnecting: _controller.reconnecting,
+            reconnectAttempt: _controller.reconnectAttempt,
+            reconnectIn: _controller.reconnectIn,
+            reconnectError: _controller.reconnectError,
+            onReconnect: _controller.reconnectNow,
             onInput: _controller.sendInput,
             // coveredKey 会一路传到 FFI 与被控端（schema_rev 18）；网关不支持时页面
             // 会退回「客户端自己丢副本」，不会让同一个字符在远端出现两次。
