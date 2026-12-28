@@ -177,6 +177,13 @@ tasks.withType<Test>().configureEach {
     dependsOn(prewarmRobolectricDeps)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricDepsDir.get().asFile.absolutePath)
+    // Robolectric 沙箱启动会把 Conscrypt 插到 JVM 全局 JCA provider 第 1 位且从不恢复
+    // （AndroidTestEnvironment：removeProvider("BC") + insertProviderAt(OpenSSLProvider, 1)）。
+    // 同一个 worker JVM 里执行序排在任何 Robolectric 类之后的 TLS 用例从此拿到 Conscrypt 的
+    // SSLContext —— ALPN 读回空、SRP 被对端关闭，就是 CI 上 30 条 net 用例的确定性红（NYCD-458）。
+    // 类执行序本地与 CI 不同、worker 还会跨次构建复用，所以修在状态本身：OFF 档不做这次插入；
+    // 现有 Robolectric 用例只建视图/prefs、不做 TLS，沙箱内 TLS 行为变化对它们无影响。
+    systemProperty("robolectric.conscryptMode", "OFF")
 }
 
 dependencies {
