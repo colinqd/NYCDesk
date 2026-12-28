@@ -7,6 +7,7 @@ import android.graphics.drawable.StateListDrawable
 import android.graphics.Color
 import android.text.Editable
 import android.text.InputType
+import android.text.Spanned
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
@@ -156,12 +157,30 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     /**
      * 点「发送」的唯一落地点：在 IO 线程逐块投递，回到 UI 线程把结局画到面板上。
      *
-     * 三个不变量都在这里：
+     * 四个不变量都在这里：
      *  * 编辑期一个字符都不发（本函数是唯一的投递入口）；
+     *  * 组词（composing）未上屏不发：那些字还没有最终形态，发出去就是把「nihao」
+     *    当正文发走——2026-12-21 的重复提交正是这一类。对齐桌面 #221 的语义：
+     *    composing 不算草稿，点候选上屏之后才进正文；
      *  * 顺序 = 文本顺序（[KeyboardComposer.chunks] 按字符切）；
      *  * **成功才清空**、失败只保留没发出去的那部分并给出可见提示。
      */
     private fun sendDraft() {
+        // 组词（composing）区间在场 = 还有没上屏的拼音：那些字没有最终形态，直接发出去
+        // 就是把「nihao」当正文发走——2026-12-21 的重复提交正是这一类。对齐桌面 #221 的
+        // 语义：composing 不算草稿，点候选上屏之后才进正文。
+        val spanned = field.text as? Spanned
+        val composing = spanned != null && spanned.getSpans(0, spanned.length, Any::class.java)
+            .any { spanned.getSpanFlags(it) and Spanned.SPAN_COMPOSING != 0 }
+        if (composing) {
+            // 提示直接写在面板上而不走 [KeyboardComposer]：组词状态属于输入法/视图层，
+            // 不是草稿状态机的一部分，composer 不知道也不该知道输入法的存在。
+            notice.text = "输入法还在组词：先点候选上屏（或按回车确认），再点发送"
+            notice.setTextColor(UiPalette.INK_MUTED_ARGB)
+            notice.visibility = View.VISIBLE
+            Log.i("NYCDESK", "kb_send_result=blocked reason=composing")
+            return
+        }
         val locked = lockedModifiers()
         val chars = composer.draft.length
         runOnIo {
@@ -613,14 +632,14 @@ private fun entryRow(
         setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 4))
         // 多行 + 禁止 IME 把回车当 action：这才是「回车 = 换行」。
         //
-        // VISIBLE_PASSWORD + NO_SUGGESTIONS 不是「当密码框用」，而是**关掉输入法的改写权**：
-        // 这个框是传输缓冲，不是文章。开着联想/纠错/拼音组合时，草稿会变成输入法加工过的样子
-        // ——2026-12-21 实测：发 `capyinputtestrcapytest`，Notepad 落地
-        // `capyinppu't'ca'p'y'test'te's't'r`（撇号是输入法的分词符，重复是组合文本被重复提交）。
-        // 转换表与注入都是对的（ScanCodes 的 US 表、input_win 的扫描码注入），坏在草稿本身。
-        // VISIBLE_PASSWORD 让输入法不做组合、不纠错、不给候选，同时文字仍然可见（不是圆点）。
+        // 多行 + 禁止 IME 把回车当 action：这才是「回车 = 换行」。
+        //
+        // NO_SUGGESTIONS 只关掉英文的联想/纠错改写（2026-12-21 撇号分词的教训）。
+        // **不能**再上 VISIBLE_PASSWORD：密码变体会让输入法按密码框处理——不组词、
+        // 不给候选、连中/英切换项都收掉（2026-12-28 真机：搜狗只剩字母直上，中文必死）。
+        // 组词的保护在 sendDraft：composing 区间未上屏就不发（对齐桌面 #221 的语义）。
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = EditorInfo.IME_FLAG_NO_ENTER_ACTION
         isSingleLine = false
         minLines = KeyboardPad.FIELD_MIN_LINES

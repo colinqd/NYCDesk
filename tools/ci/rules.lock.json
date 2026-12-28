@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "2d3f2d14c058e044",
-          "value": 31180,
-          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
+          "digest": "18fcf8cf588cf50e",
+          "value": 31193,
+          "why": "NYCD-455: IME composing fix + text framing + modifier logs change measured window; dup baseline re-signed at 30926/31193 digest 7e620291bbfa"
         },
         "abs_headroom": {
-          "digest": "9512d95d00d61bde",
-          "value": 254,
-          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
+          "digest": "8acc23987b8960d8",
+          "value": 267,
+          "why": "NYCD-455: IME composing fix + text framing + modifier logs change measured window; dup baseline re-signed at 30926/31193 digest 7e620291bbfa"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "aa229d01584866ee",
-          "value": "ac355620313253756471dfd82f7e8bb025c935a4d060af78e4573697b67ee9d6",
-          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
+          "digest": "6b9c5a6a80c10d84",
+          "value": "7e620291bbfafb0482213503d865b7dfec0109917cb7a94abe0fddff329c5fb1",
+          "why": "NYCD-455: IME composing fix + text framing + modifier logs change measured window; dup baseline re-signed at 30926/31193 digest 7e620291bbfa"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "5510f779303fa139",
-          "value": 2078650,
-          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
+          "digest": "398efb35c96516a1",
+          "value": 2079554,
+          "why": "NYCD-455: IME composing fix + text framing + modifier logs change measured window; dup baseline re-signed at 30926/31193 digest 7e620291bbfa"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

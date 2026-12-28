@@ -329,6 +329,11 @@ internal fun MainActivity.sendSpecialKey(key: KeyboardPad.Key) {
         modifierState.lockedScanCodes,
         needsShift = key.needsShift,
     )
+    Log.i(
+        "NYCDESK",
+        "kb_stroke key=${key.scanCode} label=${key.label} needsShift=${key.needsShift} " +
+            "actions=${keys.size} latched=${modifierState.lockedScanCodes}",
+    )
     // 这一击已经把锁存的修饰键展开成 down→键→up 了一整组，锁存随之作废（见
     // ModifierState.releaseAfterStroke）：留着的话，接下来每个字都会带上 Ctrl。
     modifierState.releaseAfterStroke()
@@ -354,6 +359,13 @@ internal fun MainActivity.sendSpecialKey(key: KeyboardPad.Key) {
  */
 internal fun MainActivity.toggleModifierKey(key: KeyboardPad.Key) {
     val locked = modifierState.toggle(key.scanCode)
+    // 真机 Win+D 失败取证（2026-12-28）：锁存是纯本地状态，先钉住「用户按下的那一刻
+    // 到底锁没锁上」，现场才知道断在锁存这一跳还是后面的发送。
+    Log.i(
+        "NYCDESK",
+        "kb_toggle key=${key.scanCode} label=${key.label} locked=$locked " +
+            "latched=${modifierState.lockedScanCodes}",
+    )
     refreshLatchedKeys()
     coordReadout.text = if (locked) {
         "键盘：${key.label} 已锁存（接下来每次发送都带 ${key.label}，整段文字也会变成快捷键）"

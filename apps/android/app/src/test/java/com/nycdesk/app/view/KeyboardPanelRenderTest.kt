@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.text.InputType
+import android.text.Spanned
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -288,19 +289,72 @@ class KeyboardPanelRenderTest {
     }
 
     @Test
-    fun `输入框不接受输入法改写`() {
-        // 草稿就是发出去的东西：输入法一旦能组合/纠错，用户看到的和远端收到的就不是一回事
-        // （2026-12-21：撇号分词符 + 重复字符落进 Notepad）。
+    fun `输入框让输入法能组词（中文能上屏）`() {
+        // 草稿是发出去的东西，但「输入法组词」不等于「改写草稿」：拼音组合、候选上屏
+        // 是用户产生中文的唯一入口。2026-12-21 为治英文自动改写加了 VISIBLE_PASSWORD，
+        // 结果输入法按密码框处理——搜狗连中/英切换项都不显示，中文永远进不来
+        // （2026-12-28 真机复现：用户报「无法切换中文」）。防改写靠 NO_SUGGESTIONS
+        // 与发送前的组词拦截，不靠密码变体。
         val s = stage()
         assertEquals(
-            "没有 TYPE_TEXT_VARIATION_VISIBLE_PASSWORD，输入法会做组合与纠错",
-            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-            s.panel.field.inputType and InputType.TYPE_MASK_VARIATION,
+            "密码变体会让输入法关闭组词与候选（中文必死）",
+            0, s.panel.field.inputType and InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+        )
+        assertEquals(
+            InputType.TYPE_CLASS_TEXT,
+            s.panel.field.inputType and InputType.TYPE_MASK_CLASS,
         )
         assertNotEquals(
-            "没有 TYPE_TEXT_FLAG_NO_SUGGESTIONS，输入法会给候选并改写草稿",
+            "没有 TYPE_TEXT_FLAG_MULTI_LINE，回车会被 IME 当 action",
+            0, s.panel.field.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+        )
+        assertNotEquals(
+            "没有 TYPE_TEXT_FLAG_NO_SUGGESTIONS，英文输入会被自动纠错改写（2026-12-21）",
             0, s.panel.field.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
         )
+    }
+
+    @Test
+    fun `组词未上屏时点发送不发包并提示`() {
+        // composing 区间里的字没有最终形态：拼音字母直接发出去，远端看到的就是
+        // 「nihao」而不是「你好」——2026-12-21 的重复提交正是这一类。对齐桌面 #221
+        // 的语义：composing 不算草稿，上屏（点候选）之后才进正文。
+        val s = stage()
+        s.panel.field.setText("abcnihao")
+        s.panel.field.editableText.setSpan(
+            Any(),
+            3, "abcnihao".length,
+            Spanned.SPAN_COMPOSING or Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+        s.panel.sendButton.performClick()
+        assertTrue("组词未上屏不许发送：${s.host.actions}", s.host.actions.isEmpty())
+        assertTrue(
+            "要告诉用户为什么没发：${s.panel.notice.text}",
+            s.panel.notice.text.contains("组词"),
+        )
+        assertEquals("被拦下的草稿必须原样保留", "abcnihao", s.panel.draftText())
+    }
+
+    @Test
+    fun `组词上屏后恢复正常发送`() {
+        val s = stage()
+        s.panel.field.setText("abcnihao")
+        val editable = s.panel.field.editableText
+        val span = Any()
+        editable.setSpan(
+            span, 3, "abcnihao".length,
+            Spanned.SPAN_COMPOSING or Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+        // 上屏 = 输入法用 commitText 把 composing 区间换成最终文本并摘掉区间标记。
+        editable.replace(3, "abcnihao".length, "你好")
+        editable.removeSpan(span)
+        s.panel.sendButton.performClick()
+        assertEquals(
+            "整段含非 ASCII → 走文本通道按序发出",
+            listOf("text:abc你好"),
+            s.host.actions,
+        )
+        assertEquals("发送成功后输入框清空", "", s.panel.draftText())
     }
 
     // ---------- 用例①：编辑期零发送 ----------
