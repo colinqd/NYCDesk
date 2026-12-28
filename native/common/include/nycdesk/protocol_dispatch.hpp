@@ -620,9 +620,9 @@ inline bool IsHostAudioStateJson(const json::Value& root) noexcept {
 
 // 画面开关（schema_rev 36，NYCD-433 任务 B）：video_enable(68)。
 //
-// 判别键是 `enabled`（required bool，生成器恒写出）。全协议里只有 unlock_service_set
-// 也带 `enabled`，但它同时带 `action`（ControlAction 键）——排除 action 键之后两组
-// 键集不相交，且本条必须在 unlock_service_set 的判别之前或独立成立都不冲突。
+// 判别 = `enabled`（required bool，生成器恒写出）在场且 `action` 不在场。privacy_screen
+// 的请求/ack 与 unlock_service_set 也带 `enabled`，但它们都带 `action`（ControlAction 键）
+// ——排除 action 键之后键集不相交，且本条在它们的判别之前或独立成立都不冲突。
 // detail（人类可读）可有可无，不参与判别。
 inline bool IsVideoEnableJson(const json::Value& root) noexcept {
   return root.IsObject() && root.Find("enabled") != nullptr && root.Find("action") == nullptr;
