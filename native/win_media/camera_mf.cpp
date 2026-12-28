@@ -64,9 +64,7 @@ std::uint64_t SteadyUs() {
 class OcclusionMonitor final : public IMFCameraOcclusionStateReportCallback {
  public:
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-    if (ppv == nullptr) {
-      return E_POINTER;
-    }
+    if (ppv == nullptr) return E_POINTER;
     if (riid == IID_IUnknown || riid == IID_IMFCameraOcclusionStateReportCallback) {
       *ppv = this;
       return S_OK;
@@ -80,16 +78,12 @@ class OcclusionMonitor final : public IMFCameraOcclusionStateReportCallback {
   HRESULT STDMETHODCALLTYPE OnOcclusionStateReport(
       IMFCameraOcclusionStateReport* report) override {
     DWORD state = 0;
-    if (report != nullptr && SUCCEEDED(report->GetOcclusionState(&state))) {
-      state_.store(state);
-    }
+    if (report != nullptr && SUCCEEDED(report->GetOcclusionState(&state))) state_.store(state);
     return S_OK;
   }
   bool Start(const std::wstring& symbolic_link) {
     module_ = ::LoadLibraryW(L"mfsensorgroup.dll");
-    if (module_ == nullptr) {
-      return false;
-    }
+    if (module_ == nullptr) return false;
     using CreateFn = HRESULT(WINAPI*)(LPCWSTR, IMFCameraOcclusionStateReportCallback*,
                                       IMFCameraOcclusionStateMonitor**);
     const auto create = reinterpret_cast<CreateFn>(
@@ -108,10 +102,8 @@ class OcclusionMonitor final : public IMFCameraOcclusionStateReportCallback {
       (void)monitor_->Stop();
       monitor_.Reset();
     }
-    if (module_ != nullptr) {
-      ::FreeLibrary(module_);
-      module_ = nullptr;
-    }
+    if (module_ != nullptr) ::FreeLibrary(module_);
+    module_ = nullptr;
     state_.store(0);
     available_.store(false);
   }
@@ -232,16 +224,11 @@ class MfCameraBackend final : public CameraBackend {
   bool running() const override { return running_.load(); }
 
   bool HardwareOcclusion(bool* occluded) const override {
+    const bool available = occlusion_.available();
     if (occluded != nullptr) {
-      *occluded = false;
+      *occluded = available && occlusion_.occluded();
     }
-    if (!occlusion_.available()) {
-      return false;
-    }
-    if (occluded != nullptr) {
-      *occluded = occlusion_.occluded();
-    }
-    return true;
+    return available;
   }
 
  private:

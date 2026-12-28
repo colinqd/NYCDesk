@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "25934f300ee89d88",
-          "value": 30954,
-          "why": "PR-2 三轮复核修复后 dup 基线刷新：dup 30564 / cap 30954 / 余量 390，input_digest 008201d1d1a7；win_media 16679/16750（未变）"
+          "digest": "461cac26a3965f73",
+          "value": 31024,
+          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
         },
         "abs_headroom": {
-          "digest": "48a1a756f2d83f1d",
-          "value": 390,
-          "why": "PR-2 三轮复核修复后 dup 基线刷新：dup 30564 / cap 30954 / 余量 390，input_digest 008201d1d1a7；win_media 16679/16750（未变）"
+          "digest": "841a05fd378a2c06",
+          "value": 460,
+          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "PR-2 复核二轮修复后 dup 基线刷新：dup 30564 / cap 30952 / 余量 388，input_digest 01e49f954719；win_media 16679/16750（+111 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
         },
         "files": {
-          "digest": "afd7745eb5969016",
-          "value": 1449,
-          "why": "PR-2 复核修复后 dup 基线刷新：dup 30632 / cap 30920 / 余量 288（上批 184 回升），input_digest 51b346199e49；win_media 16678/16750（+110 行平台 API 胶水：IMMNotificationClient 默认设备跟随）"
+          "digest": "53d2dd2504402eec",
+          "value": 1453,
+          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "7bfdc4bea7f2a669",
-          "value": "008201d1d1a75e6684f02a2eed3a5f0952409bc05c3f8e540849885213918d93",
-          "why": "PR-2 三轮复核修复后 dup 基线刷新：dup 30564 / cap 30954 / 余量 390，input_digest 008201d1d1a7；win_media 16679/16750（未变）"
+          "digest": "bb1126961a460bbf",
+          "value": "ce3d6120656ff116656c4962b777ecf9976ed9ecb79e47d384660d8d8d15472b",
+          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "3e8a043791cdec2d",
-          "value": 2063589,
-          "why": "PR-2 三轮复核修复后 dup 基线刷新：dup 30564 / cap 30954 / 余量 390，input_digest 008201d1d1a7；win_media 16679/16750（未变）"
+          "digest": "9bd3639fba9b0d03",
+          "value": 2068241,
+          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -424,9 +424,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "contract.schema_rev_max": {
-          "digest": "76a50887d8f1c2e9",
-          "value": 36,
-          "why": "schema_rev_max 35→36 随 schema_rev 36 走（NYCD-433 任务 B：video_enable(68, both)+AudioSource/AudioEndpoint+audio_start.source/AudioDevice.endpoint；老对端回 VERSION_UNSUPPORTED 非致命会话继续；dup/boundary/metrics 阈值本轮一个都没动）"
+          "digest": "7a61b53701befdae",
+          "value": 37,
+          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
