@@ -15,6 +15,7 @@ class KeyboardComposerTest {
     /** 假远端：记录收到的动作序列，可以指定「第几次投递时失败」。 */
     private class FakeRemote {
         val sequence = ArrayList<String>()
+        val texts = ArrayList<String>()
         var deliveries = 0
         var failAt = -1
 
@@ -25,8 +26,10 @@ class KeyboardComposerTest {
                 when (action) {
                     is TextDiffPlanner.Action.Key ->
                         sequence.add("${action.scanCode}:${if (action.down) "down" else "up"}")
-                    is TextDiffPlanner.Action.Text ->
+                    is TextDiffPlanner.Action.Text -> {
                         sequence.add("text:${action.text}:${action.replaceLen}")
+                        texts.add(action.text)
+                    }
                 }
             }
         }
@@ -182,5 +185,48 @@ class KeyboardComposerTest {
         assertEquals("", composer.draft)
         assertEquals(0, remote.deliveries)
         assertNull(composer.notice)
+    }
+
+    // ---------- 长文本分帧（用户 2026-12-28：长文本要分帧连续发） ----------
+
+    @Test
+    fun `超长中文草稿分帧连续发送且不丢字`() {
+        val remote = FakeRemote()
+        val composer = composer()
+        val draft = "你好".repeat(300) // 600 个 UTF-16 码元
+        composer.edit(draft)
+        val result = composer.send { chunk -> remote.deliver(chunk) }
+        assertTrue("分帧发送也必须整体成功", result is KeyboardComposer.Result.Sent)
+        assertEquals("600 码元按每帧 256 要切 3 帧", 3, remote.texts.size)
+        assertEquals("分帧不许丢字、不许重字", draft, remote.texts.joinToString(""))
+        assertTrue(
+            "每一帧都不得超上限",
+            remote.texts.all { it.length <= KeyboardComposer.TEXT_FRAME_MAX_UNITS },
+        )
+        assertTrue(
+            "只有首帧允许携带回改长度，其余帧必须纯追加",
+            remote.sequence.filter { it.startsWith("text:") }.drop(1).all { it.endsWith(":0") },
+        )
+    }
+
+    @Test
+    fun `分帧边界不切代理对`() {
+        val remote = FakeRemote()
+        val composer = composer()
+        // U+10000 是增补平面字符，占 2 个 UTF-16 码元：1 + 300*2 = 601 码元，
+        // 第一个 256 边界正好落在一对代理的中间（draft[255] 是高代理）。
+        val astral = String(Character.toChars(0x10000))
+        val draft = "a" + astral.repeat(300)
+        composer.edit(draft)
+        val result = composer.send { chunk -> remote.deliver(chunk) }
+        assertTrue(result is KeyboardComposer.Result.Sent)
+        assertEquals("代理对回退后仍是三帧", 3, remote.texts.size)
+        for (frame in remote.texts.dropLast(1)) {
+            assertFalse(
+                "帧尾不得停在孤立高代理上",
+                Character.isHighSurrogate(frame.last()),
+            )
+        }
+        assertEquals("分帧不许丢字", draft, remote.texts.joinToString(""))
     }
 }

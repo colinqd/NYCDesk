@@ -14,6 +14,16 @@ package com.nycdesk.app.input
  */
 class KeyboardComposer {
 
+    companion object {
+        /**
+         * 单条文本帧的上限（UTF-16 码元）。
+         *
+         * 超过就分帧连续发（用户 2026-12-28）：一帧扛整段长文意味着注入端要一次性灌几百个
+         * KEYEVENTF_UNICODE，通道与注入缓冲都按帧界算更稳；帧变小后顺序仍由发送循环保证。
+         */
+        const val TEXT_FRAME_MAX_UNITS = 256
+    }
+
     /** 一段可独立投递的文本：从 [start] 起 [length] 个 UTF-16 码元，对应 [actions]。 */
     data class Chunk(val start: Int, val length: Int, val actions: List<TextDiffPlanner.Action>)
 
@@ -58,11 +68,41 @@ class KeyboardComposer {
     fun chunks(lockedModifiers: Set<Int> = emptySet()): List<Chunk> {
         if (draft.isEmpty()) return emptyList()
         if (ScanCodes.planForText(draft) == null) {
-            return listOf(Chunk(0, draft.length, TextDiffPlanner.emit(draft, lockedModifiers)))
+            // 整段含非 ASCII → 走文本通道；超过 [TEXT_FRAME_MAX_UNITS] 分帧连续发，
+            // 长文本不再扛在一帧上（用户 2026-12-28）。
+            val action = TextDiffPlanner.emit(draft, lockedModifiers).single() as TextDiffPlanner.Action.Text
+            return textChunks(0, action.text, action.replaceLen)
         }
         return draft.indices.map { index ->
             Chunk(index, 1, TextDiffPlanner.emit(draft.substring(index, index + 1), lockedModifiers))
         }
+    }
+
+    /**
+     * 把整段文本按 [TEXT_FRAME_MAX_UNITS] 切成多块：只有第一块保留原 replace_len
+     * （回改只对已注入文本的末尾生效一次），后续块一律纯追加；段界不切 UTF-16 代理对。
+     */
+    private fun textChunks(start: Int, text: String, replaceLen: Int): List<Chunk> {
+        if (text.length <= TEXT_FRAME_MAX_UNITS) {
+            return listOf(Chunk(start, text.length, listOf(TextDiffPlanner.Action.Text(text, replaceLen))))
+        }
+        val chunks = ArrayList<Chunk>()
+        var begin = 0
+        var first = true
+        while (begin < text.length) {
+            var end = minOf(begin + TEXT_FRAME_MAX_UNITS, text.length)
+            if (end < text.length && Character.isHighSurrogate(text[end - 1])) end -= 1
+            val part = text.substring(begin, end)
+            chunks.add(
+                Chunk(
+                    start + begin, part.length,
+                    listOf(TextDiffPlanner.Action.Text(part, if (first) replaceLen else 0)),
+                ),
+            )
+            first = false
+            begin = end
+        }
+        return chunks
     }
 
     /**
