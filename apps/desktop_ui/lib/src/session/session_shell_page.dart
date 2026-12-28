@@ -1319,9 +1319,24 @@ class _SessionShellPageState extends State<SessionShellPage>
     _modifiers.clear();
     if (mounted) {
       setState(() => _capturing = false);
+      _reclaimPanelFocus();
     } else {
       _capturing = false;
     }
+  }
+
+  /// 退捕获后若「更多」面板仍开着，把焦点收回页面级节点：IME 开时退捕获会移除
+  /// ImeTextForwarder，焦点落到 ModalScope，第二次 Esc 到不了 _onPageKey
+  /// （NYCD-451 R2 low / R3 low）。
+  void _reclaimPanelFocus() {
+    if (!_panelVisible) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _panelVisible) {
+        _pageFocus.requestFocus();
+      }
+    });
   }
 
   /// 发一条协议 `ReleaseAll`（kind 4，`desktopInputReleaseAll`）。
@@ -1494,15 +1509,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     if (_capturing) {
       _exitCapture(reason: 'escape');
-      // IME 开时退捕获会移除 ImeTextForwarder，焦点落到 ModalScope；面板还开着就把
-      // 焦点收回页面级节点，第二次 Esc 才能到 _onPageKey 关面板（NYCD-451 R2 low）。
-      if (_panelVisible) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _panelVisible) {
-            _pageFocus.requestFocus();
-          }
-        });
-      }
+      _reclaimPanelFocus();
       return true;
     }
     if (_panelVisible) {

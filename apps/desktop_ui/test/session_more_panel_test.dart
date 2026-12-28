@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 
 import 'support/expect_keys.dart';
 import 'support/session_page.dart';
@@ -77,6 +78,39 @@ void main() {
     expectKey('controlPanel');
 
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump();
+    expectKey('controlPanel');
+    expectNoKey('sessionCaptureBadge');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expectNoKey('controlPanel');
+  });
+
+  testWidgets('IME 开：会话死时退捕获也把焦点收回，Esc 能关面板', (WidgetTester tester) async {
+    await pumpSessionUiPage(
+      tester,
+      onInput: (DesktopInputEvent event) => 0,
+      onText: (String text, int replaceLen, int coveredKey) => 0,
+      initialLocalImeEnabled: true,
+      openDesktop: true,
+      enterCapture: true,
+    );
+    expectKey('sessionCaptureBadge');
+    await openSessionMore(tester);
+    expectKey('controlPanel');
+
+    // 会话死掉（live 说不在跑）→ didUpdateWidget 走 _dropCapture；面板仍开着。
+    await pumpSessionUiPage(
+      tester,
+      onInput: (DesktopInputEvent event) => 0,
+      onText: (String text, int replaceLen, int coveredKey) => 0,
+      initialLocalImeEnabled: true,
+      live: const SessionLiveState(sessionRunning: false),
+      openDesktop: false,
+      enterCapture: false,
+    );
     await tester.pump();
     await tester.pump();
     expectKey('controlPanel');
