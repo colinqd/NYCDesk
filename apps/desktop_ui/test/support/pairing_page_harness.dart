@@ -77,6 +77,27 @@ Future<void> pumpControllerPage(
   await tester.pumpAndSettle();
 }
 
+/// 在连接页输入「配对码@主机:端口」并提交（D6 重连闭环等用例共用）。
+Future<void> submitPairingCode(
+  WidgetTester tester, {
+  String code = '123456',
+  String host = '127.0.0.1',
+  bool settle = false,
+}) async {
+  await tester.enterText(
+    find.byKey(const Key('pairingConnectField')),
+    '$code@$host:3389',
+  );
+  await tester.pump();
+  await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+    await tester.pump();
+  }
+}
+
 /// 「连上之后被记下来」的那台设备（直连、明文，与真机测试占位同一形状）。
 const SessionSummary kRecordedDevice = SessionSummary(
   host: '127.0.0.1',

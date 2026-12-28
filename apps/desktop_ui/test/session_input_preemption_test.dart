@@ -103,6 +103,8 @@ void main() {
     );
     events.clear();
 
+    // 批 2：面板收进「更多」弹层；点开后再点「键盘输入」框。
+    await openSessionMore(tester);
     // 用户点进面板的「键盘输入」框：焦点落在本地面板上。
     await tester.tap(find.byKey(const Key('controlPanelText')));
     await tester.pump();
@@ -187,6 +189,8 @@ void main() {
     );
     events.clear();
 
+    // 批 2：面板默认收起；Tab 要移出转发器子树，得先有子树外的可聚焦控件（面板）。
+    await openSessionMore(tester);
     // Tab：外发 + 本地焦点移出转发器。
     await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);
     await tester.pump();
@@ -286,6 +290,8 @@ void main() {
       );
       events.clear();
 
+      // 批 2：面板收进「更多」弹层；点开后再用鼠标真手势点「键盘输入」框。
+      await openSessionMore(tester);
       // 鼠标真手势点面板「键盘输入」框：焦点落在本地面板文本框上。
       final Offset panelCenter =
           tester.getCenter(find.byKey(const Key('controlPanelText')));

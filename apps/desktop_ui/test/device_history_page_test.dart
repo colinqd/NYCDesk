@@ -14,13 +14,7 @@ import 'support/pairing_page_harness.dart';
 import 'support/expect_keys.dart';
 
 Future<void> connectDirect(WidgetTester tester, {String host = '127.0.0.1', String code = '123456'}) async {
-  await tester.enterText(
-    find.byKey(const Key('pairingConnectField')),
-    '$code@$host:3389',
-  );
-  await tester.pump();
-  await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-  await tester.pumpAndSettle();
+  await submitPairingCode(tester, host: host, code: code, settle: true);
 }
 
 void main() {

@@ -194,6 +194,7 @@ class ControlPanel extends StatefulWidget {
     this.mediaEnabled = false,
     this.onOpenFileManager,
     this.textureTip,
+    this.sessionError,
   });
 
   /// 当前布局（左上角归一化 + 收起）。
@@ -208,6 +209,9 @@ class ControlPanel extends StatefulWidget {
   /// 纹理排障读数（NYCD-176 会话卡 trailing 的收编处）。null = 没有可说的
   /// （会话页不给就不显示）。
   final String? textureTip;
+
+  /// 会话级失败/重连失败原因（NYCD-450，439 残留）：胶囊里单行省略，完整文案住在这里。
+  final String? sessionError;
 
   final List<RemoteDisplay> displays;
   final int selectedDisplayId;
@@ -540,6 +544,18 @@ class _ControlPanelState extends State<ControlPanel> {
             key: const Key('controlPanelChannel'),
             style: theme.textTheme.bodySmall,
           ),
+        if (widget.sessionError != null && widget.sessionError!.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 4),
+          Text(
+            '失败原因',
+            style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
+          ),
+          Text(
+            widget.sessionError!,
+            key: const Key('controlPanelSessionError'),
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+        ],
         Text(
           width == null ? '画面：等待首帧' : '画面：$width×$height',
           key: const Key('controlPanelFrame'),

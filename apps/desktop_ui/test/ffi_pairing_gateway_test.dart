@@ -12,6 +12,7 @@ import 'package:nycdesk_desktop_ui/native/relative_pointer.dart';
 import 'package:nycdesk_desktop_ui/native/texture_registrar.dart';
 import 'package:nycdesk_desktop_ui/protocol/gen/errors_gen.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/ffi_pairing_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_controller.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_error_text.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/trust/dev_trust.dart';
@@ -937,6 +938,126 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(gateway.liveState.value.sessionRunning, isTrue);
     expect(gateway.liveState.value.sessionError, isNull);
+  });
+
+  // NYCD-451 high：原生失败序列是 FAILED（带原因）→ DISCONNECTED（message=null）。
+  // DISCONNECTED 只是会话线程结束，不能把失败原因洗掉；否则控制器会当成普通断线
+  // 自动重连，TLS_PIN_MISMATCH/AUTH_FAILED 会被无限重试。
+  test('FFI 网关：FAILED 后紧跟 DISCONNECTED，失败原因保留到成功连接/用户断开', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: FakeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    expect(await future, isA<PairingSuccess>());
+    await Future<void>.delayed(Duration.zero);
+
+    fake.emitSessionEvent(running: false, message: 'TLS_PIN_MISMATCH：服务器证书与 pin 不匹配');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(gateway.liveState.value.sessionError, contains('TLS_PIN_MISMATCH'));
+
+    fake.emitSessionEvent(running: false);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(gateway.liveState.value.sessionRunning, isFalse);
+    expect(gateway.liveState.value.sessionError, contains('TLS_PIN_MISMATCH'),
+        reason: 'DISCONNECTED 不能把 FAILED 的原因洗掉');
+
+    fake.emitSessionEvent(running: true);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(gateway.liveState.value.sessionError, isNull, reason: '成功连接才清失败原因');
+
+    fake.emitSessionEvent(running: false, message: 'AUTH_FAILED：配对认证失败');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    await gateway.disconnect();
+    expect(gateway.liveState.value.sessionError, isNull, reason: '用户主动断开才清失败原因');
+  });
+
+  // NYCD-451 high 的端到端判据：真实 FFI 网关 + 控制器，FAILED→DISCONNECTED 不进自动重连。
+  test('FFI 网关 + 控制器：FAILED→DISCONNECTED 不进入自动重连', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..established = true
+      ..tlsKeepRunning = true
+      ..peerPinValue = 'observed-pin';
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: FakeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+    final PairingController controller = PairingController(
+      gateway: gateway,
+      host: '127.0.0.1',
+      port: '3389',
+      code: '123456',
+      timeout: const Duration(milliseconds: 50),
+      retryBackoff: const <Duration>[Duration(milliseconds: 10)],
+    );
+    addTearDown(controller.dispose);
+
+    await controller.submit();
+    expect(controller.phase, PairingPhase.connected);
+    expect(controller.reconnecting, isFalse);
+
+    fake.emitSessionEvent(running: false, message: 'TLS_PIN_MISMATCH：服务器证书与 pin 不匹配');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    fake.emitSessionEvent(running: false);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(controller.reconnecting, isFalse,
+        reason: '认证类失败不许被 DISCONNECTED 洗成自动重连');
+    expect(controller.reconnectError, isNull);
+    expect(gateway.liveState.value.sessionError, contains('TLS_PIN_MISMATCH'));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(controller.reconnecting, isFalse);
+  });
+
+  // NYCD-451 R2 medium：真实 FFI 先发 CONNECTED 再返回 PairingSuccess；重连成功必须
+  // 把新摘要（新 textureId）装上，否则旧纹理已 unregister，首帧前会黑屏。
+  test('FFI 网关 + 控制器：重连成功后 controller.session 换成新摘要（textureId 新值）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..established = true
+      ..tlsKeepRunning = true
+      ..peerPinValue = 'observed-pin';
+    final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: registrar,
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+    final PairingController controller = PairingController(
+      gateway: gateway,
+      host: '127.0.0.1',
+      port: '3389',
+      code: '123456',
+      timeout: const Duration(milliseconds: 50),
+      retryBackoff: const <Duration>[Duration(milliseconds: 10)],
+    );
+    addTearDown(controller.dispose);
+
+    await controller.submit();
+    expect(controller.phase, PairingPhase.connected);
+    expect(controller.session?.textureId, 99, reason: '前置：首次连接注册的引擎纹理');
+
+    fake.emitSessionEvent(running: false);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    for (int i = 0; i < 200 && controller.reconnecting; ++i) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(controller.reconnecting, isFalse);
+    expect(controller.phase, PairingPhase.connected);
+    expect(controller.session?.textureId, 100,
+        reason: '重连成功必须装上新的 SessionSummary（旧 textureId 99 已 unregister）');
+    expect(registrar.registerCalls, 2);
   });
 
   test('FFI 网关：老 DLL 没有屏表导出时不给数据、也不假装成功', () async {

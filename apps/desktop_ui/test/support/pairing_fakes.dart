@@ -9,6 +9,8 @@ import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 
+import 'session_page.dart';
+
 /// 内存版服务器簿：widget 测试跑在 FakeAsync 里，真实文件 IO 的 await 永远不会完成。
 class FakeServerBookStore extends ServerBookStore {
   FakeServerBookStore([this._book = const ServerBook()])
@@ -64,6 +66,78 @@ class FakePairingGateway extends PairingGateway {
   @override
   Future<void> disconnect() async {
     disconnects++;
+  }
+}
+
+/// 重连用例的一步：本次连接前写入的 live 状态（可空）与结果（空 = 成功）。
+class ReconnectStep {
+  const ReconnectStep({this.live, this.failure});
+
+  const ReconnectStep.live(SessionLiveState state)
+      : live = state,
+        failure = null;
+
+  const ReconnectStep.failure(PairingResult result)
+      : live = null,
+        failure = result;
+
+  final SessionLiveState? live;
+  final PairingResult? failure;
+}
+
+/// 带实时状态、按调用顺序返回预设结果的假网关（D6 重连状态机与连接页闭环共用）。
+class ReconnectPairingGateway extends FakePairingGateway {
+  ReconnectPairingGateway(super.responses);
+
+  factory ReconnectPairingGateway.fromSteps(
+    List<ReconnectStep> steps, {
+    SessionSummary? summary,
+  }) {
+    final SessionSummary session = summary ?? sessionSummaryForTests();
+    late final ReconnectPairingGateway gateway;
+    gateway = ReconnectPairingGateway(<Future<PairingResult> Function()>[
+      for (final ReconnectStep step in steps)
+        () async {
+          final SessionLiveState? state = step.live;
+          if (state != null) {
+            gateway.live.value = state;
+          }
+          final PairingResult? failure = step.failure;
+          if (failure != null) {
+            return failure;
+          }
+          return PairingSuccess(session);
+        },
+    ]);
+    return gateway;
+  }
+
+  /// 进场即死：第一次连接返回成功但 live 立即是断开，第二次重连成功。
+  factory ReconnectPairingGateway.sessionDiedThenReconnects() =>
+      ReconnectPairingGateway.fromSteps(const <ReconnectStep>[
+        ReconnectStep.live(SessionLiveState(sessionRunning: false)),
+        ReconnectStep.live(SessionLiveState(sessionRunning: true)),
+      ]);
+
+  /// 正常连上后对端断开，再重连成功。
+  factory ReconnectPairingGateway.connectedThenReconnects() =>
+      ReconnectPairingGateway.fromSteps(const <ReconnectStep>[
+        ReconnectStep.live(SessionLiveState(sessionRunning: true)),
+        ReconnectStep.live(SessionLiveState(sessionRunning: true)),
+      ]);
+
+  final ValueNotifier<SessionLiveState> live =
+      ValueNotifier<SessionLiveState>(const SessionLiveState());
+
+  @override
+  ValueListenable<SessionLiveState> get liveState => live;
+
+  @override
+  Future<void> disconnect() async {
+    await super.disconnect();
+    // 真实 FfiPairingGateway.disconnect() 会把 live 重置成 const（sessionRunning=null）；
+    // 假网关也照做，否则「重连拨号期间 UI 回退旧摘要显示已连接」这类问题测不出来。
+    live.value = const SessionLiveState();
   }
 }
 

@@ -13,6 +13,7 @@ import 'package:nycdesk_desktop_ui/src/session/media_lanes.dart';
 import 'package:nycdesk_desktop_ui/src/session/mouse_lock.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 import 'support/expect_keys.dart';
+import 'support/pairing_page_harness.dart';
 
 /// 记录调用顺序的假夹取：顺序本身就是被测对象（先起通道再夹取、失败要撤）。
 class FakeCursorClip implements CursorClip {
@@ -481,12 +482,7 @@ void main() {
 
       await tester.pumpWidget(build(visible: true));
       await tester.pump();
-      await tester.enterText(
-          find.byKey(const Key('pairingConnectField')), '123456@127.0.0.1:3389');
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('pairingSubmitButton')));
-      await tester.pump();
-      await tester.pump();
+      await submitPairingCode(tester);
       expectKey('sessionShellPage');
 
       await tester.tap(find.byKey(const Key('sessionLaneDesktop')));

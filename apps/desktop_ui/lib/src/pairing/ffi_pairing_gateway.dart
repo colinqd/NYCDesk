@@ -730,10 +730,14 @@ class FfiPairingGateway implements PairingGateway, CursorSource {
   /// 这两件事以前都没有出口 —— 界面读的是配对时拍的 SessionSummary 快照，
   /// 于是远端掉了以后状态条还写着「会话进行中」，输入也照样往一个已经关掉的通道里发。
   void _onSessionEvent(DesktopSessionEvent event) {
+    // 原生失败序列是 FAILED（带原因）→ DISCONNECTED（message=null）：后者只是会话
+    // 线程结束，不能把前一条失败原因洗掉——否则控制器看到 sessionError==null 会把
+    // TLS_PIN_MISMATCH/AUTH_FAILED 当成普通断线无限自动重连（NYCD-451 high）。
+    // 只有成功连接（CONNECTED）或用户主动 disconnect（重置 live）才清失败原因。
     _live.value = _live.value.copyWith(
       sessionRunning: event.running,
       sessionError: event.message,
-      clearSessionError: event.message == null,
+      clearSessionError: event.running,
     );
   }
 

@@ -29,6 +29,7 @@ import 'src/platform/window_activation.dart';
 import 'src/settings/desktop_settings.dart';
 import 'src/settings/identity_probe.dart';
 import 'src/session/control_panel.dart';
+import 'src/session/session_fullscreen.dart';
 import 'src/settings/log_buffer.dart';
 import 'src/settings/signaling_file.dart';
 import 'src/settings/unlock_service_control.dart';
@@ -458,6 +459,7 @@ Future<void> main(List<String> args) async {
     identityProbe: IdentityProbe(),
     unlockService: UnlockServiceControl(),
     panelLayoutStore: FileControlPanelLayoutStore(settings: SettingsPaths.forCurrentPlatform()),
+    fullscreen: const WindowManagerSessionFullscreen(),
     logBuffer: log,
     logDirectory: logDirectory,
     // 宿主日志目录与桌面 UI 的日志目录是**两处**（前者是 `%LOCALAPPDATA%\NYCDesk`）：
@@ -514,6 +516,7 @@ class NycDeskApp extends StatelessWidget {
     this.videoChannel,
     this.hostAudioChannel,
     this.clipboardChannel,
+    this.fullscreen,
   });
 
   /// 托盘菜单「设置」把壳切到设置页用的请求通道；null = 外部不切页（测试）。
@@ -538,6 +541,9 @@ class NycDeskApp extends StatelessWidget {
   /// 剪贴板通道（v1.27，schema_rev 34）。null = 老 DLL 没有这组导出，界面不显示剪贴板区。
   final ClipboardChannel? clipboardChannel;
   final HostAudioChannel? hostAudioChannel;
+
+  /// D3（NYCD-450）：会话页全屏/窗口切换能力；null = 不提供入口（测试/旧环境）。
+  final SessionFullscreen? fullscreen;
 
   /// 仅进程启动时由 NYCDESK_AUTOCONNECT 注入；widget 测试保持 null。
   final String? autoHost;
@@ -624,6 +630,7 @@ class NycDeskApp extends StatelessWidget {
               autoPort: autoPort,
               autoCode: autoCode,
               autoSignaling: autoSignaling,
+              fullscreen: fullscreen,
             )
           : AppShell(
               tabRequest: tabRequest,
@@ -654,6 +661,7 @@ class NycDeskApp extends StatelessWidget {
               hostLogDirectory: hostLogDirectory,
               unlockService: unlockService,
               panelLayoutStore: panelLayoutStore,
+              fullscreen: fullscreen,
             ),
     );
   }

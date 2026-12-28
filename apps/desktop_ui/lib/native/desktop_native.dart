@@ -507,7 +507,7 @@ class CameraStateEvent {
   final int height;
   final int fps;
 
-  /// v1.30：对端画面是否被遮挡（硬件隐私开关/挡板/合盖）。
+  /// v1.31：对端画面是否被遮挡（硬件隐私开关/挡板/合盖）。
   final bool occluded;
 }
 

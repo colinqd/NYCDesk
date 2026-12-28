@@ -266,6 +266,7 @@ void main() {
       onInput: (DesktopInputEvent _) => 0,
       live: const SessionLiveState(inputRejected: 3, inputDeliveryErrors: 1),
     );
+    await openSessionMore(tester);
 
     expect(find.text('注入被拒：3'), findsOneWidget);
     expect(find.text('投递失败：1'), findsOneWidget);
@@ -279,6 +280,7 @@ void main() {
       onInput: (DesktopInputEvent _) => 0,
       live: const SessionLiveState(),
     );
+    await openSessionMore(tester);
 
     expect(find.text('注入被拒：0'), findsOneWidget);
     expectNoKey('sessionInputBlockedHint');

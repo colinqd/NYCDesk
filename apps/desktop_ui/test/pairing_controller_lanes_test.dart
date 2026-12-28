@@ -19,6 +19,8 @@ PairingController _connectedController(LiveFakePairingGateway gateway) {
     port: '3389',
     code: '123456',
   );
+  // D6 起对端断开会自动排重连定时器：用例结束必须收掉，否则定时器会在后续用例里拨号。
+  addTearDown(controller.dispose);
   return controller;
 }
 

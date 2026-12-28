@@ -34,6 +34,7 @@ import 'letterbox_fit.dart';
 import 'media_lanes.dart';
 import 'mouse_lock.dart';
 import 'scan_code_map.dart';
+import 'session_fullscreen.dart';
 
 /// 文本通道 BUSY 重试的**次数上限**（不含首次发送）。
 ///
@@ -110,6 +111,12 @@ class SessionShellPage extends StatefulWidget {
     this.hostAudioChannel,
     this.videoChannel,
     this.visible = true,
+    this.reconnecting = false,
+    this.reconnectAttempt = 0,
+    this.reconnectIn,
+    this.reconnectError,
+    this.onReconnect,
+    this.fullscreen,
   });
 
   /// 所在页签当前是否可见（壳用 IndexedStack 保活，切走时页面仍在树里）。
@@ -220,6 +227,24 @@ class SessionShellPage extends StatefulWidget {
   /// Linux embedder 没有外部纹理接口，只能把解码后的 [ui.Image] 画进 RawImage。
   final ValueListenable<ui.Image?>? cpuFrames;
 
+  /// D6（NYCD-450）：会话断开后控制器是否正在自动重连。
+  final bool reconnecting;
+
+  /// 已经发起过的重连次数（0 = 还在等第一次倒计时）。
+  final int reconnectAttempt;
+
+  /// 距下一次自动重连还有多久；null = 不在倒计时（正在拨号或没在重连）。
+  final Duration? reconnectIn;
+
+  /// 最近一次重连失败的原因；null = 没有失败（或已经成功）。
+  final String? reconnectError;
+
+  /// 用户点「重新连接」：立即发起一次重连（不等倒计时）。
+  final VoidCallback? onReconnect;
+
+  /// D3（NYCD-450）：全屏/窗口切换的窗口能力；null = 不提供入口（测试/旧环境）。
+  final SessionFullscreen? fullscreen;
+
   @override
   State<SessionShellPage> createState() => _SessionShellPageState();
 }
@@ -306,6 +331,17 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 当前是否处于锁定态（来自 [MouseLock.onChanged]，只驱动 UI）。
   bool _mouseLocked = false;
 
+  /// D3（NYCD-450）：当前是否处于全屏（由 [SessionFullscreen] 回报）。
+  bool _fullscreen = false;
+
+  /// 全屏切换的串行链：快速连按两次时，后一次必须等前一次落定再读最新
+  /// [_fullscreen]，否则两次都读到旧值、第二次退不出全屏（NYCD-451 low）。
+  Future<void> _fullscreenToggle = Future<void>.value();
+
+  /// 排队/在途的全屏切换数：dispose 时即使 `_fullscreen` 还没翻成 true，也要发
+  /// `setFullscreen(false)` 把窗口收回来（NYCD-451 R2 low）。
+  int _fullscreenPending = 0;
+
   /// 键盘捕获是否开着：点画面进入，`Esc` / 失焦 / 断开 / 离开页面退出。
   ///
   /// 为什么要有这个状态，而不是「页面有焦点就把按键发出去」：那样用户在本机别的窗口
@@ -321,7 +357,15 @@ class _SessionShellPageState extends State<SessionShellPage>
   ///
   /// 摘要里的 [SessionSummary.sessionRunning] 是**配对那一刻**拍的：远端断开以后它仍然
   /// 是 true，于是状态条一直写着「会话进行中」，输入也继续往一个死通道里发。
-  bool get _sessionRunning => live?.sessionRunning ?? widget.session.sessionRunning;
+  bool get _sessionRunning {
+    // 重连中/重连失败时 live 可能被网关 disconnect() 重置成 null；此时不能回退到
+    // 配对时的旧摘要（它永远写着 true），否则拨号期间胶囊显示「已连接」、卡片消失
+    // （NYCD-451 R2 medium）。
+    if (widget.reconnecting || widget.reconnectError != null) {
+      return false;
+    }
+    return live?.sessionRunning ?? widget.session.sessionRunning;
+  }
 
   /// 打开文件管理窗口。
   ///
@@ -444,6 +488,13 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 浮动控制面板：位置/收起（归一化，落盘见 [ControlPanelLayoutStore]）。
   ControlPanelLayout _panelLayout = const ControlPanelLayout();
 
+  /// 面板是否展开（NYCD-450 批 2）：默认收起，点工具条「更多」才出现，不盖画面。
+  bool _panelVisible = false;
+
+  /// 页面级焦点：面板展开且当前没有任何焦点时占住焦点，让 Esc 能关面板
+  /// （NYCD-451 low 6）；不参与 Tab 遍历，不抢转发器/输入法的焦点。
+  final FocusNode _pageFocus = FocusNode(debugLabel: 'nycdesk-session-page');
+
   @override
   void initState() {
     super.initState();
@@ -461,6 +512,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     unawaited(_applyLocalIme(_localImeEnabled));
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
+    unawaited(_refreshFullscreen());
     WidgetsBinding.instance.addObserver(this);
     // 截图入口（见 [kInitialLanesDefine]）：**只在 debug 构建里**才可能生效。
     //
@@ -521,6 +573,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     if (oldWidget.visible && !widget.visible) {
       _exitCapture(reason: 'hidden');
       _unlockMouse();
+      _exitFullscreen();
     }
   }
 
@@ -565,6 +618,8 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     _mouseLock?.dispose();
     _mouseLock = null;
+    _pageFocus.dispose();
+    _exitFullscreen();
     super.dispose();
   }
 
@@ -792,19 +847,43 @@ class _SessionShellPageState extends State<SessionShellPage>
                 ? () => unawaited(_applyLocalIme(!_localImeEnabled))
                 : null,
       ),
+      // D3（NYCD-450）：全屏/窗口切换（与 F11 同一个动作）。
+      if (widget.fullscreen != null)
+        _toolbarIcon(
+          key: const Key('sessionFullscreen'),
+          tooltip: _fullscreen ? '退出全屏（F11）' : '全屏（F11）',
+          icon: _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+          color: _fullscreen ? kSuccess : Colors.white70,
+          onPressed: () => unawaited(_toggleFullscreen()),
+        ),
+      // 批 2（NYCD-450）：面板收进「更多」弹层——默认不盖画面，点开才出现
+      // 连接详情 / 发送文本逃生门 / 通道读数。
+      _toolbarIcon(
+        key: const Key('sessionToolbarMore'),
+        tooltip: _panelVisible ? '收起更多（连接详情/发送文本/通道）' : '更多：连接详情 / 发送文本 / 通道',
+        icon: Icons.more_horiz,
+        color: _panelVisible ? kSuccess : Colors.white70,
+        onPressed: _togglePanel,
+      ),
     ];
   }
 
   /// D4 状态胶囊（NYCD-433 批 1）：会话状态一行说清——连接中 / 已连接
   /// （通道 + RTT）/ 已断开 / 失败（原因）。三个旧表达（会话卡、失败卡、
   /// 常驻 chip）都随舞台化退役，胶囊是唯一的常驻状态位。
+  ///
+  /// D6（NYCD-450）：会话建立即死（live 明确说不在跑）时不能落回「连接中…」；
+  /// 重连中/重连失败各有一个准确口态。
   Widget _buildStatusCapsule(ThemeData theme) {
     final String? error = _sessionError;
     final bool running = _sessionRunning;
-    // 「已断开」= 进场快照说在跑、live 明确说停了且没有失败原因（有的话按失败说，
-    // 原因比结论更有用）。
-    final bool dropped =
-        !running && widget.session.sessionRunning && error == null;
+    final bool explicitlyStopped = live?.sessionRunning == false;
+    // 「已断开」= 会话确实停了且没有失败原因（有的话按失败说，原因比结论更有用）。
+    // 进场快照说在跑、live 说停了，或进场即死（快照与 live 都说没在跑）都算。
+    final bool dropped = !running &&
+        error == null &&
+        (explicitlyStopped || widget.session.sessionRunning);
+    final String? detail = error ?? (!widget.reconnecting ? widget.reconnectError : null);
     final Color dotColor;
     final String label;
     if (error != null) {
@@ -813,6 +892,12 @@ class _SessionShellPageState extends State<SessionShellPage>
     } else if (running) {
       dotColor = kSuccess;
       label = '已连接';
+    } else if (widget.reconnecting) {
+      dotColor = const Color(0xFFF59E0B);
+      label = '重连中…';
+    } else if (widget.reconnectError != null) {
+      dotColor = theme.colorScheme.error;
+      label = '重连失败';
     } else if (dropped) {
       dotColor = kDanger;
       label = '已断开';
@@ -821,7 +906,7 @@ class _SessionShellPageState extends State<SessionShellPage>
       dotColor = const Color(0xFFF59E0B);
       label = '连接中…';
     }
-    return Container(
+    final Widget capsule = Container(
       key: const Key('sessionStatusCapsule'),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
@@ -841,11 +926,11 @@ class _SessionShellPageState extends State<SessionShellPage>
           Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
           // 已连接才补通道与 RTT：这两条是「连得怎么样」，断开/失败时说别的。
           if (running && error == null) ..._buildCapsuleQuality(),
-          if (error != null) ...<Widget>[
+          if (detail != null) ...<Widget>[
             const SizedBox(width: 6),
             Flexible(
               child: Text(
-                error,
+                detail,
                 style: const TextStyle(color: Colors.white70, fontSize: 12),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -873,6 +958,119 @@ class _SessionShellPageState extends State<SessionShellPage>
         ],
       ),
     );
+    // 439 残留：胶囊单行省略收尾，长原因（TLS_PIN_MISMATCH 两段 pin）悬停看全文。
+    final String? tooltip = error ?? widget.reconnectError;
+    if (tooltip == null) {
+      return capsule;
+    }
+    return Tooltip(
+      key: const Key('sessionStatusCapsuleTooltip'),
+      message: tooltip,
+      child: capsule,
+    );
+  }
+
+  /// D6：断线/重连/失败的居中卡片（画面定格压暗，原因 + 重新连接 + 返回）。
+  ///
+  /// 为什么放在画面层之上、胶囊之下：画面要「定格压暗」告诉用户它停了，但状态胶囊
+  /// 仍是唯一的常驻状态位，不能被卡片盖掉。
+  Widget _buildDropOverlay(ThemeData theme) {
+    final String? error = _sessionError;
+    final bool reconnecting = widget.reconnecting;
+    final String? reconnectError = widget.reconnectError;
+    final String title;
+    final String reason;
+    if (reconnecting) {
+      title = '重连中…';
+      reason = reconnectError != null ? '上次重连失败：$reconnectError' : '正在重新连接…';
+    } else if (error != null) {
+      title = '会话失败';
+      reason = error;
+    } else if (reconnectError != null) {
+      title = '重连失败';
+      reason = reconnectError;
+    } else {
+      title = '会话已断开';
+      reason = '对端关闭了连接或会话已结束。画面停在最后一帧。';
+    }
+    final String? countdown = reconnecting ? _reconnectCountdownText() : null;
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.55),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Material(
+                key: const Key('sessionDropCard'),
+                elevation: 8,
+                borderRadius: BorderRadius.circular(12),
+                color: theme.colorScheme.surface,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        key: const Key('sessionDropTitle'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        reason,
+                        key: const Key('sessionDropReason'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      if (countdown != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(
+                          countdown,
+                          key: const Key('sessionReconnectCountdown'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          FilledButton(
+                            key: const Key('sessionReconnectButton'),
+                            onPressed: widget.onReconnect,
+                            child: const Text('重新连接'),
+                          ),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            key: const Key('sessionDropBackButton'),
+                            onPressed: widget.onDisconnect,
+                            child: const Text('返回'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _reconnectCountdownText() {
+    final Duration? left = widget.reconnectIn;
+    if (left == null) {
+      final int attempt = widget.reconnectAttempt;
+      return attempt > 0 ? '正在重新连接…（第 $attempt 次）' : '正在重新连接…';
+    }
+    final int seconds = left.inSeconds < 1 ? 1 : left.inSeconds;
+    return '约 $seconds 秒后自动重连（第 ${widget.reconnectAttempt + 1} 次）';
   }
 
   /// 已连接态的胶囊尾巴：通道（直连/打洞/中继）与输入 RTT。数据没到就少说。
@@ -1121,9 +1319,24 @@ class _SessionShellPageState extends State<SessionShellPage>
     _modifiers.clear();
     if (mounted) {
       setState(() => _capturing = false);
+      _reclaimPanelFocus();
     } else {
       _capturing = false;
     }
+  }
+
+  /// 退捕获后若「更多」面板仍开着，把焦点收回页面级节点：IME 开时退捕获会移除
+  /// ImeTextForwarder，焦点落到 ModalScope，第二次 Esc 到不了 _onPageKey
+  /// （NYCD-451 R2 low / R3 low）。
+  void _reclaimPanelFocus() {
+    if (!_panelVisible) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _panelVisible) {
+        _pageFocus.requestFocus();
+      }
+    });
   }
 
   /// 发一条协议 `ReleaseAll`（kind 4，`desktopInputReleaseAll`）。
@@ -1160,6 +1373,77 @@ class _SessionShellPageState extends State<SessionShellPage>
     ));
   }
 
+  /// D3：读一次窗口当前的全屏状态（页面重建/切回时对齐真实窗口）。
+  Future<void> _refreshFullscreen() async {
+    final SessionFullscreen? fs = widget.fullscreen;
+    if (fs == null) {
+      return;
+    }
+    try {
+      final bool value = await fs.isFullscreen();
+      if (!mounted || value == _fullscreen) {
+        return;
+      }
+      setState(() => _fullscreen = value);
+    } on Object catch (error) {
+      debugPrint('[nycdesk] 读取全屏状态失败：$error');
+    }
+  }
+
+  /// D3：全屏/窗口切换（工具条按钮与 F11 共用）。
+  Future<void> _toggleFullscreen() async {
+    final SessionFullscreen? fs = widget.fullscreen;
+    if (fs == null) {
+      return;
+    }
+    // 快速连按时后一次必须看到前一次的结果：把切换排成串行链，每次轮到自己时
+    // 再读最新 _fullscreen（否则两次都读到旧值，第二次退不出全屏，NYCD-451 low）。
+    final Future<void> previous = _fullscreenToggle;
+    final Completer<void> gate = Completer<void>();
+    _fullscreenToggle = gate.future;
+    _fullscreenPending++;
+    try {
+      await previous;
+      if (!mounted) {
+        return;
+      }
+      final bool next = !_fullscreen;
+      await fs.setFullscreen(next);
+      if (!mounted) {
+        return;
+      }
+      setState(() => _fullscreen = next);
+    } on Object catch (error) {
+      debugPrint('[nycdesk] 切换全屏失败：$error');
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          key: const Key('sessionFullscreenFailed'),
+          content: Text('无法切换全屏：$error'),
+        ),
+      );
+    } finally {
+      _fullscreenPending--;
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
+    }
+  }
+
+  /// 离开会话页/切走页签时退出全屏：全屏是会话页的视图态，不该把应用壳留在里面。
+  void _exitFullscreen() {
+    final SessionFullscreen? fs = widget.fullscreen;
+    if (fs == null || (!_fullscreen && _fullscreenPending == 0)) {
+      return;
+    }
+    _fullscreen = false;
+    unawaited(fs.setFullscreen(false).catchError((Object error) {
+      debugPrint('[nycdesk] 退出全屏失败：$error');
+    }));
+  }
+
   /// 工具条上的锁定开关。夹不上（切桌面/UAC/无前台窗口）时不进入锁定态，
   /// 并用一句话说明「为什么点了没反应」——静默失败会让用户以为按钮坏了。
   Future<void> _toggleMouseLock() async {
@@ -1189,9 +1473,33 @@ class _SessionShellPageState extends State<SessionShellPage>
     );
   }
 
+  /// 打开/收起「更多」面板；展开时若当前没有焦点（鼠标点工具条按钮不会自动聚焦），
+  /// 让页面级焦点占住，Esc 才有地方可落（NYCD-451 low 6）。
+  void _togglePanel() {
+    setState(() => _panelVisible = !_panelVisible);
+    if (!_panelVisible) {
+      return;
+    }
+    final FocusNode? primary = FocusManager.instance.primaryFocus;
+    if (primary == null || primary is FocusScopeNode) {
+      _pageFocus.requestFocus();
+    }
+  }
+
+  /// 页面级 Esc：焦点在面板/页面空白处时也能按「锁定 → 捕获 → 关面板」的顺序消费。
+  KeyEventResult _onPageKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        _onEscape()) {
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   /// Esc 的第一处消费者（两段式，各用一次 Esc）：
   ///   1. 锁定态下先退锁定（远端收到 Esc 会退出全屏/取消对话框，那不是用户此刻想要的）；
-  ///   2. 捕获态下退捕获，并给远端补一条 ReleaseAll。
+  ///   2. 捕获态下退捕获，并给远端补一条 ReleaseAll；
+  ///   3. 「更多」面板展开时关面板（对齐 proto.html:315；捕获态要先退捕获再关）。
   /// 返回 true = 这一条 Esc 已被本地消费，不再转发给远端。
   bool _onEscape() {
     final MouseLock? lock = _mouseLock;
@@ -1201,6 +1509,11 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     if (_capturing) {
       _exitCapture(reason: 'escape');
+      _reclaimPanelFocus();
+      return true;
+    }
+    if (_panelVisible) {
+      setState(() => _panelVisible = false);
       return true;
     }
     return false;
@@ -1262,6 +1575,17 @@ class _SessionShellPageState extends State<SessionShellPage>
     // 打开本机输入法才让落点接管键盘，上屏结果走 session.text。
     final bool textEnabled =
         capturing && widget.onText != null && _localImeEnabled;
+    final String? sessionError = _sessionError;
+    final bool sessionRunning = _sessionRunning;
+    final bool explicitlyStopped = live?.sessionRunning == false;
+    final bool dropped = !sessionRunning &&
+        sessionError == null &&
+        (explicitlyStopped || session.sessionRunning);
+    final bool showDropCard = !sessionRunning &&
+        (sessionError != null ||
+            dropped ||
+            widget.reconnecting ||
+            widget.reconnectError != null);
     // 页面内容本体：视频区 + 统计卡。1×1 的 IME 探测框不在这一支里
     // （放进 Column 会挤出一行空白），它在 [ImeTextForwarder] 自己的 Stack 里。
     final Widget content = Stack(
@@ -1289,6 +1613,7 @@ class _SessionShellPageState extends State<SessionShellPage>
             cursorSource: widget.cursorSource,
             toolbarActions: _buildToolbarActions(),
             toolbarTrailing: _buildDisconnectPill(),
+            dropOverlay: showDropCard ? _buildDropOverlay(theme) : null,
           ),
         ),
         Positioned(
@@ -1372,6 +1697,8 @@ class _SessionShellPageState extends State<SessionShellPage>
       onInput: widget.onInput,
       modifiers: _modifiers,
       onEscape: _onEscape,
+      onToggleFullscreen:
+          widget.fullscreen == null ? null : () => unawaited(_toggleFullscreen()),
       imeComposing: textEnabled ? _imeComposing : null,
       onTextEditingKey: textEnabled
           ? (int scanCode) {
@@ -1402,35 +1729,37 @@ class _SessionShellPageState extends State<SessionShellPage>
     final Widget stacked = Stack(
       children: <Widget>[
         Positioned.fill(child: body),
-        Positioned.fill(
-          child: ControlPanel(
-            layout: _panelLayout,
-            onLayoutChanged: _onPanelLayoutChanged,
-            session: session,
-            live: widget.live,
-            textureTip: _textureTip(),
-            displays: _displays,
-            selectedDisplayId: _selectedDisplayId,
-            onSelectDisplay: widget.onSelectDisplay,
-            onText: _sendText,
-            textEnabled: textEnabled,
-            // 不可用的三种成因分开说：没有通道 / 还没接管键盘 / 没开本机输入法。
-            // 一律写「文本通道不可用」会让用户以为功能坏了（2026-12-25 实测）。
-            textDisabledHint: widget.onText == null
-                ? '文本通道不可用'
-                : (!capturing ? '点击画面接管键盘后可用' : '开启「使用本机输入法」后可用'),
-            transfer: _transfer,
-            clipboard: _clipboard,
-            audio: _audio,
-            hostAudio: _hostAudio,
-            // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
-            // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
-            media: _lanes,
-            onToggleLane: _toggleLane,
-            mediaEnabled: _sessionRunning,
-            onOpenFileManager: _openFileManager,
+        if (_panelVisible)
+          Positioned.fill(
+            child: ControlPanel(
+              layout: _panelLayout,
+              onLayoutChanged: _onPanelLayoutChanged,
+              session: session,
+              live: widget.live,
+              textureTip: _textureTip(),
+              sessionError: _sessionError ?? widget.reconnectError,
+              displays: _displays,
+              selectedDisplayId: _selectedDisplayId,
+              onSelectDisplay: widget.onSelectDisplay,
+              onText: _sendText,
+              textEnabled: textEnabled,
+              // 不可用的三种成因分开说：没有通道 / 还没接管键盘 / 没开本机输入法。
+              // 一律写「文本通道不可用」会让用户以为功能坏了（2026-12-25 实测）。
+              textDisabledHint: widget.onText == null
+                  ? '文本通道不可用'
+                  : (!capturing ? '点击画面接管键盘后可用' : '开启「使用本机输入法」后可用'),
+              transfer: _transfer,
+              clipboard: _clipboard,
+              audio: _audio,
+              hostAudio: _hostAudio,
+              // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
+              // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
+              media: _lanes,
+              onToggleLane: _toggleLane,
+              mediaEnabled: _sessionRunning,
+              onOpenFileManager: _openFileManager,
+            ),
           ),
-        ),
         CameraWindow(controller: _camera, onClose: _closeCameraWindow),
         if (_textErrorCode != null)
           Positioned(
@@ -1464,13 +1793,41 @@ class _SessionShellPageState extends State<SessionShellPage>
           ),
       ],
     );
+    // D3：F11 在页面任意焦点位置都切换全屏（捕获态由 KeyboardForwarder 先消费，
+    // 面板/工具条持焦点时由这层兜住）；没有全屏能力时不绑，F11 照旧走远端。
+    // 「更多」面板展开时 Esc 也要能关（焦点在面板文本框里时 KeyboardForwarder
+    // 收不到 Esc，由这层兜住；面板收起时不绑，Esc 照旧走远端）。
+    final Map<ShortcutActivator, VoidCallback> shortcuts =
+        <ShortcutActivator, VoidCallback>{
+      if (widget.fullscreen != null)
+        const SingleActivator(LogicalKeyboardKey.f11): () {
+          if (widget.visible) {
+            unawaited(_toggleFullscreen());
+          }
+        },
+      if (_panelVisible)
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_panelVisible) {
+            setState(() => _panelVisible = false);
+          }
+        },
+    };
+    final Widget focusable = Focus(
+      focusNode: _pageFocus,
+      skipTraversal: true,
+      onKeyEvent: _onPageKey,
+      child: stacked,
+    );
+    final Widget withShortcuts = shortcuts.isEmpty
+        ? focusable
+        : CallbackShortcuts(bindings: shortcuts, child: focusable);
     if (widget.embedded) {
-      return KeyedSubtree(key: const Key('sessionShellPage'), child: stacked);
+      return KeyedSubtree(key: const Key('sessionShellPage'), child: withShortcuts);
     }
     return Scaffold(
       key: const Key('sessionShellPage'),
       appBar: AppBar(title: const Text('NYCDesk · 会话')),
-      body: stacked,
+      body: withShortcuts,
     );
   }
 
@@ -1522,6 +1879,7 @@ class KeyboardForwarder extends StatefulWidget {
     this.onInput,
     this.modifiers,
     this.onEscape,
+    this.onToggleFullscreen,
     this.takeFocus = true,
     this.imeComposing,
     this.onTextEditingKey,
@@ -1537,6 +1895,9 @@ class KeyboardForwarder extends StatefulWidget {
   /// Esc 的第一处消费者（鼠标锁定用它退出锁定）。返回 true = 已消费，
   /// 这一条 Esc 不再转发给远端；false/null = 照常转发。
   final bool Function()? onEscape;
+
+  /// D3：F11 本地全屏切换；非 null 时 F11 被本地消费，不再转发给远端。
+  final VoidCallback? onToggleFullscreen;
 
   /// 是否由本 widget 的焦点节点**占住**焦点（autofocus + 重连重取）。
   ///
@@ -1680,6 +2041,15 @@ class KeyboardForwarderState extends State<KeyboardForwarder>
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape &&
         (widget.onEscape?.call() ?? false)) {
+      return KeyEventResult.handled;
+    }
+    // D3：F11 是本地全屏键，按下/抬起都消费掉，不能顺手发给远端。
+    if ((event is KeyDownEvent || event is KeyUpEvent) &&
+        event.logicalKey == LogicalKeyboardKey.f11 &&
+        widget.onToggleFullscreen != null) {
+      if (event is KeyDownEvent) {
+        widget.onToggleFullscreen!();
+      }
       return KeyEventResult.handled;
     }
     if (!widget.enabled || widget.onInput == null) {
@@ -1872,6 +2242,7 @@ class SessionVideoDock extends StatefulWidget {
     // 工具条只负责把它们排进一行，不拥有其中任何一个状态。
     this.toolbarActions = const <Widget>[],
     this.toolbarTrailing,
+    this.dropOverlay,
   });
 
   /// 四路开关的唯一状态源（COL-254）。null = 没有 lane（旧测试/预览）：
@@ -1928,6 +2299,10 @@ class SessionVideoDock extends StatefulWidget {
   /// 工具条最右端的常驻项：「断开连接」主入口。收起工具条时它保留（唯一停止
   /// 入口不跟着让位）。
   final Widget? toolbarTrailing;
+
+  /// D6：断线/重连/失败的居中卡片。放在工具条**下面**（先画），工具条仍可点
+  /// （「更多」打开连接详情、断开连接都还要够得着）。
+  final Widget? dropOverlay;
 
   /// 画面内容矩形的**客户端物理像素**矩形（原点 = 窗口内容区左上角）。
   ///
@@ -2279,6 +2654,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                     ),
                   if (widget.frameError != null && desktopOn)
                     _buildFrameError(theme),
+                  if (widget.dropOverlay != null) widget.dropOverlay!,
                   _buildToolbar(
                     theme,
                     geometry,

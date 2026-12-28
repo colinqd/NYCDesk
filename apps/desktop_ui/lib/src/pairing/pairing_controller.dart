@@ -111,6 +111,20 @@ class PairingController extends ChangeNotifier {
   Timer? _retryTimer;
   Completer<void>? _retryWake;
 
+  /// D6（NYCD-450）：会话建立后断开的重连状态。
+  ///
+  /// 为什么重连归控制器而不是会话页：重连要重放**同一次**配对请求（直连或信令），
+  /// 只有控制器手里有它；会话页只负责把状态画成卡片。
+  bool _reconnecting = false;
+  int _reconnectAttempt = 0;
+  Duration? _reconnectIn;
+  String? _reconnectError;
+  bool _reconnectBusy = false;
+  Timer? _reconnectTimer;
+  Timer? _reconnectTicker;
+  PairingRequest? _lastRequest;
+  bool _disposed = false;
+
   /// 上一次提交是不是经信令（[retry] 要重走同一条路）。
   SignalingPairingRequest? _lastSignaling;
 
@@ -171,6 +185,18 @@ class PairingController extends ChangeNotifier {
 
   /// 是否处于「失败后仍在后台重试」：界面据此显示「重试中（第 n 次）」而不是一条死路。
   bool get retrying => _phase == PairingPhase.failed && _retryAttempt > 0;
+
+  /// 会话已建立后断开，是否正在自动重连（D6）。
+  bool get reconnecting => _reconnecting;
+
+  /// 已经发起过的重连次数（0 = 还在等第一次倒计时）。
+  int get reconnectAttempt => _reconnectAttempt;
+
+  /// 距下一次自动重连还有多久；不在重连或正在拨号时为 null。
+  Duration? get reconnectIn => _reconnecting ? _reconnectIn : null;
+
+  /// 最近一次重连失败的原因；null = 没有失败（或已经成功）。
+  String? get reconnectError => _reconnectError;
 
   /// 是否有一个**连接意图**正在推进（正在拨号，或失败后还在后台重试）。
   ///
@@ -316,6 +342,7 @@ class PairingController extends ChangeNotifier {
     _failureKind = PairingFailureKind.none;
     _retryAttempt = 0;
     _failureReasons.clear();
+    _stopReconnect();
     // 手动重试是**用户显式重启**：先让后台那一轮作废（代数 +1），否则它会在下一次
     // 检查点与新的一轮打架。后台自动重试不经过这里。
     _generation++;
@@ -349,6 +376,13 @@ class PairingController extends ChangeNotifier {
     // 那正是把"本地计时"当成判据的后果。这里反过来由事实改界面。
     if (!_settled && _live != null && _live!.indicatesConnected) {
       _settleConnected(_session);
+    } else if (_reconnecting &&
+        _live != null &&
+        (_live!.sessionRunning == true ||
+            (_live!.sessionRunning == null && _live!.remoteWidth != null))) {
+      // 重连超时后原生迟到建链成功（CONNECTED/首帧）：也要收敛为已连接并停掉倒计时，
+      // 否则下一拍再拨会拿到 ALREADY_RUNNING 无限重拨（NYCD-451 medium）。
+      _settleConnected(_session);
     }
     // 对端先断（COL-254）：实时状态说会话线程已经不在跑了，四路开关必须跟着回 off。
     // 留着 on 的话，用户在下一次会话里会看到一个"已经在看"的摄像头/远程桌面，
@@ -356,6 +390,10 @@ class PairingController extends ChangeNotifier {
     // "事实说没了"，同一次回调里至多成立一条。
     if (_live != null && _live!.sessionRunning == false) {
       media.resetAll();
+      // D6：会话已建立后断开 → 进入重连（有明确失败原因时不自动重试，见 [_beginReconnect]）。
+      if (_settled) {
+        _beginReconnect();
+      }
     }
     notifyListeners();
   }
@@ -367,6 +405,7 @@ class PairingController extends ChangeNotifier {
     // 取消后台重试：代数先加一，循环在下一个检查点看到它就不再发起新的一次；
     // 已经在退避里的那一拍当场唤醒（否则用户点了取消，界面还要等完这一拍才有反应）。
     _generation++;
+    _stopReconnect();
     _wakeRetry();
     _phase = PairingPhase.idle;
     _failureKind = PairingFailureKind.none;
@@ -381,6 +420,8 @@ class PairingController extends ChangeNotifier {
 
   void disconnect() {
     _generation++;
+    _stopReconnect();
+    _lastRequest = null;
     _wakeRetry();
     _unbindLive();
     _session = null;
@@ -400,6 +441,7 @@ class PairingController extends ChangeNotifier {
   /// 重试计数）。晚到的失败事件因此没有东西可改（[_settled] 之后的写入一律被丢）。
   void _settleConnected(SessionSummary? session) {
     _settled = true;
+    _stopReconnect();
     if (session != null) {
       _session = session;
     }
@@ -415,7 +457,7 @@ class PairingController extends ChangeNotifier {
   Future<void> _run(PairingGateway selected, {SignalingPairingRequest? signaling}) async {
     // 同一个守卫覆盖两种情形：正在拨号，与「已经失败但还在后台重试」。后者若放进来，
     // 阶段会被改成 connecting，而新尝试随即被在途守卫丢弃 —— 界面卡在「连接中」。
-    if (attempting) {
+    if (attempting || _reconnecting) {
       return;
     }
     _errorWire = null;
@@ -457,6 +499,7 @@ class PairingController extends ChangeNotifier {
       sessionPins: _sessionPins,
       sessionPinSourceLabel: _sessionPinSourceLabel,
     );
+    _lastRequest = request;
     // 先订阅再拨号：首帧可能在这一轮返回之前就到了（那也是一种"已连上"的证据）。
     _bindLive(selected);
     notifyListeners();
@@ -485,6 +528,11 @@ class PairingController extends ChangeNotifier {
         // 对端那一行却是「未知对端」。所以：同一代里的成功一律补装摘要（幂等）。
         _settleConnected(outcome.session);
         notifyListeners();
+        // D6：会话建立即死（网关返回成功时 live 已经说不在跑）→ 立刻进入重连，
+        // 不能停在「连接中…」等一个永远不会来的事件。
+        if (_live?.sessionRunning == false) {
+          _beginReconnect();
+        }
         return;
       }
       if (_settled) {
@@ -702,11 +750,233 @@ class PairingController extends ChangeNotifier {
     return wake.future;
   }
 
+  /// D6：会话已建立后断开 → 进入自动重连。
+  ///
+  /// 有明确失败原因（`live.sessionError` 非空）时不自动重试：安全/身份类失败重试
+  /// 一万次也不会变对（CREW：安全错误不许被重试逻辑洗掉），由用户点「重新连接」。
+  void _beginReconnect() {
+    if (_disposed || _reconnecting || _phase != PairingPhase.connected) {
+      return;
+    }
+    if (_live?.sessionError != null) {
+      return;
+    }
+    // 非可重试的重连失败已经停手：后续 live 再报 sessionRunning=false 也不许重新
+    // 触发自动重连，等用户显式点「重新连接」（reconnectNow 会清掉这个原因）。
+    if (_reconnectError != null) {
+      return;
+    }
+    if (_lastRequest == null && _lastSignaling == null) {
+      return;
+    }
+    _reconnecting = true;
+    _reconnectAttempt = 0;
+    _reconnectError = null;
+    _scheduleReconnect();
+  }
+
+  /// 排下一次自动重连：倒计时每秒刷新一次界面，到点发起一次尝试。
+  void _scheduleReconnect() {
+    _reconnectTimer?.cancel();
+    _reconnectTicker?.cancel();
+    final Duration wait = _backoffFor(_reconnectAttempt + 1);
+    _reconnectIn = wait;
+    if (wait > Duration.zero) {
+      _reconnectTicker = Timer.periodic(const Duration(seconds: 1), (Timer _) {
+        final Duration? left = _reconnectIn;
+        if (left == null) {
+          return;
+        }
+        final Duration next = left - const Duration(seconds: 1);
+        _reconnectIn = next.isNegative ? Duration.zero : next;
+        notifyListeners();
+      });
+    }
+    _reconnectTimer = Timer(wait, () {
+      _reconnectTicker?.cancel();
+      _reconnectTicker = null;
+      _reconnectIn = null;
+      unawaited(_attemptReconnect());
+    });
+    notifyListeners();
+  }
+
+  /// 用户点「重新连接」：不等倒计时，立刻发起一次重连（失败后仍按退避继续）。
+  void reconnectNow() {
+    if (_disposed || _phase != PairingPhase.connected || _reconnectBusy) {
+      return;
+    }
+    if (_lastRequest == null && _lastSignaling == null) {
+      return;
+    }
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectTicker?.cancel();
+    _reconnectTicker = null;
+    _reconnectIn = null;
+    _reconnectError = null;
+    _reconnecting = true;
+    unawaited(_attemptReconnect());
+  }
+
+  Future<void> _attemptReconnect() async {
+    if (_disposed || !_reconnecting || _reconnectBusy) {
+      return;
+    }
+    _reconnectBusy = true;
+    try {
+      // 上一轮原生调用可能还活着（本端超时只是"我不等了"）：等它收尾再拨下一次，
+      // 不并存两条腿（与 [_attemptOnce] 同一把守卫）。
+      while (_inflight != null) {
+        final Completer<void>? done = _inflightDone;
+        if (done == null) {
+          return;
+        }
+        await done.future;
+        if (_disposed || !_reconnecting) {
+          return;
+        }
+      }
+      final PairingGateway selected = _activeGateway ?? gateway;
+      final PairingRequest? request = _lastRequest;
+      final SignalingPairingRequest? signaling = _lastSignaling;
+      if (request == null && signaling == null) {
+        _stopReconnect();
+        notifyListeners();
+        return;
+      }
+      _reconnectAttempt++;
+      _reconnectIn = null;
+      notifyListeners();
+      final int generation = _generation;
+      // 重连前把上一次的会话线程/纹理收干净（与 [_attemptLoop] 重试前同一句）：
+      // 旧 renderer 不释放会让 createTexture 返回 BUSY，重连后黑屏（NYCD-451 medium）。
+      await selected.disconnect();
+      if (_disposed || generation != _generation || !_reconnecting) {
+        return;
+      }
+      final Future<PairingResult> call;
+      try {
+        call = signaling != null
+            ? selected.pairViaSignaling(signaling)
+            : selected.pair(request!);
+      } on Object catch (error) {
+        // 同步抛错与 [_attemptOnce] 同口径：归 INTERNAL，不可重试，停止自动重连。
+        if (_disposed || generation != _generation || !_reconnecting) {
+          return;
+        }
+        _reconnectError = '重连失败：$error';
+        _haltReconnect();
+        notifyListeners();
+        return;
+      }
+      _beginInflight(call);
+      PairingResult result;
+      try {
+        result = await call.timeout(timeout);
+      } on TimeoutException {
+        if (_disposed || generation != _generation || !_reconnecting) {
+          return;
+        }
+        _reconnectError = kPairingTimeoutMessage;
+        _scheduleReconnect();
+        // 超时只是本端这一轮不等了：原生可能稍后才建链成功。迟到的成功必须收敛为
+        // 已连接并停掉倒计时，否则下一拍再拨会拿到 ALREADY_RUNNING 无限重拨。
+        unawaited(call.then((PairingResult late) {
+          if (_disposed || generation != _generation) {
+            return;
+          }
+          if (late is PairingSuccess) {
+            _settleConnected(late.session);
+            notifyListeners();
+          }
+        }, onError: (Object _) {}));
+        return;
+      } on Object catch (error) {
+        if (_disposed || generation != _generation || !_reconnecting) {
+          return;
+        }
+        _reconnectError = '重连失败：$error';
+        _haltReconnect();
+        notifyListeners();
+        return;
+      }
+      if (_disposed || generation != _generation) {
+        return;
+      }
+      switch (result) {
+        case PairingSuccess(session: final SessionSummary session):
+          // 即使 _onLiveChanged 已因 CONNECTED 提前 settle（旧摘要），新摘要也必须装上：
+          // 旧 textureId 已 unregister，留着会黑屏（NYCD-451 R2 medium）。
+          _settleConnected(session);
+          notifyListeners();
+          // 重连成功但会话立即再死（进场即死）→ 与 [_attemptLoop] 同一处理，继续重连。
+          if (_live?.sessionRunning == false) {
+            _beginReconnect();
+          }
+        case PairingFailure(wire: final String wire, detail: final String? detail):
+          if (!_reconnecting) {
+            return;
+          }
+          final String reason =
+              detail != null && detail.isNotEmpty ? detail : pairingErrorMessage(wire);
+          _reconnectError = reason;
+          final ProtocolErrorCode? code = ProtocolErrorCode.parse(wire);
+          if (code != null && code.retryable) {
+            _scheduleReconnect();
+          } else {
+            // 安全/配置类失败：停止自动重连，保留原因，等用户手动点「重新连接」。
+            _haltReconnect();
+            notifyListeners();
+          }
+        case PairingTimeout():
+          if (!_reconnecting) {
+            return;
+          }
+          _reconnectError = kPairingTimeoutMessage;
+          _scheduleReconnect();
+        case PairingCancelled():
+          if (!_reconnecting) {
+            return;
+          }
+          _haltReconnect();
+          notifyListeners();
+      }
+    } finally {
+      _reconnectBusy = false;
+    }
+  }
+
+  /// 停止自动重连但保留 `_reconnectError`：非可重试失败/异常后，后续 live 更新
+  /// 不许再把自动重连拉起来（[_beginReconnect] 会看 `_reconnectError`）。
+  void _haltReconnect() {
+    _reconnecting = false;
+    _reconnectIn = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectTicker?.cancel();
+    _reconnectTicker = null;
+  }
+
+  void _stopReconnect() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectTicker?.cancel();
+    _reconnectTicker = null;
+    _reconnecting = false;
+    _reconnectAttempt = 0;
+    _reconnectIn = null;
+    _reconnectError = null;
+    _reconnectBusy = false;
+  }
+
   @override
   void dispose() {
     // 不摘监听会让网关的 ValueNotifier 留着一个已销毁的 controller 回调；
     // 不收定时器会在页面销毁之后继续重试（widget 测试会直接报 pending timer）。
+    _disposed = true;
     _generation++;
+    _stopReconnect();
     _wakeRetry();
     _unbindLive();
     super.dispose();

@@ -37,7 +37,7 @@ abstract class CameraTextureSource {
   ValueListenable<int?> get textureId;
 }
 
-/// 能报告「对端画面被遮挡」的网关（FFI v1.30 的 occluded 状态）。
+/// 能报告「对端画面被遮挡」的网关（FFI v1.31 的 occluded 状态）。
 ///
 /// 为什么单列一条接口而不是塞进 [CameraGateway]：与 [CameraTextureSource] 同一条理由——
 /// 只关心状态的假网关不必补一行空实现；小窗自己判断网关有没有这条能力，没有就不画覆盖层。
