@@ -326,6 +326,20 @@ class MainActivity : Activity() {
     /// 键盘面板（COL-265）：**不**走 [SessionDockLayout.sheet] —— 它有自己的锚点，可拖到任意位置。
     internal var keyboardPanel: KeyboardPanelView? = null
 
+    /// 直连文本输入（C 融合第二步）：开着时点画面弹系统 IME、上屏差分实时发往被控端，键盘面板降级为缓冲模式。
+    internal var keyboardDirect = false
+    internal val directIme = DirectImeBridge()
+    internal var directImeField: EditText? = null
+    internal var directBar: ModifierBarView? = null
+    internal var directMuted = false
+    /// 直连焦点探测：本会话用户点过画面 = 被控端焦点有落点（false 时弹键盘先提示先点窗口）。
+    internal var directFocusKnown = false
+
+    /// 直连配对码按端点留存（457 一轮反馈：首次配对成功后免码）。码不进日志。
+    /// 惰性构造：字段初始化器跑在 Activity attach 之前，那时 getSharedPreferences 还不能调
+    /// （2026-12-29 真机：构造期调用直接 NPE 崩启动，自动化第一枪抓到的）。
+    internal val directCodeStore: DirectCodeStore by lazy { DirectCodeStore(prefs()) }
+
     /// 抽屉里每一行的整行视图与「当前值」：状态只从状态机推、只经 [setDockRowValue] 落字。
     internal val dockRows = LinkedHashMap<String, View>()
     internal val dockRowValues = LinkedHashMap<String, TextView>()
@@ -634,6 +648,11 @@ class MainActivity : Activity() {
         override fun onToggleKey(key: KeyboardPad.Key) {
             toggleModifierKey(key)
         }
+
+        override fun onDirectMode(enabled: Boolean) {
+            if (enabled) enterDirectMode("panel_toggle") else exitDirectMode("panel_toggle")
+        }
+
 
         override fun onClose() {
             applyOverlay(SessionOverlay.NONE, "close_keyboard")
@@ -1010,6 +1029,8 @@ class MainActivity : Activity() {
         connectForm.loadServerBook()
         loadTofu()
         connectForm.loadDirectBook()
+        // 配对码按端点留存（457 一轮反馈）：启动/重建都把选中端点的留存码预填（没存过是空框）。
+        if (::directCodeInput.isInitialized) directCodeInput.setText(directCodeStore.get(connectForm.directBook.selected ?: ""))
         loadConnectionHistory()
         // 意图预填只在**首次创建**时生效。Activity 被系统重建（旋转、深色模式、后台被回收后
         // 回来）时 intent 还是启动那一份，再预填一次会把用户刚切到的模式按回启动时的样子 ——
@@ -1375,6 +1396,12 @@ class MainActivity : Activity() {
             // 滚轮两条轴共用一条发送路径（协议里是两个字段，管道完全一样）。
             pad.onWheel = wheelHandler(horizontal = false)
             pad.onHWheel = wheelHandler(horizontal = true)
+
+            // 直连模式下点画面 = 焦点探测 + 弹键盘：先点后打（字落在最后点中的窗口）。
+            // 只挂在单击这一条路上 —— 拖动、长按右键、锁存拖动都不弹键盘。
+            pad.onTap = { _, _ ->
+                if (keyboardDirect) { directFocusKnown = true; showDirectIme("screen_tap") }
+            }
 
             pad.onRelease = {
                 // 语义已收窄：只有「手势被取消且当时确实按着键」才会走到这里（View 侧保证）。

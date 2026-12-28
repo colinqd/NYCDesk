@@ -149,6 +149,13 @@ class TouchGestureTracker(
      */
     var onButton: ((button: String, x: Float, y: Float, down: Boolean, fromDoubleTap: Boolean) -> Unit)? = null
 
+    /**
+     * 一次**单击**（落在 tap 判据内、不带按键语义的收尾）：直连模式用它做「点画面弹键盘」
+     * —— 它与 onButton(Left, down=true) 不同处在于只覆盖单击这一条路，拖动开始、
+     * 长按右键、锁存拖动都不会触发，键盘不会跟着拖动乱弹。
+     */
+    var onTap: ((x: Float, y: Float) -> Unit)? = null
+
     /** 滚轮：delta 为 [wheelUnit] 的整数倍，正值 = 向上滚（内容下移）。 */
     var onWheel: ((delta: Int, x: Float, y: Float) -> Unit)? = null
 
@@ -613,6 +620,7 @@ class TouchGestureTracker(
             // 双击的第二下带 fromDoubleTap（发送层据此省掉第二次定位帧，DESK-05），发完即清。
             onButton?.invoke(BUTTON_LEFT, downX, downY, true, doubleTapArmed)
             onButton?.invoke(BUTTON_LEFT, downX, downY, false, doubleTapArmed)
+            onTap?.invoke(downX, downY)
             doubleTapArmed = false
             // 记下这一下：下一次按下若落在同一处且在窗口内，就是双击。
             if (timeMs != NO_TIME) {

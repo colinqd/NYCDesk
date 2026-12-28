@@ -235,7 +235,9 @@ internal fun MainActivity.mismatchHint(host: String, port: Int): String {
  */
 @Suppress("TooGenericExceptionCaught") // 直连尝试失败统一转成可见错误，不让一次连接崩掉界面。
 internal fun MainActivity.attemptDirectConnect(simulated: Boolean) {
+    Log.i("NYCDESK", "dc_connect=attempt simulated=" + simulated)
     val target = directBook.selectedTarget()?.asTarget() ?: run {
+        Log.i("NYCDESK", "dc_connect=blocked reason=no_target")
         showError(
             if (directBook.targets.isEmpty()) {
                 DirectTargetListModel.NEED_SAVED
@@ -247,10 +249,12 @@ internal fun MainActivity.attemptDirectConnect(simulated: Boolean) {
     }
     val code = ConnectCode.normalize(directCodeInput.text.toString())
     if (code.isEmpty()) {
+        Log.i("NYCDESK", "dc_connect=blocked reason=code_missing")
         showError("请输入配对码：${ConnectCode.expectedForm()}")
         return
     }
     if (!ConnectCode.isValid(code)) {
+        Log.i("NYCDESK", "dc_connect=blocked reason=code_invalid")
         showError("配对码格式不对（${ConnectCode.display(code)}）：${ConnectCode.expectedForm()}")
         return
     }
@@ -273,6 +277,9 @@ internal fun MainActivity.attemptDirectConnect(simulated: Boolean) {
  */
 @Suppress("TooGenericExceptionCaught") // 直连建链失败统一转成可见错误，不让一次连接崩掉界面。
 internal fun MainActivity.startDirectConnect(target: DirectAddress.Target, code: String) {
+    // 诊断日志（COL-281 取证缺口）：点按、对话框开关、连接尝试与结果全链可查；
+    // 只落目标地址与结局，绝不落配对码与任何用户输入内容。
+    Log.i("NYCDESK", "dc_connect=dial target=" + target.addr)
     busy = true
     errorText.visibility = View.GONE
     connectStage = ConnectStage.PREPARE
@@ -281,9 +288,7 @@ internal fun MainActivity.startDirectConnect(target: DirectAddress.Target, code:
     sessionEndpoint = target.addr
     connectWentBackground = false
     // 设置页那张「主控端」卡删掉之后，默认端口改由主控页就地记：这次用的端口就是下次的预填值。
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putInt(KEY_DEFAULT_PORT, target.port)
-        .apply()
+    prefs().edit().putInt(KEY_DEFAULT_PORT, target.port).apply()
     applyEffects(lifecycle.beginConnect())
     requestNotificationPermission()
     renderState()
@@ -312,6 +317,9 @@ internal fun MainActivity.startDirectConnect(target: DirectAddress.Target, code:
 
                 is DirectLink.Outcome.Connected -> {
                     val opened = outcome.opened
+                    Log.i("NYCDESK", "dc_connect=result ok")
+                    // 连接成功才记码（码不进日志）：下一轮这台被控端的连接框预填，免重输。
+                    directCodeStore.remember(target.addr, code)
                     setConnectStage(ConnectStage.FIRST_FRAME, target.addr)
                     val echo = opened.client.startEchoLoop(
                         onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
@@ -365,6 +373,13 @@ internal fun MainActivity.askDirectIdentityConfirmation(
 internal fun MainActivity.failDirectConnect(message: String, detail: String, retriable: Boolean = false) {
     videoPath.release()
     busy = false
+    Log.i("NYCDESK", "dc_connect=result fail retriable=" + retriable)
+    // 身份类失败（码错/身份变了）把留存码忘掉：留在框里只会一次又一次失败；
+    // 网络类失败（retriable）不动留存码。
+    if (!retriable && sessionEndpoint.isNotBlank()) {
+        directCodeStore.forget(sessionEndpoint)
+        Log.i("NYCDESK", "dc_code=forgot target=" + sessionEndpoint)
+    }
     // 失败也记一条：用户回来找「上次连的是谁、为什么没成」时，只有成功记录是不够的。
     if (sessionEndpoint.isNotBlank()) {
         rememberConnection(
@@ -604,9 +619,7 @@ internal fun MainActivity.loadTofu() {
 }
 
 internal fun MainActivity.persistTofu() {
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putString(KEY_TOFU, TofuStore.encode(tofu))
-        .apply()
+    prefs().edit().putString(KEY_TOFU, TofuStore.encode(tofu)).apply()
 }
 
 /**
@@ -1267,6 +1280,9 @@ internal fun MainActivity.enterRealSession(
 ) {
     busy = false
     connected = true
+    // 直连差分基准按会话清零：上一场会话发出过的文本不是这一场的基准；焦点探测也重来。
+    clearDirectField()
+    directFocusKnown = false
     val resumePicture = pictureSession.onSessionReady()
     // 连接页那一行只描述"还没连上"的过程；会话页自己有首帧占位。
     connectStatus.visibility = View.GONE

@@ -377,6 +377,7 @@ internal fun MainActivity.toggleModifierKey(key: KeyboardPad.Key) {
 /** 锁存可视化：面板上的 Ctrl/Alt 填充强调色，未锁存时是常态底（一眼看得出谁按着）。 */
 internal fun MainActivity.refreshLatchedKeys() {
     keyboardPanel?.pad?.refreshLatches(modifierState.lockedScanCodes)
+    directBar?.refreshLatches(modifierState.lockedScanCodes)
 }
 
 /** 断开/重连时清掉锁存：跨会话残留会让下一个被控端莫名其妙收到带 Ctrl 的按键。 */
