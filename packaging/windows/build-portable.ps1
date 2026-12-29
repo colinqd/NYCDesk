@@ -12,14 +12,75 @@
 #   - 同一份 stage 额外产一份 .7z（LZMA2，py7zr 可用时）：比 zip 再小 ~2MB。Windows 10
 #     与 1809 的资源管理器解不了 .7z，所以 zip 永远保留为兼容形态，.7z 是给能解它的
 #     环境（Win11 23H2+ / 装 7-Zip）省流量的可选件；py7zr 缺席时 WARN 并只交 zip。
+# 自检：-SelfTestSums（临时目录产出 SHA256SUMS.txt 并跑 sha256sum -c，不打包）。
 [CmdletBinding()]
 param(
     [string]$Version = '',
     [string]$OutDir = '',
-    [switch]$RequireDesktop
+    [switch]$RequireDesktop,
+    [switch]$SelfTestSums
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Write-Sha256SumsFile {
+    param([string]$Path, [string[]]$Lines)
+    # 统一 LF（含末行）：Set-Content 在 Windows 上给末行补 CRLF、行间却是 LF，
+    # sha256sum -c 会把末行的 \r 当成文件名的一部分（报 No such file）。
+    $text = (($Lines -join "`n") + "`n")
+    [System.IO.File]::WriteAllText($Path, $text, [System.Text.Encoding]::ASCII)
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -eq 0 -or $bytes[$bytes.Length - 1] -ne 10 -or [Array]::IndexOf($bytes, [byte]13) -ge 0) {
+        throw "SHA256SUMS 行尾不是纯 LF：$Path"
+    }
+}
+
+if ($SelfTestSums) {
+    # 自检：临时目录造三份文件，用同一份写盘逻辑产出 SHA256SUMS.txt，再交给 sha256sum -c 验。
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('nycdesk-sums-selftest-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    $code = 1
+    try {
+        $names = @(
+            'nycdesk-selftest-win-x64-portable.zip',
+            'nycdesk-selftest-win-x64-portable.7z',
+            'nycdesk-selftest-win-x64-tools.zip'
+        )
+        $lines = New-Object System.Collections.Generic.List[string]
+        foreach ($name in $names) {
+            $path = Join-Path $tmp $name
+            [System.IO.File]::WriteAllText($path, ('selftest ' + $name + "`n"), [System.Text.Encoding]::ASCII)
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines.Add($hash + '  ' + $name)
+        }
+        $sumsPath = Join-Path $tmp 'SHA256SUMS.txt'
+        Write-Sha256SumsFile -Path $sumsPath -Lines $lines
+        $sha256sum = Get-Command sha256sum -ErrorAction SilentlyContinue
+        if ($null -eq $sha256sum) {
+            Write-Host 'FAIL: 找不到 sha256sum（Git Bash 的 coreutils），无法做 sha256sum -c 自检'
+        } else {
+            Push-Location $tmp
+            try {
+                $out = & $sha256sum.Source -c 'SHA256SUMS.txt' 2>&1
+                $rc = $LASTEXITCODE
+            } finally {
+                Pop-Location
+            }
+            $out | ForEach-Object { Write-Host $_ }
+            $okCount = @($out | Where-Object { $_ -match ': OK$' }).Count
+            if ($rc -eq 0 -and $okCount -eq $names.Count) {
+                Write-Host ("PASS: SHA256SUMS 自检 {0}/{0} OK（全 LF）" -f $names.Count)
+                $code = 0
+            } else {
+                Write-Host ("FAIL: sha256sum -c 未全 OK（rc={0}，OK={1}/{2}）" -f $rc, $okCount, $names.Count)
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    exit $code
+}
+
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = (Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim()
@@ -178,7 +239,7 @@ foreach ($artifact in @($zipPath, $toolsZipPath) + @($(if ($made7z) { $sevenPath
     $sums.Add($hash + '  ' + (Split-Path -Leaf $artifact))
 }
 $sumsPath = Join-Path $OutDir 'SHA256SUMS.txt'
-Set-Content -LiteralPath $sumsPath -Value ($sums -join "`n") -Encoding ASCII
+Write-Sha256SumsFile -Path $sumsPath -Lines $sums
 Write-Host ("portable_zip={0}" -f $zipPath)
 if ($made7z) { Write-Host ("portable_7z={0}" -f $sevenPath) }
 Write-Host ("tools_zip={0}" -f $toolsZipPath)
