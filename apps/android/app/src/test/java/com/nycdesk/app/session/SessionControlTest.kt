@@ -1,5 +1,6 @@
 package com.nycdesk.app.session
 
+import com.nycdesk.app.session.state.*
 import com.nycdesk.app.protocol.HostAudioMsg
 import org.junit.Assert.*
 import org.junit.Test
@@ -282,5 +283,102 @@ class SessionControlTest {
         assertEquals(LanePhase.OFF, control.phase(ControlLane.AUDIO))
         assertEquals(LanePhase.OFF, control.phase(ControlLane.CAMERA))
         assertEquals(LanePhase.OFF, control.phase(ControlLane.MUTE))
+    }
+
+    @Test
+    fun `隐私屏静音联动：默认开，开屏静音，关屏只恢复本端联动的那一次`() {
+        val (control, link) = ready()
+        assertTrue("联动开关默认开", control.muteLink.enabled)
+        control.onHostAudioState(ok = true, muted = false, errorCode = "", message = "")
+        link.sent.clear()
+
+        control.muteLink.onPrivacyScreenState(true, link)
+        assertEquals(listOf("host_audio:mute"), link.sent)
+        assertTrue(control.muteLink.owned)
+        control.onHostAudioState(ok = true, muted = true, errorCode = "", message = "", link = link)
+        assertEquals("被控端扬声器已静音", control.muteLink.statusText())
+
+        link.sent.clear()
+        control.muteLink.onPrivacyScreenState(false, link)
+        assertEquals("关隐私屏恢复本端联动静音", listOf("host_audio:unmute"), link.sent)
+        assertFalse(control.muteLink.owned)
+        control.onHostAudioState(ok = true, muted = false, errorCode = "", message = "", link = link)
+        assertEquals("被控端扬声器未静音", control.muteLink.statusText())
+    }
+
+    @Test
+    fun `隐私屏静音联动：被控端本来就静音时不动，关屏也不去取消`() {
+        val (control, link) = ready()
+        control.onHostAudioState(ok = true, muted = true, errorCode = "", message = "")
+        link.sent.clear()
+        control.muteLink.onPrivacyScreenState(true, link)
+        assertTrue("本来已静音：一条消息都不发", link.sent.isEmpty())
+        assertFalse(control.muteLink.owned)
+        control.muteLink.onPrivacyScreenState(false, link)
+        assertTrue("不是本端静音的，关屏不许取消", link.sent.isEmpty())
+    }
+
+    @Test
+    fun `隐私屏静音联动：还没收到状态时先等回执，收到未静音再补发 Mute`() {
+        val (control, link) = ready()
+        control.muteLink.onPrivacyScreenState(true, link)
+        assertTrue("状态未知不许盲发", link.sent.isEmpty())
+        control.onHostAudioState(ok = true, muted = false, errorCode = "", message = "", link = link)
+        assertEquals(listOf("host_audio:mute"), link.sent)
+        assertTrue(control.muteLink.owned)
+    }
+
+    @Test
+    fun `隐私屏静音联动：状态未知时先到的是已静音，就不再发 Mute`() {
+        val (control, link) = ready()
+        control.muteLink.onPrivacyScreenState(true, link)
+        control.onHostAudioState(ok = true, muted = true, errorCode = "", message = "", link = link)
+        assertTrue(link.sent.isEmpty())
+        assertFalse(control.muteLink.owned)
+    }
+
+    @Test
+    fun `隐私屏静音联动：隐私屏还开着时用户手动取消静音，关屏不再补发 Unmute`() {
+        val (control, link) = ready()
+        control.onHostAudioState(ok = true, muted = false, errorCode = "", message = "")
+        control.muteLink.onPrivacyScreenState(true, link)
+        control.onHostAudioState(ok = true, muted = true, errorCode = "", message = "", link = link)
+        link.sent.clear()
+        control.onHostAudioState(ok = true, muted = false, errorCode = "", message = "", link = link)
+        assertFalse("用户手动取消后不再算本端联动", control.muteLink.owned)
+        control.muteLink.onPrivacyScreenState(false, link)
+        assertTrue(link.sent.isEmpty())
+    }
+
+    @Test
+    fun `隐私屏静音联动：会话结束前恢复本端联动静音，新会话重置`() {
+        val (control, link) = ready()
+        control.onHostAudioState(ok = true, muted = false, errorCode = "", message = "")
+        control.muteLink.onPrivacyScreenState(true, link)
+        link.sent.clear()
+        control.onSessionEnded(link)
+        assertEquals("断开前恢复本端联动静音", listOf("host_audio:unmute"), link.sent)
+        assertFalse(control.muteLink.owned)
+        control.onSessionReady(link)
+        link.sent.clear()
+        control.muteLink.onPrivacyScreenState(false, link)
+        assertTrue("上一场的隐私屏状态不带进新会话", link.sent.isEmpty())
+        assertTrue(control.muteLink.enabled)
+    }
+
+    @Test
+    fun `隐私屏静音联动：关掉开关立刻恢复，重开时隐私屏还开着就再静音`() {
+        val (control, link) = ready()
+        control.onHostAudioState(ok = true, muted = false, errorCode = "", message = "")
+        control.muteLink.onPrivacyScreenState(true, link)
+        control.onHostAudioState(ok = true, muted = true, errorCode = "", message = "", link = link)
+        link.sent.clear()
+        control.muteLink.setEnabled(false, link)
+        assertEquals(listOf("host_audio:unmute"), link.sent)
+        assertFalse(control.muteLink.enabled)
+        control.onHostAudioState(ok = true, muted = false, errorCode = "", message = "", link = link)
+        link.sent.clear()
+        control.muteLink.setEnabled(true, link)
+        assertEquals("隐私屏还开着：重开联动再静音", listOf("host_audio:mute"), link.sent)
     }
 }

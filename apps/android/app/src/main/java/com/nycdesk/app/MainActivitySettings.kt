@@ -11,6 +11,7 @@ import android.widget.*
 import com.nycdesk.app.crypto.*
 import com.nycdesk.app.net.*
 import com.nycdesk.app.session.*
+import com.nycdesk.app.session.state.*
 import com.nycdesk.app.view.*
 import com.nycdesk.app.view.LocalAddresses
 import java.net.*

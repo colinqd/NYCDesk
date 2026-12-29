@@ -1,7 +1,8 @@
 package com.nycdesk.app.session
 
-import com.nycdesk.app.session.SessionLifecycle.Effect
-import com.nycdesk.app.session.SessionLifecycle.Phase
+import com.nycdesk.app.session.state.*
+import com.nycdesk.app.session.state.SessionLifecycle.Effect
+import com.nycdesk.app.session.state.SessionLifecycle.Phase
 import org.junit.Assert.*
 import org.junit.Test
 

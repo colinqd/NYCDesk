@@ -443,13 +443,17 @@ object Msg {
     /**
      * `session.privacy_screen`（裸 JSON，无信封）：enabled=true 让被控端盖一层黑，
      * false 撤掉。被控端显示遮罩的同时会把它从**捕获**里排除，所以远端画面不受影响。
+     *
+     * [blockInput]（schema_rev 38）：true = 同时禁用被控端本地键鼠；主控端默认发 true，
+     * 老主控端不发时被控端按缺省 false（只遮罩）处理。
      */
-    fun privacyScreen(seq: Long, enabled: Boolean): String =
+    fun privacyScreen(seq: Long, enabled: Boolean, blockInput: Boolean = true): String =
         Json.stringify(
             linkedMapOf<String, Any?>(
                 "action" to CONTROL_PRIVACY_SCREEN,
                 "seq" to seq,
                 "enabled" to enabled,
+                "block_input" to blockInput,
             ),
         )
 

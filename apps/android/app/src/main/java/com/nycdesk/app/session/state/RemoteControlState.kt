@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 /**
  * 锁屏 / 隐私屏的界面状态机（纯 Kotlin，零 `android.*` 依赖，JVM 单测钉住每一次迁移）。
@@ -23,7 +23,7 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
     enum class BannerKind { Info, Warning }
 
     /** 隐私屏按钮的一次切换请求：seq 用于把 ack 对回这一次点击，enabled 是目标状态。 */
-    data class PrivacyRequest(val seq: Long, val enabled: Boolean)
+    data class PrivacyRequest(val seq: Long, val enabled: Boolean, val blockInput: Boolean)
 
     /** 界面要读的全部状态。每次迁移后由 [snapshot] 重新取一次，界面不缓存中间值。 */
     data class Snapshot(
@@ -33,6 +33,8 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         val privacyOn: Boolean,
         val privacyDegraded: Boolean,
         val privacyBusy: Boolean,
+        val privacyInputBlocked: Boolean,
+        val blockInputEnabled: Boolean,
         val lockRequested: Boolean,
         val lockBusy: Boolean,
     ) {
@@ -61,6 +63,14 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
 
     /** 遮罩在，但没能从被控端捕获里排除 —— 远端也会黑。 */
     var privacyDegraded: Boolean = false
+        private set
+
+    /** 本地键鼠**实际**是否被禁用（以 ack 的 input_blocked 为准；钩子可能装不上）。 */
+    var privacyInputBlocked: Boolean = false
+        private set
+
+    /** 「禁用本地键鼠」开关（schema_rev 38，默认开）：决定 privacy_screen 里的 block_input。 */
+    var blockInputEnabled: Boolean = true
         private set
 
     /**
@@ -128,14 +138,38 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         val target = !privacyOn
         pendingPrivacySeq = seq
         showBanner(if (target) "正在开启隐私屏…" else "正在关闭隐私屏…", BannerKind.Info)
-        return PrivacyRequest(seq, target)
+        return PrivacyRequest(seq, target, blockInputEnabled)
     }
 
+    /**
+     * 切换「禁用本地键鼠」：隐私屏关着时只记住偏好（下次开启时带上）；开着时立刻重发一次
+     * privacy_screen（enabled=true + 新 block_input：从 true 改 false 只撤钩子、遮罩保留）。
+     */
+    fun setBlockInput(enabled: Boolean): PrivacyRequest? {
+        // 在途请求已经带着当时的偏好发出去了：此刻改开关只会让界面与 ack 对不上。
+        if (pendingPrivacySeq != null) return null
+        blockInputEnabled = enabled
+        if (!privacyOn) return null
+        val seq = nextSeq++
+        pendingPrivacySeq = seq
+        showBanner("正在更新隐私屏的本地键鼠设置…", BannerKind.Info)
+        return PrivacyRequest(seq, enabled = true, blockInput = enabled)
+    }
+
+    /** 本地键鼠读数：按 ack 的 input_blocked 显示实际状态，不按开关回显。 */
+    fun inputBlockStatusText(): String = when {
+        privacyOn && privacyInputBlocked -> "本地键鼠已禁用"
+        privacyOn && blockInputEnabled -> "本地键鼠未禁用（被控端未能拦截）"
+        else -> "本地键鼠未禁用"
+    }
+
+    @Suppress("LongParameterList") // ack 的字段就是协议那一行，拆成对象只会多一层镜像
     fun onPrivacyAck(
         seq: Long,
         ok: Boolean,
         enabled: Boolean,
         captureExcluded: Boolean,
+        inputBlocked: Boolean = false,
         errorCode: String,
         message: String,
     ) {
@@ -149,11 +183,21 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         }
         privacyOn = enabled
         privacyDegraded = enabled && !captureExcluded
+        privacyInputBlocked = enabled && inputBlocked
         bannerDismissed = false
+        val inputNote = when {
+            !enabled -> ""
+            privacyInputBlocked -> "，本地键鼠已禁用"
+            else -> "，本地键鼠未禁用"
+        }
         when {
             privacyDegraded ->
-                showBanner("隐私屏已开启（降级）：本机屏幕变黑，但远端画面也会黑（系统不支持捕获排除）", BannerKind.Warning)
-            privacyOn -> showBanner("隐私屏已开启：本机屏幕变黑，远端画面照常可操作", BannerKind.Info)
+                showBanner(
+                    "隐私屏已开启（降级）：本机屏幕变黑，但远端画面也会黑（系统不支持捕获排除）$inputNote",
+                    BannerKind.Warning,
+                )
+            privacyOn ->
+                showBanner("隐私屏已开启：本机屏幕变黑，远端画面照常可操作$inputNote", BannerKind.Info)
             else -> showBanner("隐私屏已关闭：本机屏幕已恢复", BannerKind.Info)
         }
     }
@@ -312,6 +356,7 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         lastPeerLockSeq = 0L
         privacyOn = false
         privacyDegraded = false
+        privacyInputBlocked = false
         banner = null
         bannerDismissed = false
         nextSeq = 1L
@@ -326,6 +371,8 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         privacyOn = privacyOn,
         privacyDegraded = privacyDegraded,
         privacyBusy = pendingPrivacySeq != null,
+        privacyInputBlocked = privacyInputBlocked,
+        blockInputEnabled = blockInputEnabled,
         lockRequested = lockRequested,
         lockBusy = pendingLockSeq != null,
     )

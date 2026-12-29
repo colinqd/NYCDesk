@@ -15,7 +15,7 @@ package com.nycdesk.app.view
  *     鼠标(输入) → 声音(输入/同意) → 摄像头(显示) → 远程解锁(信息) → 更多(系统)。
  *  3. **键盘与文件是一级**：点一次就到位，不许经过任何抽屉。其余入口也都是一级，
  *     只是它们的动作（断开、旋转、锁屏…）收在「更多」里。
- *  4. **同一时刻只有一个面板**（见 [com.nycdesk.app.session.SessionOverlay]）：抽屉 / 详情 /
+ *  4. **同一时刻只有一个面板**（见 [com.nycdesk.app.session.state.SessionOverlay]）：抽屉 / 详情 /
  *     文件 / 输入区共用同一块几何（[SessionDockLayout.sheet]），所以它们不可能互相遮挡 ——
  *     这是「减少锚点」的直接结果，不是又加了一条摆放规则。
  *  5. 「详情」**不在底栏**（用户 2026-12-05：「详情按钮改为远程解锁按钮，详情放到更多菜单里」）：
@@ -119,6 +119,8 @@ object SessionDock {
     const val ROW_MODE = "mode"
     const val ROW_LOCK_SCREEN = "lock_screen"
     const val ROW_PRIVACY = "privacy"
+    const val ROW_PRIVACY_BLOCK_INPUT = "privacy_block_input"
+    const val ROW_PRIVACY_MUTE_LINK = "privacy_mute_link"
     const val ROW_UNLOCK = "unlock"
     const val ROW_UNLOCK_SERVICE = "unlock_service"
     const val ROW_SENSITIVITY = "sensitivity"
@@ -203,6 +205,18 @@ object SessionDock {
             Row(ROW_MODE, "指针模式", "绝对定位（指哪打哪）与触摸板（手指走多少光标走多少）", GROUP_INPUT),
             Row(ROW_LOCK_SCREEN, "锁屏远端", "锁屏远端：二次确认后执行；锁屏后可用「远程解锁」代输口令，或在被控端本机键盘解锁", GROUP_REMOTE),
             Row(ROW_PRIVACY, "隐私屏", "被控端本地屏幕变黑，远端画面不受影响", GROUP_REMOTE),
+            Row(
+                ROW_PRIVACY_BLOCK_INPUT,
+                "禁用本地键鼠",
+                "隐私屏开启时禁用被控端本地键盘与鼠标（远程操作照常）；默认开启",
+                GROUP_REMOTE,
+            ),
+            Row(
+                ROW_PRIVACY_MUTE_LINK,
+                "隐私屏时静音被控端",
+                "隐私屏开启时自动静音被控端扬声器，关闭隐私屏后恢复；只恢复本端联动静音的；默认开启",
+                GROUP_REMOTE,
+            ),
             Row(ROW_UNLOCK, "远程解锁", "向被控端输入 Windows 口令（仅其处于锁屏状态时可用）", GROUP_REMOTE),
             Row(ROW_UNLOCK_SERVICE, "解锁服务", "启停被控端的远程解锁服务（需要安装时已授予该账户权限）", GROUP_REMOTE),
             Row(ROW_SENSITIVITY, "滚轮灵敏度", "一根手指划过画面时，远端滚多少格", GROUP_PREF),

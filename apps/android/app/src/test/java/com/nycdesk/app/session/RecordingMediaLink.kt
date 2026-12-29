@@ -1,5 +1,7 @@
 package com.nycdesk.app.session
 
+import com.nycdesk.app.session.state.*
+
 /**
  * 记录型媒体发送端：四条媒体通道只记「发了什么」，发送结果由用例逐条给（null = 已发出）。
  *

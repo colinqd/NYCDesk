@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 /**
  * 断线/配对失败时给用户看的话：**按原因分开写**，不再一条通稿。

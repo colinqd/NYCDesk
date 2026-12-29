@@ -1,7 +1,7 @@
 package com.nycdesk.app.view
 
-import com.nycdesk.app.session.ControlLane
-import com.nycdesk.app.session.LanePhase
+import com.nycdesk.app.session.state.ControlLane
+import com.nycdesk.app.session.state.LanePhase
 
 /**
  * 控制页按钮上的**字**（零 `android.*`，JVM 单测钉死）。

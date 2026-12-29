@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 import com.nycdesk.app.protocol.HostAudioMsg
 
@@ -92,6 +92,9 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
     /** 已经请求、还没等到回执的那个目标值。只用于「正在请求…」这一句。 */
     private var mutePending: Boolean? = null
 
+    /** 隐私屏静音联动状态机（NYCD-468）：独立成类，见 [PrivacyMuteLink]。 */
+    val muteLink = PrivacyMuteLink()
+
     /**
      * 会话建立：五条通道回到默认全关，**一条消息都不发、画面也不进**。
      *
@@ -113,11 +116,14 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
         hostMuted = null
         hostMuteProblem = ""
         mutePending = null
+        muteLink.reset()
         if (hadPicture) link?.stopDesktop()
     }
 
     /** 会话结束/断开：五条通道一起回到不可用，不再保留上一场的任何「开」。 */
-    fun onSessionEnded() {
+    fun onSessionEnded(link: ControlLink? = null) {
+        // 断开前把本端联动静音恢复掉（会话关了就没通道可发了）。
+        muteLink.onSessionEnded(link)
         // 被控端的摄像头授权是**这一场会话**的事实：会话结束就忘掉，下一场重新听它说。
         switches.forgetHostAuthorization()
         live = false
@@ -183,15 +189,22 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
     }
 
     /** `host_audio_state` 回执：ok 才改真值；不支持/失败原地变灰并写明原因（不许一直转圈）。 */
-    fun onHostAudioState(ok: Boolean, muted: Boolean, errorCode: String, message: String) {
+    fun onHostAudioState(
+        ok: Boolean,
+        muted: Boolean,
+        errorCode: String,
+        message: String,
+        link: ControlLink? = null,
+    ) {
         if (ok) {
             hostMuted = muted
             mutePending = null
             hostMuteProblem = ""
-            return
+        } else {
+            mutePending = null
+            hostMuteProblem = muteProblemText(errorCode, message)
         }
-        mutePending = null
-        hostMuteProblem = muteProblemText(errorCode, message)
+        muteLink.onHostAudioState(ok, muted, errorCode, message, link)
     }
 
     /**

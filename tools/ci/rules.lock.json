@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "3472b6e4ae8c10c8",
-          "value": 31685,
-          "why": "NYCD-465 锁屏远端（合并 NYCD-467 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新"
+          "digest": "2ba4d9397137abd3",
+          "value": 31799,
+          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
         },
         "abs_headroom": {
-          "digest": "96be21608a6aa9d2",
-          "value": 1137,
-          "why": "NYCD-465 锁屏远端（合并 NYCD-467 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新"
+          "digest": "e8c5e943ad4fd9d1",
+          "value": 1056,
+          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "72f87047ae38467b",
-          "value": 30548,
-          "why": "NYCD-465 锁屏远端（合并 NYCD-467 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新"
+          "digest": "e65acb6a0d20706f",
+          "value": 30743,
+          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
         },
         "files": {
-          "digest": "33bf4329c8460199",
-          "value": 1473,
-          "why": "NYCD-465 锁屏远端（合并 NYCD-467 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新"
+          "digest": "d3fb4415d5c03cf6",
+          "value": 1475,
+          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "e735dcb1e68fd00a",
-          "value": "c9de345cefb7600ab0e4e3c311d0a0dbecc0343bb70b6b8bfe9dd3b10d51af8c",
-          "why": "NYCD-465 锁屏远端（合并 NYCD-467 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新"
+          "digest": "3445682ad9ccb874",
+          "value": "39d1de8df3c397a818b99c9daa9776389763b06452e2a64a2e1e2037995ad871",
+          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "e0585529ca1f5fde",
-          "value": 2112348,
-          "why": "NYCD-465 锁屏远端（合并 NYCD-467 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新"
+          "digest": "1b570f501935fd6d",
+          "value": 2119931,
+          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -387,14 +387,15 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.shared_dirs": {
-          "digest": "3f221f3dd88994f1",
+          "digest": "b7909559906c162e",
           "value": [
             "apps/android/app/src/main/java/com/nycdesk/app/protocol",
             "apps/android/app/src/main/java/com/nycdesk/app/net",
             "apps/android/app/src/main/java/com/nycdesk/app/crypto",
-            "apps/android/app/src/main/java/com/nycdesk/app/files"
+            "apps/android/app/src/main/java/com/nycdesk/app/files",
+            "apps/android/app/src/main/java/com/nycdesk/app/session/state"
           ],
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
         },
         "boundary.source_suffixes": {
           "digest": "1a11886e7351362e",
