@@ -68,7 +68,7 @@ def build_outputs(schema: model.Schema, repo_root: Path) -> dict[Path, str]:
 CODEC_REL = Path("native/common/include/nycdesk/protocol_codec_gen.hpp")
 
 
-def verify_secret_fields(schema: model.Schema, files: dict[Path, str]) -> list[str]:
+def verify_codec_guards(schema: model.Schema, files: dict[Path, str]) -> list[str]:
     """生成器自检：带 secret 字段的消息，Decode<X>Ex / Encode<X> 必须挂擦除守卫。
 
     为什么放在生成器里而不是只靠生成物测试：守卫一旦被 emit_cpp 的某次改动漏掉，
@@ -226,11 +226,11 @@ def main(argv: list[str]) -> int:
         return EXIT_SCHEMA
 
     all_files = build_outputs(schema, repo_root)
-    secret_problems = verify_secret_fields(schema, all_files)
-    if secret_problems:
-        print(f"codegen secret-field guard missing ({len(secret_problems)}):", file=sys.stderr)
-        for item in secret_problems:
-            print(f"  - {item}", file=sys.stderr)
+    guard_problems = verify_codec_guards(schema, all_files)
+    if guard_problems:
+        print(f"codegen secret-field guard missing ({len(guard_problems)}):", file=sys.stderr)
+        for problem in guard_problems:
+            print(f"  - {problem}", file=sys.stderr)
         return EXIT_DRIFT
     files = all_files
     if args.emit_wire_fixtures:
