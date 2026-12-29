@@ -70,6 +70,14 @@
 - `python coord/verify_evidence.py`：`VERDICT: PASS (evidence recomputes)`
 - 非全量功能测试：Go（`go vet ./...` + 定向 2 用例 + 全量 `go test ./... -race -count=1` 全包 ok；rebase 后定向重跑 PASS）；C++（win_media MSVC `/W4 /WX` 335 目标零告警 + TLS e2e 两二进制实跑）；Dart（`flutter analyze` 0 issue + 重连两测试文件 14 passed，`-j 1`）；Linux（WSL Ubuntu-22.04 linux-media TLS 车道 4/4 tests、16 用例 0 失败、TLS-CASES 9/9 PASS、TLS-LANE-OK）
 
+### 合入 integration #241（NYCD-463）后的复验（merge `620d1ba7b`）
+
+`origin/integration` 在 PR #242 开出后合入 #241（`17aaa5ade`，隐私屏第一批，schema_rev 38），本分支 `git merge origin/integration`：
+- 冲突 3 个生成物（`reports/stage-b-metrics.md`、`tools/ci/dup_baseline.json`、`tools/ci/rules.lock.json`）：先取 integration 版，再按流程重生成——`dupcheck.py --update-baseline` → `rules_guard.py --update-lock --why "NYCD-464 冗余清理（合入 integration #241 后）…"` → `runall.py` 重生成 metrics 报告。
+- 复验数字（含 #241 的树）：`runall` **12/12 PASS**；dup **30342 / 2098022，cap 31470，headroom 1128**（input `bbf0234fc303`）；boundary `win_media 16336/16750（余 414）`、`linux_media 8313/15100`、`android 18464/18520`；contract `schema_rev=38`；secret 1604/0；trustpin 877/0；authgate 1709；metrics reuse 0.7444 platform_loc 43113；docs_drift 17/0。
+- 合入后复跑：`flutter analyze` 0 issue + 重连两测试 14 passed（`-j 1`）；win_media MSVC 重建零告警 + `tls_legacy_e2e_test --expect-dial-fail` rc=0 / `tls_fallback_e2e_test` 无参 rc=2；Go `go vet` + 定向 2 用例 PASS。
+- 注：PR #242 在旧 head `16d582f94` 上跑过一轮全量 CI 全绿；merge `620d1ba7b` 因用户重启电脑暂未 push，重启后 push 并盯新一轮 CI。
+
 ### 未验证 / 备注
 
 - 按用户「每次清除后非全量功能测试」口径，未跑全量 `flutter test` / 全量 ctest / Android 单测（本轮未改 Android 代码与 Flutter 产品代码，只改 Dart 测试夹具与测试文件；Dart 受影响面已跑 analyze + 定向 14 用例）。
