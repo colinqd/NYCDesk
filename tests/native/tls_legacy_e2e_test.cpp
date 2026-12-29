@@ -32,17 +32,17 @@ std::uint32_t CurrentWindowsBuildNumber() { return 19045; }
 }  // namespace nycdesk
 
 int main(int argc, char** argv) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);
-  nycdesk_test::Options options;
-  if (!nycdesk_test::ParseOptions(argc, argv, &options)) {
-    std::fprintf(stderr,
-                 "用法：tls_legacy_e2e_test --host <addr> --port <port> --pin <64hex> "
-                 "[--code <code>] [--expect-dial-fail]\n");
+  nycdesk_test::Session session;
+  if (!nycdesk_test::StartSession(
+          argc, argv,
+          "用法：tls_legacy_e2e_test --host <addr> --port <port> --pin <64hex> "
+          "[--code <code>] [--expect-dial-fail]\n",
+          &session)) {
     return 2;
   }
-
-  nycdesk::signaling::Client client;
-  const nycdesk::Status dialed = nycdesk_test::DialAndPrint(options, &client);
+  nycdesk_test::Options& options = session.options;
+  nycdesk::signaling::Client& client = session.client;
+  const nycdesk::Status dialed = session.dialed;
   if (options.expect_dial_fail) {
     CHECK(!nycdesk::IsOk(dialed));
     CHECK(client.tls_version().empty());

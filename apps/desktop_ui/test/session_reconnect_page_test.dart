@@ -66,14 +66,7 @@ void main() {
       (WidgetTester tester) async {
     final Completer<PairingResult> pending = Completer<PairingResult>();
     final ReconnectPairingGateway gateway =
-        ReconnectPairingGateway(<Future<PairingResult> Function()>[]);
-    gateway.responses.addAll(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(sessionSummaryForTests());
-      },
-      () => pending.future,
-    ]);
+        ReconnectPairingGateway.pendingReconnect(pending);
     await tester.pumpWidget(MaterialApp(home: PairingPage(gateway: gateway)));
     await submitPairingCode(tester);
     expectKey('sessionShellPage');

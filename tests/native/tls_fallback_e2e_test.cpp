@@ -18,23 +18,20 @@
 #include "win_test_support.hpp"
 
 int main(int argc, char** argv) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);
-  nycdesk_test::Options options;
-  if (!nycdesk_test::ParseOptions(argc, argv, &options)) {
-    std::fprintf(stderr,
-                 "用法：tls_fallback_e2e_test --host <addr> --port <port> --pin <64hex> "
-                 "[--expect-version <1.3|1.2-legacy>] [--expect-status <Ok|PinMismatch>]\n");
+  nycdesk_test::Session session;
+  if (!nycdesk_test::StartSession(
+          argc, argv,
+          "用法：tls_fallback_e2e_test --host <addr> --port <port> --pin <64hex> "
+          "[--expect-version <1.3|1.2-legacy>] [--expect-status <Ok|PinMismatch>]\n",
+          &session)) {
     return 2;
   }
-
-  nycdesk::signaling::Client client;
-  const nycdesk::Status dialed = nycdesk_test::DialAndPrint(options, &client);
-  const std::string version(client.tls_version());
-  CHECK(std::string(nycdesk::StatusName(dialed)) == options.expect_status);
-  if (options.expect_status == "Ok") {
-    CHECK(!options.expect_version.empty());
-    CHECK(version == options.expect_version);
+  const std::string version(session.client.tls_version());
+  CHECK(std::string(nycdesk::StatusName(session.dialed)) == session.options.expect_status);
+  if (session.options.expect_status == "Ok") {
+    CHECK(!session.options.expect_version.empty());
+    CHECK(version == session.options.expect_version);
   }
-  client.Close();
+  session.client.Close();
   return win_test::Finish("tls_fallback_e2e");
 }
