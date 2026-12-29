@@ -580,6 +580,27 @@ Status PeerSession::SendLockScreen(const protocol::LockScreen& request) {
       "lock_screen");
 }
 
+Status PeerSession::SendUnlockServiceGet(const protocol::UnlockServiceGet& request) {
+  // 与 lock_screen 同一条前置：控制请求只在会话真正 Active 之后才发得出去。
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeUnlockServiceGet(request);
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "unlock_service_get");
+}
+
+Status PeerSession::SendUnlockServiceSet(const protocol::UnlockServiceSet& request) {
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeUnlockServiceSet(request);
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "unlock_service_set");
+}
+
 Status PeerSession::SendHostAudioState(const protocol::HostAudioState& state) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -1950,9 +1971,10 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   // 收到对端的控制应答：**必须在这里吃掉**，落到兜底分支会把一条正常 ack 当未知消息
   // 回一条 VERSION_UNSUPPORTED，两端从此互刷错误，看起来像协议坏了。
   //
-  // lock_screen_ack / privacy_screen_ack 各自一条分支（v1.32 / v1.33）：桌面主控端要拿
-  // 它们更新状态（隐私屏含降级位 capture_excluded，锁屏含 LockWorkStation 的 OS 错误码），
-  // 其余两条仍只计数 —— 解锁/解锁服务在桌面端还没有消费者。
+  // lock_screen_ack / privacy_screen_ack / unlock_service_state 各自一条分支
+  // （v1.32 / v1.33 / v1.35）：桌面主控端要拿它们更新状态（隐私屏含降级位
+  // capture_excluded，锁屏含 LockWorkStation 的 OS 错误码，解锁服务含 SCM 真值
+  // running/available/reason）；unlock_ack 在桌面端还没有消费者，仍只计数。
   if (protocol::IsLockScreenAckJson(root)) {
     protocol::LockScreenAck ack{};
     if (!protocol::DecodeLockScreenAck(body, &ack)) {
@@ -1983,7 +2005,22 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     return;
   }
-  if (protocol::IsUnlockAckJson(root) || protocol::IsUnlockServiceStateJson(root)) {
+  if (protocol::IsUnlockServiceStateJson(root)) {
+    protocol::UnlockServiceState state{};
+    if (!protocol::DecodeUnlockServiceState(body, &state)) {
+      LogDecodeDropped("unlock_service_state", root);
+      return;
+    }
+    ++control_acks_received_;
+    if (unlock_service_state_handler_) {
+      try {
+        unlock_service_state_handler_(state);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsUnlockAckJson(root)) {
     ++control_acks_received_;
     return;
   }

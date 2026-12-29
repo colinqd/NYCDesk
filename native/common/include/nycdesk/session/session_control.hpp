@@ -455,6 +455,59 @@ class LockScreenClient {
   Snapshot state_{};
 };
 
+// 主控端解锁服务通道（schema_rev 14 的 unlock_service_get / set / state，v1.35）。
+//
+// 与 PrivacyScreenClient / LockScreenClient 同形：UI 线程登记意图，会话线程每拍取走
+// 发送，回包是唯一真相，界面不做乐观置位。三处不同：
+//   1. get 与 set 共用同一条回包 unlock_service_state（seq 原样回显），同一时刻只允许
+//      一个在途请求；
+//   2. 回包没有 ok / error_code：running / available 是宿主实查 SCM 的真值，set 失败时
+//      回的仍是真值（例如权限不足时 running 保持原状态，reason 写明原因）；
+//   3. 「set 成没成」只能由请求的目标状态与回包 running 对比得出，失败记为 SET_FAILED，
+//      running / available 照旧保留 SCM 真值 —— 界面不能照着请求显示。
+class UnlockServiceClient {
+ public:
+  // UI 线程：登记一次查询。已有在途请求时忽略（返回 false）。
+  bool RequestGet();
+  // UI 线程：登记一次启停（enabled = 目标状态）。已有在途请求时忽略（返回 false）。
+  bool RequestSet(bool enabled);
+  // 会话线程：取走待发请求并分配 seq；false = 没有待发的。is_set 区分 get / set，
+  // 只填对应那一个出参。
+  bool TakePending(protocol::UnlockServiceGet* get_out, protocol::UnlockServiceSet* set_out,
+                   bool* is_set);
+  // 发送失败（通道忙/未 Active）：挂回去下一拍重发。
+  void MarkPending();
+  // 会话线程：收到 unlock_service_state。只接受与在途请求同 seq 的回包（迟到的旧状态
+  // 不覆盖当前状态）；running / available / reason 原样落盘，set 未达到目标时
+  // error_code 记为 SET_FAILED（状态仍是 SCM 真值）。
+  void OnState(const protocol::UnlockServiceState& state);
+  // 老被控端回的 VERSION_UNSUPPORTED / CAPABILITY_UNSUPPORTED：翻成本功能的失败结论，
+  // 否则界面要等满超时才显示「远端没有响应」。返回 false = 没有在等回包（不抢别人的错）。
+  bool FailUnsupported(const std::string& message, protocol::UnlockServiceState* out);
+  bool HasAwaitingReply() const;
+
+  struct Snapshot {
+    bool have_state{false};  // 收到过 unlock_service_state（或 UNSUPPORTED 结论）
+    bool running{false};     // SCM 真值：服务是否在运行
+    bool available{false};   // 此刻能真的解锁（在跑 + 有交互会话）
+    std::string error_code;  // 空 / CAPABILITY_UNSUPPORTED / SET_FAILED
+    std::string message;     // 最近一次回包的 reason（或失败说明）
+    std::uint32_t seq{0};    // 最近一次回包回显的请求序号
+    bool pending{false};     // 请求已登记或已发出、在等回包
+  };
+  Snapshot snapshot() const;
+
+ private:
+  mutable std::mutex mutex_;
+  bool pending_{false};
+  bool awaiting_reply_{false};
+  bool pending_set_{false};
+  bool pending_enabled_{false};
+  std::uint32_t pending_seq_{0};
+  std::uint32_t next_seq_{1};
+  Snapshot state_{};
+};
+
 // 会话锁状态的会话级观察者（schema_rev 13）。
 //
 // 它只做三件事，每一件单独看都很小，合起来才是「不猜」这条纪律的全部分量：

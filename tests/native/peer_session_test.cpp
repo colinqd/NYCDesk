@@ -2321,3 +2321,83 @@ TEST(peer_session_file_op_drop_logged) {
   host.Pump();
   CHECK_EQ(host.dropped_messages(), 2u);
 }
+
+// 解锁服务主控端入口（v1.35 / schema_rev 14）：client.SendUnlockServiceGet/Set →
+// host handler → unlock_service_state → client handler。
+// 判据：get 回 running=true/available=false（服务在跑但无交互会话），set 回 SCM 真值
+// running=false（权限不足导致启动失败）；两条都走状态分支，不被当成未知消息。
+TEST(peer_session_unlock_service_client_round_trip_reports_state) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  int handled = 0;
+  bool seen_set = false;
+  bool seen_enabled = false;
+  host.SetUnlockServiceHandler([&](bool set, bool enabled, protocol::UnlockServiceState* state) {
+    ++handled;
+    seen_set = set;
+    seen_enabled = enabled;
+    state->action = protocol::ControlAction::UnlockServiceState;
+    if (set) {
+      state->running = false;
+      state->available = false;
+      state->reason = "需要管理员权限才能启动（安装时未授予该账户权限）";
+    } else {
+      state->running = true;
+      state->available = false;
+      state->reason = "远程解锁服务在运行，但当前没有交互会话（无人登录）";
+    }
+  });
+
+  int got = 0;
+  protocol::UnlockServiceState seen{};
+  client.SetUnlockServiceStateHandler([&](const protocol::UnlockServiceState& state) {
+    ++got;
+    seen = state;
+  });
+
+  protocol::UnlockServiceGet get_request{};
+  get_request.action = protocol::ControlAction::UnlockServiceGet;
+  get_request.seq = 51;
+  CHECK_EQ(client.SendUnlockServiceGet(get_request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+  CHECK_EQ(handled, 1);
+  CHECK(!seen_set);
+  CHECK_EQ(got, 1);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(51));
+  CHECK(seen.running);
+  CHECK(!seen.available);
+  CHECK_EQ(seen.reason, std::string("远程解锁服务在运行，但当前没有交互会话（无人登录）"));
+
+  protocol::UnlockServiceSet set_request{};
+  set_request.action = protocol::ControlAction::UnlockServiceSet;
+  set_request.seq = 52;
+  set_request.enabled = true;
+  CHECK_EQ(client.SendUnlockServiceSet(set_request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+  CHECK_EQ(handled, 2);
+  CHECK(seen_set);
+  CHECK(seen_enabled);
+  CHECK_EQ(got, 2);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(52));
+  CHECK(!seen.running);
+  CHECK(!seen.available);
+  CHECK_EQ(client.control_acks_received(), static_cast<std::uint64_t>(2));
+  CHECK_EQ(client.unsupported_messages(), static_cast<std::uint64_t>(0));
+  CHECK_EQ(client.dropped_messages(), static_cast<std::uint64_t>(0));
+}

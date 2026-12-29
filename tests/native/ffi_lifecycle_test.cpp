@@ -132,6 +132,30 @@ int main() {
     lock.struct_size = 4;
     Check(nycdesk_lock_screen_status(instance, &lock) == NYCDESK_ERR_INVALID_ARGUMENT,
           "lock_screen_status 拒绝过小 struct_size");
+
+    NycdeskUnlockServiceStatus unlock{};
+    unlock.struct_size = sizeof(NycdeskUnlockServiceStatus) + 8;
+    Check(nycdesk_unlock_service_status(instance, &unlock) == NYCDESK_OK,
+          "unlock_service_status 接受更大 struct_size");
+    // 最小前缀只到 error_code：尾部字段（seq/pending）不能被碰。
+    unlock.seq = 88;
+    unlock.pending = 9;
+    unlock.struct_size = static_cast<uint32_t>(offsetof(NycdeskUnlockServiceStatus, error_code) +
+                                               sizeof(int32_t));
+    Check(nycdesk_unlock_service_status(instance, &unlock) == NYCDESK_OK,
+          "unlock_service_status 接受最小前缀");
+    Check(unlock.seq == 88 && unlock.pending == 9,
+          "unlock_service_status 不写最小前缀之外的尾部字段");
+    unlock.struct_size = sizeof(NycdeskUnlockServiceStatus);
+    Check(nycdesk_unlock_service_status(instance, &unlock) == NYCDESK_OK,
+          "unlock_service_status 完整布局");
+    Check(unlock.have_state == 0 && unlock.running == 0 && unlock.available == 0 &&
+              unlock.error_code == NYCDESK_UNLOCK_SERVICE_ERR_NONE && unlock.seq == 0 &&
+              unlock.pending == 0,
+          "unlock_service_status 无会话时全零");
+    unlock.struct_size = 4;
+    Check(nycdesk_unlock_service_status(instance, &unlock) == NYCDESK_ERR_INVALID_ARGUMENT,
+          "unlock_service_status 拒绝过小 struct_size");
   }
 
   // N-14：渲染器 create/destroy 走平台 C 入口，成对释放不崩。
@@ -152,6 +176,12 @@ int main() {
     Check(nycdesk_lock_screen_available(instance) == 0, "无会话 lock_screen_available=0");
     Check(nycdesk_lock_screen_set(instance) == NYCDESK_ERR_UNSUPPORTED,
           "无会话 lock_screen_set 拒绝");
+    Check(nycdesk_unlock_service_available(instance) == 0,
+          "无会话 unlock_service_available=0");
+    Check(nycdesk_unlock_service_get(instance) == NYCDESK_ERR_UNSUPPORTED,
+          "无会话 unlock_service_get 拒绝");
+    Check(nycdesk_unlock_service_set(instance, 1) == NYCDESK_ERR_UNSUPPORTED,
+          "无会话 unlock_service_set 拒绝");
     Check(nycdesk_file_available(instance) == 0, "无会话 file_available=0");
     Check(nycdesk_file_list(instance, "/", nullptr) == NYCDESK_ERR_NOT_FOUND,
           "无会话 file_list 拒绝");
@@ -170,6 +200,12 @@ int main() {
       Check(nycdesk_lock_screen_available(host) == 0, "会话结束后 lock_screen_available=0");
       Check(nycdesk_lock_screen_set(host) == NYCDESK_ERR_UNSUPPORTED,
             "会话结束后 lock_screen_set 拒绝");
+      Check(nycdesk_unlock_service_available(host) == 0,
+            "会话结束后 unlock_service_available=0");
+      Check(nycdesk_unlock_service_get(host) == NYCDESK_ERR_UNSUPPORTED,
+            "会话结束后 unlock_service_get 拒绝");
+      Check(nycdesk_unlock_service_set(host, 0) == NYCDESK_ERR_UNSUPPORTED,
+            "会话结束后 unlock_service_set 拒绝");
       Check(nycdesk_file_list(host, "/", nullptr) == NYCDESK_ERR_NOT_FOUND,
             "会话结束后 file_list 拒绝");
       Check(nycdesk_file_delete(host, "/tmp/x", 0) == NYCDESK_ERR_NOT_FOUND,

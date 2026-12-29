@@ -63,7 +63,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.34.0";
+constexpr char kVersionString[] = "1.35.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -141,6 +141,13 @@ int32_t FfiLockError(const std::string& code) {
     return NYCDESK_LOCK_ERR_UNSUPPORTED;
   }
   return code.empty() ? NYCDESK_LOCK_ERR_NONE : NYCDESK_LOCK_ERR_FAILED;
+}
+
+int32_t FfiUnlockServiceError(const std::string& code) {
+  if (code == "CAPABILITY_UNSUPPORTED" || code == "VERSION_UNSUPPORTED") {
+    return NYCDESK_UNLOCK_SERVICE_ERR_UNSUPPORTED;
+  }
+  return code.empty() ? NYCDESK_UNLOCK_SERVICE_ERR_NONE : NYCDESK_UNLOCK_SERVICE_ERR_FAILED;
 }
 
 // 协议枚举 → FFI 常量：显式 switch 而不是 static_cast，协议侧加值时编译器会提醒这里。
@@ -331,6 +338,18 @@ struct State {
   std::array<std::uint8_t, 12> lock_ack_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
   std::array<std::uint8_t, 12> lock_state_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 
+  // v1.35 解锁服务（schema_rev 14）：请求通道 + 最近一次 unlock_service_state 快照。
+  // unlock_message 是最近一次回包的 reason（SCM 原话，绝不含口令/密钥/管道名）。
+  std::shared_ptr<nycdesk::session::UnlockServiceClient> unlock_service{nullptr};
+  int32_t unlock_have_state{0};
+  int32_t unlock_running{0};
+  int32_t unlock_available{0};
+  int32_t unlock_error_code{NYCDESK_UNLOCK_SERVICE_ERR_NONE};
+  std::uint32_t unlock_seq{0};
+  int32_t unlock_pending{0};
+  std::string unlock_message;
+  std::array<std::uint8_t, 12> unlock_state_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+
   // v1.21 信令诊断（NYCD-178）：这次会话经没经服务器、服务端 pin 校验过没有、
   // lookup 用了多久、最终走的通道。写方是会话线程（解析完一次写一次），读方是 UI 线程。
   NycdeskSignalingInfo signaling_info{};
@@ -381,6 +400,20 @@ void ResetLockScreenStateLocked(State* state) {
   state->lock_message.clear();
   state->lock_ack_payload.fill(0);
   state->lock_state_payload.fill(0);
+}
+
+// 新一轮会话的解锁服务状态清零（持 state->mutex 调用）。上一场的 running/available/seq
+// 不能带进新会话；随后 StartClientSession 在锁外用全零 payload 发一条
+// UNLOCK_SERVICE_STATE 事件，让界面清掉自己的 seq 水位（新会话 seq 从 1 重新数）。
+void ResetUnlockServiceStateLocked(State* state) {
+  state->unlock_have_state = 0;
+  state->unlock_running = 0;
+  state->unlock_available = 0;
+  state->unlock_error_code = NYCDESK_UNLOCK_SERVICE_ERR_NONE;
+  state->unlock_seq = 0;
+  state->unlock_pending = 0;
+  state->unlock_message.clear();
+  state->unlock_state_payload.fill(0);
 }
 
 std::atomic<std::int64_t> g_next_texture_token{1};
@@ -756,6 +789,11 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     std::shared_ptr<nycdesk::session::LockScreenClient> lock_screen =
         std::make_shared<nycdesk::session::LockScreenClient>();
     config.lock_screen_control = lock_screen;
+    // v1.35 解锁服务：请求通道挂在常驻会话上。初始没有待发请求 —— 查询在打开面板时发，
+    // 启停要用户二次确认后才发。
+    std::shared_ptr<nycdesk::session::UnlockServiceClient> unlock_service =
+        std::make_shared<nycdesk::session::UnlockServiceClient>();
+    config.unlock_service_control = unlock_service;
     {
       std::lock_guard<std::mutex> lock(state->mutex);
       if (state->audio_playback == nullptr) {
@@ -811,6 +849,9 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->lock_screen = std::move(lock_screen);
     // 新一轮会话：上一轮的锁屏状态不能残留（宿主在会话结束时已经撤掉锁屏画面共享）。
     ResetLockScreenStateLocked(state.get());
+    state->unlock_service = std::move(unlock_service);
+    // 新一轮会话：上一轮的解锁服务状态不能残留（SCM 真值要重新查）。
+    ResetUnlockServiceStateLocked(state.get());
   } else {
     // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -823,6 +864,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->privacy_screen.reset();
     state->lock_screen.reset();
     ResetLockScreenStateLocked(state.get());
+    state->unlock_service.reset();
+    ResetUnlockServiceStateLocked(state.get());
     state->selected_display = 0;
   }
   if (persistent) {
@@ -831,6 +874,9 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 必须在锁外发：EmitEvent 自己要拿 state->mutex。
     EmitEvent(state, NYCDESK_EVENT_LOCK_STATE, state->lock_state_payload.data(),
               static_cast<std::uint32_t>(state->lock_state_payload.size()));
+    // 解锁服务的 seq 水位同样随新会话清零：发一条全零快照让界面清掉自己的 seq 水位。
+    EmitEvent(state, NYCDESK_EVENT_UNLOCK_SERVICE_STATE, state->unlock_state_payload.data(),
+              static_cast<std::uint32_t>(state->unlock_state_payload.size()));
   }
   if (code != nullptr) {
     config.srp_code = code;
@@ -1090,6 +1136,41 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     EmitEvent(owner, NYCDESK_EVENT_LOCK_STATE, owner->lock_state_payload.data(),
               static_cast<std::uint32_t>(owner->lock_state_payload.size()));
+  };
+
+  // 解锁服务（v1.35）：以 UnlockServiceClient 的快照为唯一真相。get 与 set 共用一条
+  // 回包；running 与 available 必须原样交出（服务在跑但无交互会话时不可解锁）。
+  config.on_unlock_service_state = [weak_state](const nycdesk::protocol::UnlockServiceState&) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t running = 0;
+    int32_t available = 0;
+    std::uint32_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      const nycdesk::session::UnlockServiceClient::Snapshot snapshot =
+          owner->unlock_service != nullptr ? owner->unlock_service->snapshot()
+                                           : nycdesk::session::UnlockServiceClient::Snapshot{};
+      owner->unlock_have_state = snapshot.have_state ? 1 : 0;
+      owner->unlock_running = snapshot.running ? 1 : 0;
+      owner->unlock_available = snapshot.available ? 1 : 0;
+      owner->unlock_error_code = FfiUnlockServiceError(snapshot.error_code);
+      owner->unlock_seq = snapshot.seq;
+      owner->unlock_pending = snapshot.pending ? 1 : 0;
+      owner->unlock_message = snapshot.message;
+      running = owner->unlock_running;
+      available = owner->unlock_available;
+      seq = owner->unlock_seq;
+      std::memcpy(owner->unlock_state_payload.data(), &running, sizeof(running));
+      std::memcpy(owner->unlock_state_payload.data() + sizeof(running), &available,
+                  sizeof(available));
+      std::memcpy(owner->unlock_state_payload.data() + sizeof(running) + sizeof(available), &seq,
+                  sizeof(seq));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_UNLOCK_SERVICE_STATE, owner->unlock_state_payload.data(),
+              static_cast<std::uint32_t>(owner->unlock_state_payload.size()));
   };
 
   // 摄像头帧：走**摄像头那块**纹理。没有纹理（界面还没建）就只计数 —— 这与桌面帧
@@ -3522,6 +3603,125 @@ const char* nycdesk_lock_screen_message(NycdeskInstance* instance) {
     std::lock_guard<std::mutex> lock(state->mutex);
     thread_local std::string buffer;
     buffer = state->lock_message;
+    return buffer.c_str();
+  } catch (...) {
+    return "";
+  }
+}
+
+int32_t nycdesk_unlock_service_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return (state->unlock_service != nullptr && state->session_running.load()) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_unlock_service_get(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::UnlockServiceClient> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->unlock_service;
+      if (control == nullptr || !state->session_running.load()) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有解锁服务通道（需要常驻会话在运行）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      // ★ 这里**不**改 running/available 字段：真实状态只能由 unlock_service_state 回来。
+    }
+    if (!control->RequestGet()) {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->last_error_code = NYCDESK_ERR_BUSY;
+      state->last_error = "解锁服务请求在途";
+      return NYCDESK_ERR_BUSY;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_unlock_service_set(NycdeskInstance* instance, int32_t enabled) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::UnlockServiceClient> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->unlock_service;
+      if (control == nullptr || !state->session_running.load()) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有解锁服务通道（需要常驻会话在运行）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      // ★ 这里**不**改 running/available 字段：真实状态只能由 unlock_service_state 回来。
+    }
+    if (!control->RequestSet(enabled != 0)) {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->last_error_code = NYCDESK_ERR_BUSY;
+      state->last_error = "解锁服务请求在途";
+      return NYCDESK_ERR_BUSY;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_unlock_service_status(NycdeskInstance* instance,
+                                      NycdeskUnlockServiceStatus* out) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskUnlockServiceStatus, error_code) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    out->have_state = state->unlock_have_state;
+    out->running = state->unlock_running;
+    out->available = state->unlock_available;
+    out->error_code = state->unlock_error_code;
+    if (reported >= offsetof(NycdeskUnlockServiceStatus, seq) + sizeof(std::uint32_t)) {
+      out->seq = state->unlock_seq;
+    }
+    if (reported >= offsetof(NycdeskUnlockServiceStatus, pending) + sizeof(std::int32_t)) {
+      out->pending = state->unlock_pending;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+const char* nycdesk_unlock_service_message(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    thread_local std::string buffer;
+    buffer = state->unlock_message;
     return buffer.c_str();
   } catch (...) {
     return "";

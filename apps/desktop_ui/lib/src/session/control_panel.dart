@@ -27,6 +27,7 @@ import '../pairing/pairing_gateway.dart';
 import 'lock_screen_controller.dart';
 import 'privacy_mute_link.dart';
 import 'privacy_screen_controller.dart';
+import 'unlock_service_controller.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
 import '../theme/desktop_theme.dart';
@@ -195,6 +196,8 @@ class ControlPanel extends StatefulWidget {
     this.privacyScreen,
     this.privacyMuteLink,
     this.lockScreen,
+    this.unlockService,
+    this.onRequestUnlockServiceToggle,
     this.media,
     this.onToggleLane,
     this.mediaEnabled = false,
@@ -258,6 +261,13 @@ class ControlPanel extends StatefulWidget {
 
   /// 锁屏远端（v1.34，schema_rev 12/13/32）。null = 本版本没有这条通道，整块不显示。
   final LockScreenController? lockScreen;
+
+  /// 被控端解锁服务（v1.35，schema_rev 14）。null = 本版本没有这条通道，整块不显示。
+  final UnlockServiceController? unlockService;
+
+  /// 点「启停被控端解锁服务」开关时的入口（由会话页弹二次确认，确认后才发 set）。
+  /// null = 没有确认入口：开关置灰（不绕过二次确认直接启停被控端 SYSTEM 服务）。
+  final ValueChanged<bool>? onRequestUnlockServiceToggle;
 
   /// 五条通道的本地状态（远程桌面 / 声音 / 摄像头 / 静音）：Android 会话控制页那一张
   /// 「通道」卡在桌面上的对应物。null = 这个网关没有媒体通道（测试/模拟会话）。
@@ -377,7 +387,9 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildTextSection(theme),
                               const SizedBox(height: 10),
                               _buildChannels(theme),
-                              if (widget.privacyScreen != null || widget.lockScreen != null) ...<Widget>[
+                              if (widget.privacyScreen != null ||
+                                  widget.lockScreen != null ||
+                                  widget.unlockService != null) ...<Widget>[
                                 const SizedBox(height: 10),
                                 _buildRemoteControl(theme),
                               ],
@@ -859,13 +871,16 @@ class _ControlPanelState extends State<ControlPanel> {
     );
   }
 
-  /// 远程控制：隐私屏（v1.32）+ 锁屏远端（v1.34）。动作入口在常驻工具条（与声音/静音
-  /// 同一条 D2 纪律），面板这里只放读数与失败原因 —— 同一件事在界面上只有一个按钮。
+  /// 远程控制：隐私屏（v1.32）+ 锁屏远端（v1.34）+ 被控端解锁服务（v1.35）。
+  /// 动作入口在常驻工具条（与声音/静音同一条 D2 纪律），面板这里只放读数与失败原因 ——
+  /// 同一件事在界面上只有一个按钮。解锁服务是带状态的开关，没有对应的单程工具条按钮，
+  /// 入口就是这一行（文案写明「被控端」，与本机设置页的「远程解锁服务」区分）。
   Widget _buildRemoteControl(ThemeData theme) {
     final PrivacyScreenController? privacy = widget.privacyScreen;
     final PrivacyMuteLink? muteLink = widget.privacyMuteLink;
     final LockScreenController? lock = widget.lockScreen;
-    if (privacy == null && lock == null) {
+    final UnlockServiceController? unlock = widget.unlockService;
+    if (privacy == null && lock == null && unlock == null) {
       return const SizedBox.shrink();
     }
     return Column(
@@ -895,6 +910,13 @@ class _ControlPanelState extends State<ControlPanel> {
           ListenableBuilder(
             listenable: lock,
             builder: (BuildContext context, Widget? _) => _buildLockScreenRow(theme, lock),
+          ),
+        ],
+        if (unlock != null) ...<Widget>[
+          const SizedBox(height: 6),
+          ListenableBuilder(
+            listenable: unlock,
+            builder: (BuildContext context, Widget? _) => _buildUnlockServiceRow(theme, unlock),
           ),
         ],
       ],
@@ -1025,6 +1047,80 @@ class _ControlPanelState extends State<ControlPanel> {
             key: const Key('controlPanelLockScreenMessage'),
             style: theme.textTheme.labelSmall?.copyWith(
               color: lock.warning ? theme.colorScheme.error : theme.colorScheme.outline,
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 被控端解锁服务：启停的是对方机器上的 SYSTEM 服务，不是本机设置页那一格。
+  /// running（SCM 真值）与 available（此刻能不能解锁）分开显示，下一步动作不同；
+  /// set 失败时读数照回包（SCM 真值），不照着请求的目标显示。
+  Widget _buildUnlockServiceRow(ThemeData theme, UnlockServiceController unlock) {
+    final String? message = unlock.message;
+    final String detail = unlock.detail;
+    final bool canToggle = unlock.canToggle && widget.onRequestUnlockServiceToggle != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Icon(
+              unlock.running ? Icons.lock_open : Icons.lock_outline,
+              size: 16,
+              color: unlock.unlockAvailable
+                  ? kSuccess
+                  : unlock.available
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.outline,
+            ),
+            const SizedBox(width: 6),
+            const Expanded(child: Text('被控端解锁服务')),
+            IconButton(
+              key: const Key('controlPanelUnlockServiceRefresh'),
+              tooltip: '重新查询被控端解锁服务状态',
+              iconSize: 16,
+              visualDensity: VisualDensity.compact,
+              onPressed: unlock.available && !unlock.pending
+                  ? () => unawaited(unlock.refresh())
+                  : null,
+              icon: const Icon(Icons.refresh),
+            ),
+            Switch(
+              key: const Key('controlPanelUnlockServiceSwitch'),
+              value: unlock.running,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: canToggle
+                  ? (bool value) => widget.onRequestUnlockServiceToggle!(value)
+                  : null,
+            ),
+          ],
+        ),
+        Text(
+          unlock.statusText,
+          key: const Key('controlPanelUnlockServiceStatus'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 11,
+            color: unlock.unlockAvailable ? kOkText : theme.colorScheme.outline,
+          ),
+        ),
+        const Text(
+          '只控制对方机器上的 SYSTEM 服务，不是本机设置',
+          key: Key('controlPanelUnlockServiceNote'),
+          style: TextStyle(fontSize: 10, color: Colors.grey),
+        ),
+        if (detail.isNotEmpty)
+          Text(
+            '被控端：$detail',
+            key: const Key('controlPanelUnlockServiceDetail'),
+            style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline),
+          ),
+        if (message != null && message.isNotEmpty)
+          Text(
+            message,
+            key: const Key('controlPanelUnlockServiceMessage'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: unlock.warning ? theme.colorScheme.error : theme.colorScheme.outline,
             ),
           ),
       ],

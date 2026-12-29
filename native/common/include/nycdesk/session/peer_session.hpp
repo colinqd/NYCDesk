@@ -258,6 +258,9 @@ class PeerSession {
   // 分成两个 handler 会让「set 之后立刻 get 到旧值」这类竞态多一处可写代码的地方。
   using UnlockServiceHandler =
       std::function<void(bool set, bool enabled, protocol::UnlockServiceState* state)>;
+  // 主控端收到 unlock_service_state 时回调（v1.35 桌面主控端入口）。get 与 set 共用
+  // 这一条回包：running / available 是宿主实查 SCM 的真值，界面不做乐观置位。
+  using UnlockServiceStateHandler = std::function<void(const protocol::UnlockServiceState&)>;
 
   // CONFIG（session.config，id=5）能力判定：返回 NotSupported 表示本端不具备请求的
   // 编码能力组合，会话层据此回 CAPABILITY_UNSUPPORTED。
@@ -382,6 +385,9 @@ class PeerSession {
   Status SendPrivacyScreen(const protocol::PrivacyScreen& request);
   // 锁屏请求（schema_rev 12）：主控端 → 被控端，被控端回 lock_screen_ack。
   Status SendLockScreen(const protocol::LockScreen& request);
+  // 解锁服务查询/启停（schema_rev 14）：主控端 → 被控端，被控端回 unlock_service_state。
+  Status SendUnlockServiceGet(const protocol::UnlockServiceGet& request);
+  Status SendUnlockServiceSet(const protocol::UnlockServiceSet& request);
 
   // 回一条控制应答（schema_rev 12）。为什么单独两个方法而不是 AcceptMessage：
   // 两条 ack 的结构不同，合成一个「万能 ack」就得在会话层做字段裁剪，而裁剪规则
@@ -645,6 +651,9 @@ class PeerSession {
   void SetUnlockServiceHandler(UnlockServiceHandler handler) {
     unlock_service_handler_ = std::move(handler);
   }
+  void SetUnlockServiceStateHandler(UnlockServiceStateHandler handler) {
+    unlock_service_state_handler_ = std::move(handler);
+  }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
   void Close();
@@ -725,6 +734,7 @@ class PeerSession {
   };
   std::shared_ptr<UnlockAckQueue> unlock_ack_queue_{std::make_shared<UnlockAckQueue>()};
   UnlockServiceHandler unlock_service_handler_;
+  UnlockServiceStateHandler unlock_service_state_handler_;
   FileOfferHandler file_offer_handler_;
   FileAcceptHandler file_accept_handler_;
   FileRejectHandler file_reject_handler_;

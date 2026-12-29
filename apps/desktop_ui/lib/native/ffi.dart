@@ -82,6 +82,15 @@ const int nycdeskEventLockScreenState = 18;
 /// uint32 seq）；真实值一律取快照。
 const int nycdeskEventLockState = 19;
 
+/// v1.35 解锁服务状态（unlock_service_state 到达；get 与 set 的统一回包；新会话重置
+/// 也走这条）。payload = 12 字节小端（int32 running / int32 available / uint32 seq）；
+/// 真实值一律取快照。
+const int nycdeskEventUnlockServiceState = 20;
+
+const int nycdeskUnlockServiceErrNone = 0;
+const int nycdeskUnlockServiceErrUnsupported = 1;
+const int nycdeskUnlockServiceErrFailed = 2;
+
 const int nycdeskLockErrNone = 0;
 const int nycdeskLockErrUnsupported = 1;
 const int nycdeskLockErrFailed = 2;
@@ -556,6 +565,30 @@ final class NycdeskLockState extends Struct {
   external int lockShareSeq;
 }
 
+/// v1.35 解锁服务状态快照（`nycdesk_unlock_service_status` 的 out 参数）。
+final class NycdeskUnlockServiceStatus extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int haveState;
+
+  @Int32()
+  external int running;
+
+  @Int32()
+  external int available;
+
+  @Int32()
+  external int errorCode;
+
+  @Uint32()
+  external int seq;
+
+  @Int32()
+  external int pending;
+}
+
 typedef _DisplaysNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskDisplayInfo>, Uint32, Pointer<Uint32>);
 typedef _DisplaysDart = int Function(
@@ -733,6 +766,10 @@ typedef _PrivacyScreenStatusDart = int Function(
     Pointer<Void>, Pointer<NycdeskPrivacyScreenStatus>);
 typedef _LockScreenStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskLockState>);
 typedef _LockScreenStatusDart = int Function(Pointer<Void>, Pointer<NycdeskLockState>);
+typedef _UnlockServiceStatusNative = Int32 Function(
+    Pointer<Void>, Pointer<NycdeskUnlockServiceStatus>);
+typedef _UnlockServiceStatusDart = int Function(
+    Pointer<Void>, Pointer<NycdeskUnlockServiceStatus>);
 
 typedef _VoidInstanceNative = Void Function(Pointer<Void>);
 typedef _VoidInstanceDart = void Function(Pointer<Void>);
@@ -980,6 +1017,39 @@ class LockScreenStatusSnapshot {
   final int lockShareSeq;
 }
 
+/// v1.35 解锁服务状态快照（纯值）。
+///
+/// `running` 是 SCM 真值（服务跑没跑）；`available` 是此刻能不能真的解锁（在跑 + 有
+/// 交互会话）。两者必须分开显示：下一步动作不同（去启动服务 / 去被控端登录）。
+class UnlockServiceStatusSnapshot {
+  const UnlockServiceStatusSnapshot({
+    this.haveState = false,
+    this.running = false,
+    this.available = false,
+    this.errorCode = nycdeskUnlockServiceErrNone,
+    this.seq = 0,
+    this.pending = false,
+  });
+
+  /// 1 = 收到过 `unlock_service_state`（或 UNSUPPORTED 失败结论）。
+  final bool haveState;
+
+  /// SCM 真值：服务是否在运行。
+  final bool running;
+
+  /// 此刻能真的解锁（在跑 + 有交互会话）。
+  final bool available;
+
+  /// `nycdeskUnlockServiceErr*`。
+  final int errorCode;
+
+  /// 最近一次回包回显的请求序号。
+  final int seq;
+
+  /// 请求已登记 / 已发出、在等回包。
+  final bool pending;
+}
+
 /// 注入统计（Q1）：被控端 `session.input_stats` 的快照。
 ///
 /// 为什么是快照而不是事件流：被控端本来就按 1s/20 条节流推送，状态条 1s 读一次足够；
@@ -1175,6 +1245,12 @@ class NycdeskFfi {
   _Int32InstanceDart? _lockScreenSet;
   _LockScreenStatusDart? _lockScreenStatus;
   _CharPtrInstanceDart? _lockScreenMessage;
+  // v1.35 解锁服务；老 DLL 没有这组导出 → null（界面不显示入口）。
+  _Int32InstanceDart? _unlockServiceAvailable;
+  _Int32InstanceDart? _unlockServiceGet;
+  _Int32InstanceInt32Dart? _unlockServiceSet;
+  _UnlockServiceStatusDart? _unlockServiceStatus;
+  _CharPtrInstanceDart? _unlockServiceMessage;
   late final _Int32InstanceInt32Dart _inputEnable;
   late final _VoidInstanceDart _inputReleaseAll;
   // v1.7 新增；缺失时降级为 unsupported（老 DLL 没有注入统计快照）。
@@ -1491,6 +1567,36 @@ class NycdeskFfi {
       _lockScreenSet = null;
       _lockScreenStatus = null;
       _lockScreenMessage = null;
+    }
+    // v1.35 解锁服务（schema_rev 14）：单独一组 try —— 缺符号只让解锁服务入口消失，
+    // 不牵连锁屏/隐私屏/声音。
+    _unlockServiceAvailable = null;
+    _unlockServiceGet = null;
+    _unlockServiceSet = null;
+    _unlockServiceStatus = null;
+    _unlockServiceMessage = null;
+    try {
+      final _Int32InstanceDart available = _library.lookupFunction<_Int32InstanceNative,
+          _Int32InstanceDart>('nycdesk_unlock_service_available');
+      final _Int32InstanceDart get = _library.lookupFunction<_Int32InstanceNative,
+          _Int32InstanceDart>('nycdesk_unlock_service_get');
+      final _Int32InstanceInt32Dart set = _library.lookupFunction<_Int32InstanceInt32Native,
+          _Int32InstanceInt32Dart>('nycdesk_unlock_service_set');
+      final _UnlockServiceStatusDart status = _library.lookupFunction<_UnlockServiceStatusNative,
+          _UnlockServiceStatusDart>('nycdesk_unlock_service_status');
+      final _CharPtrInstanceDart message = _library.lookupFunction<_CharPtrInstanceNative,
+          _CharPtrInstanceDart>('nycdesk_unlock_service_message');
+      _unlockServiceAvailable = available;
+      _unlockServiceGet = get;
+      _unlockServiceSet = set;
+      _unlockServiceStatus = status;
+      _unlockServiceMessage = message;
+    } on Object {
+      _unlockServiceAvailable = null;
+      _unlockServiceGet = null;
+      _unlockServiceSet = null;
+      _unlockServiceStatus = null;
+      _unlockServiceMessage = null;
     }
     // v1.30 扬声器 loopback（PR-2，NYCD-433）：**单独一组 try**（同一条教训）。
     // _ex 缺符号 = 老 DLL：绑定只显示麦克风设备，不显示「听扬声器」入口。
@@ -2360,6 +2466,62 @@ class NycdeskFfi {
 
   String lockScreenMessage(Pointer<Void> instance) =>
       _readString(_lockScreenMessage, instance);
+
+  /// 本 DLL 是否有解锁服务导出（v1.35）。false = 界面不显示入口。
+  bool get supportsUnlockService =>
+      _unlockServiceAvailable != null &&
+      _unlockServiceGet != null &&
+      _unlockServiceSet != null &&
+      _unlockServiceStatus != null &&
+      _unlockServiceMessage != null;
+
+  int unlockServiceAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _unlockServiceAvailable;
+    return bind == null ? 0 : bind(instance);
+  }
+
+  /// 查被控端解锁服务的真值（只入队）。返回 nycdeskOk = 已入队；在途时 DLL 回 BUSY。
+  int unlockServiceGet(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _unlockServiceGet;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance);
+  }
+
+  /// 请求启停被控端的解锁服务（只入队）。返回 nycdeskOk = 已入队；在途时 DLL 回 BUSY。
+  int unlockServiceSet(Pointer<Void> instance, {required bool enabled}) {
+    final _Int32InstanceInt32Dart? bind = _unlockServiceSet;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, enabled ? 1 : 0);
+  }
+
+  UnlockServiceStatusSnapshot? unlockServiceStatus(Pointer<Void> instance) {
+    final _UnlockServiceStatusDart? bind = _unlockServiceStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskUnlockServiceStatus> out = arena<NycdeskUnlockServiceStatus>();
+      out.ref.structSize = sizeOf<NycdeskUnlockServiceStatus>();
+      if (bind(instance, out) != nycdeskOk) {
+        return null;
+      }
+      return UnlockServiceStatusSnapshot(
+        haveState: out.ref.haveState != 0,
+        running: out.ref.running != 0,
+        available: out.ref.available != 0,
+        errorCode: out.ref.errorCode,
+        seq: out.ref.seq,
+        pending: out.ref.pending != 0,
+      );
+    });
+  }
+
+  String unlockServiceMessage(Pointer<Void> instance) =>
+      _readString(_unlockServiceMessage, instance);
 
   /// 摄像头那块**独立**纹理。成功返回正 token；老 DLL 返回 unsupported。
   int cameraTextureCreate(Pointer<Void> instance, {required int width, required int height}) {
