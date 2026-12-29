@@ -1,5 +1,6 @@
 package com.nycdesk.app.session
 
+import com.nycdesk.app.session.state.*
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -322,6 +323,143 @@ class RemoteControlStateTest {
     }
 
     @Test
+    fun privacy_defaultBlockInputIsOn_andTogglingOffChangesNextRequest() {
+        val state = RemoteControlState()
+        assertTrue("「禁用本地键鼠」默认开", state.blockInputEnabled)
+
+        val first = state.privacyTap()!!
+        assertTrue("默认请求必须带 block_input=true", first.blockInput)
+
+        state.onPrivacyAck(
+            first.seq,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = true,
+            errorCode = "",
+            message = "",
+        )
+        val off = state.privacyTap()!!
+        assertFalse("当前是开，下一次点击必须关", off.enabled)
+        assertTrue(off.blockInput)
+        state.onPrivacyAck(
+            off.seq,
+            ok = true,
+            enabled = false,
+            captureExcluded = false,
+            inputBlocked = false,
+            errorCode = "",
+            message = "",
+        )
+        assertFalse(state.privacyOn)
+
+        // 隐私屏关着时切开关只记偏好，不产生请求。
+        assertNull(state.setBlockInput(false))
+        assertFalse(state.blockInputEnabled)
+        val again = state.privacyTap()!!
+        assertTrue(again.enabled)
+        assertFalse("关闭开关后请求带 block_input=false", again.blockInput)
+    }
+
+    @Test
+    fun privacy_setBlockInputWhileOn_resendsWithNewValue() {
+        val state = RemoteControlState()
+        val on = state.privacyTap()!!
+        state.onPrivacyAck(
+            on.seq,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = true,
+            errorCode = "",
+            message = "",
+        )
+
+        val update = state.setBlockInput(false)!!
+        assertTrue("隐私屏开着时改开关立刻重发（enabled 保持 true）", update.enabled)
+        assertFalse(update.blockInput)
+        assertTrue(update.seq > on.seq)
+        assertNull("在途时再切开关不产生第二个请求", state.setBlockInput(true))
+
+        state.onPrivacyAck(
+            update.seq,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = false,
+            errorCode = "",
+            message = "",
+        )
+        assertTrue(state.privacyOn)
+        assertFalse(state.privacyInputBlocked)
+        assertEquals("本地键鼠未禁用", state.inputBlockStatusText())
+    }
+
+    @Test
+    fun privacy_ackInputBlockedReflectsActualState() {
+        val state = RemoteControlState()
+        val req = state.privacyTap()!!
+        state.onPrivacyAck(
+            req.seq,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = true,
+            errorCode = "",
+            message = "",
+        )
+        val snapshot = state.snapshot()
+        assertTrue(snapshot.privacyInputBlocked)
+        assertTrue(snapshot.blockInputEnabled)
+        assertEquals("本地键鼠已禁用", state.inputBlockStatusText())
+        assertTrue((snapshot.banner ?: "").contains("本地键鼠已禁用"))
+
+        // 钩子装不上：ack 说 input_blocked=false，界面必须如实说未禁用。
+        val off = state.privacyTap()!!
+        state.onPrivacyAck(
+            off.seq,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = false,
+            errorCode = "",
+            message = "",
+        )
+        assertFalse(state.privacyInputBlocked)
+        assertTrue(state.inputBlockStatusText().contains("本地键鼠未禁用"))
+        assertTrue((state.snapshot().banner ?: "").contains("本地键鼠未禁用"))
+    }
+
+    @Test
+    fun privacy_failureKeepsActualInputBlocked() {
+        val state = RemoteControlState()
+        val on = state.privacyTap()!!
+        state.onPrivacyAck(
+            on.seq,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = true,
+            errorCode = "",
+            message = "",
+        )
+        val update = state.setBlockInput(false)!!
+        state.onPrivacyAck(
+            update.seq,
+            ok = false,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = false,
+            errorCode = "INTERNAL",
+            message = "hooks failed",
+        )
+        // 失败时保持远端实际状态：仍显示已禁用。
+        assertTrue(state.privacyOn)
+        assertTrue(state.privacyInputBlocked)
+        assertEquals("本地键鼠已禁用", state.inputBlockStatusText())
+    }
+
+    @Test
     fun sessionEnd_resetsEverything() {
         val state = RemoteControlState()
         val on = state.privacyTap()!!
@@ -335,6 +473,7 @@ class RemoteControlStateTest {
         // 宿主要在会话结束时自动撤遮罩，界面必须跟着回到「关」，否则它在描述一个不存在的状态。
         assertFalse(snapshot.privacyOn)
         assertFalse(snapshot.privacyDegraded)
+        assertFalse(snapshot.privacyInputBlocked)
         assertFalse(snapshot.lockRequested)
         assertNull(snapshot.banner)
         assertEquals("隐私屏", snapshot.privacyLabel)

@@ -101,13 +101,19 @@ platform_dirs = ["native/win_media", "native/linux_media", "apps/android/app/src
 #   * crypto/：Srp6a 构造 SRP 消息体（JSON），是认证协议实现而不是平台 API 调用。
 #   * files/：文件列表/排序/多选模型、页面状态、本机文件 IO 与批量任务调度，均为纯 Kotlin，
 #     不依赖 Android API，可直接在 JVM 单测；UI 仅负责绘制与接收用户操作。
-# 留在平台层的是 media/（MediaCodec/SurfaceView）、input/（MotionEvent/IME）、
-# view/ 与 MainActivity 的 UI 胶水。文件业务逻辑和安全文件 IO 不再计入 Android OS 适配层。
+#   * session/state/（NYCD-468，2026-12-29）：会话状态机（AutoReconnectPolicy / MediaSwitch /
+#     PictureSessionState / RemoteControlState / RemoteUnlockState / SendFailure / SessionControl /
+#     SessionDropNotice / SessionLifecycle / SessionMediaLink / SessionOverlay / UnlockSecretStore）
+#     全部零 `android.*` 依赖、纯 Kotlin、由 JVM 单测钉住每一次迁移；同 files/ 的 NYCD-265 先例，
+#     按四层归属表属共享层（Dart-shared 同性质），不属于 Android OS 适配层。留在平台层的只有
+#     session/SessionForegroundService.kt（android.app.Service / Notification 平台 API）以及
+#     media/（MediaCodec/SurfaceView）、input/（MotionEvent/IME）、view/ 与 MainActivity 的 UI 胶水。
 shared_dirs = [
   "apps/android/app/src/main/java/com/nycdesk/app/protocol",
   "apps/android/app/src/main/java/com/nycdesk/app/net",
   "apps/android/app/src/main/java/com/nycdesk/app/crypto",
   "apps/android/app/src/main/java/com/nycdesk/app/files",
+  "apps/android/app/src/main/java/com/nycdesk/app/session/state",
 ]
 # 业务逻辑头：平台目录禁止 include（必须在 common 里复用，不许下沉/复制）
 logic_headers = [

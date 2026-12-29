@@ -948,11 +948,17 @@ const char* nycdesk_privacy_screen_message(NycdeskInstance* instance);
 - `nycdesk_privacy_screen_set_ex`（v1.33）另带 `block_input`：true = 同时禁用被控端本地键鼠
   （只吞本地物理输入，远程 SendInput 注入照常放行；`enabled=false` 时一律撤钩子）。
   **新增导出而不是改旧签名**：老 DLL 有同名导出，加参数没法用符号缺失探测能力，旧调用方会
-  把寄存器/栈上的垃圾当 `block_input` 传进来；`_ex` 缺符号时绑定退回老 set（`block_input=false`）。
+  把寄存器/栈上的垃圾当 `block_input` 传进来；`_ex` 缺符号时，`block_input=false` 退回老 set，
+  `block_input=true` 返回 `NYCDESK_ERR_UNSUPPORTED`（不静默降级成只遮罩），Dart 绑定用
+  `privacyScreenInputBlockSupported` 区分并提示「需要更新桌面组件」。
 - `input_blocked` 是**实际**状态（钩子装没装上），不是回显请求：钩子可能因权限/策略装不上，
   界面必须按 ack 显示。逃生口：Ctrl+Alt+Del（SAS）由系统直接送到 Winlogon 安全桌面，
   低级钩子不跨桌面，拦不了 —— 这是天然逃生口。局限：Raw Input / 驱动级输入可能绕过钩子；
   触摸/笔转鼠标事件是否带 INJECTED 标志需真机验证。
+- 主控端 UI（NYCD-468）：隐私屏行旁有「禁用本地键鼠」（默认开，请求带 `block_input=true`，
+  状态按本快照的 `input_blocked` 显示）与「隐私屏时静音被控端」（默认开，走已有
+  `nycdesk_host_audio_set_muted` 导出，无新增导出）两个开关；联动语义见
+  `docs/session-channels.md` §5.7.1。
 - 降级必须与成功/失败分开：`ok=1, enabled=1, capture_excluded=0` 表示遮罩在但没能从捕获
   排除 —— 远端也会黑，界面要显示「隐私屏·降级（远端也会黑）」，不能报成成功。
 - 失败时保持原状态（`enabled` / `input_blocked` 仍是远端实际状态），原因在 `error_code` /

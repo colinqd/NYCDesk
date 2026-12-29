@@ -129,6 +129,8 @@ class SessionDockTest {
             SessionDock.ROW_MODE,
             SessionDock.ROW_LOCK_SCREEN,
             SessionDock.ROW_PRIVACY,
+            SessionDock.ROW_PRIVACY_BLOCK_INPUT,
+            SessionDock.ROW_PRIVACY_MUTE_LINK,
             SessionDock.ROW_UNLOCK,
             SessionDock.ROW_UNLOCK_SERVICE,
             SessionDock.ROW_SENSITIVITY,
@@ -136,6 +138,10 @@ class SessionDockTest {
         )
         val actual = SessionDock.rows().map { it.id }.toSet()
         assertEquals("抽屉里的行必须与这张清单逐项相等", expected, actual)
+        val rows = SessionDock.rows()
+        for (id in listOf(SessionDock.ROW_PRIVACY_BLOCK_INPUT, SessionDock.ROW_PRIVACY_MUTE_LINK)) {
+            assertEquals("$id 必须在远程分组里", SessionDock.GROUP_REMOTE, rows.first { it.id == id }.group)
+        }
     }
 
     @Test

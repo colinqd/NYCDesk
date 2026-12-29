@@ -2,7 +2,7 @@ package com.nycdesk.app.crypto
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import com.nycdesk.app.session.SecretCodec
+import com.nycdesk.app.session.state.SecretCodec
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator

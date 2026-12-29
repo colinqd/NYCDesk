@@ -36,6 +36,7 @@ import '../../native/ffi.dart'
         nycdeskAudioStateStreaming,
         nycdeskHostAudioErrNone,
         nycdeskHostAudioErrUnsupported,
+        nycdeskErrUnsupported,
         nycdeskOk;
 
 /// 声音这一路在界面上的四态（+ 未开）。
@@ -223,16 +224,27 @@ class HostAudioController extends ChangeNotifier {
       return;
     }
     // 不知道当前状态时请求"静音"：那是更安全的一侧（与协议枚举零值同一条判断）。
-    final bool want = !(_haveState && _muted);
+    requestMute(!(_haveState && _muted));
+  }
+
+  /// 请求把被控端扬声器静音/取消静音（只入队；真实状态仍等 host_audio_state）。
+  ///
+  /// 与 [toggle] 的区别：联动（隐私屏开启自动静音、关闭/会话结束恢复）需要在已有请求
+  /// 在途时也能按顺序补发恢复请求 —— 协议侧按发送顺序执行，后一条会把状态落回目标值。
+  /// 返回 FFI 错误码（0 = 已排队）。
+  int requestMute(bool muted) {
+    if (!available) {
+      return nycdeskErrUnsupported;
+    }
     _pending = true;
     _message = null;
     notifyListeners();
-    final int rc = channel.hostAudioSetMute(muted: want);
+    final int rc = channel.hostAudioSetMute(muted: muted);
     if (rc != nycdeskOk) {
       _pending = false;
       _message = '请求静音失败（FFI 错误码 $rc）';
       notifyListeners();
-      return;
+      return rc;
     }
     // 成功排队后**不改** muted：等 host_audio_state 回来。对端一直不回话时到点复位，
     // 让用户能再点一次，而不是永久卡在「等待被控端…」。
@@ -246,6 +258,7 @@ class HostAudioController extends ChangeNotifier {
       _message = '被控端没有回应静音请求，可再试一次';
       notifyListeners();
     });
+    return rc;
   }
 
   void _onEvent(HostAudioStateEvent event) {

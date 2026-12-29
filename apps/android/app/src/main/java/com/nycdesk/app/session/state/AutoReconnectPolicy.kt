@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 import com.nycdesk.app.net.FirstUseDeclinedException
 import com.nycdesk.app.net.LegDeadline

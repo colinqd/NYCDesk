@@ -458,8 +458,12 @@ abstract class PrivacyScreenChannel {
   bool get privacyScreenSupported;
   bool get privacyScreenAvailable;
 
+  /// v1.33：本 DLL 是否有 `nycdesk_privacy_screen_set_ex`（老 DLL 且 blockInput=true 会被
+  /// FFI 拒成 UNSUPPORTED —— 不静默降级成只遮罩）。
+  bool get privacyScreenInputBlockSupported;
+
   /// 只入队。返回 FFI 错误码（0 = 已排队）。
-  int privacyScreenSet({required bool enabled});
+  int privacyScreenSet({required bool enabled, bool blockInput = false});
 
   PrivacyScreenStatusSnapshot? get privacyScreenStatus;
   String get privacyScreenMessage;
@@ -543,6 +547,7 @@ class PrivacyScreenStateEvent {
     required this.ok,
     required this.enabled,
     required this.captureExcluded,
+    required this.inputBlocked,
     required this.errorCode,
     required this.message,
     required this.seq,
@@ -553,6 +558,9 @@ class PrivacyScreenStateEvent {
   final bool ok;
   final bool enabled;
   final bool captureExcluded;
+
+  /// v1.33：本地键鼠是否**实际**被禁用（以 ack 为准；钩子可能装不上）。
+  final bool inputBlocked;
   final int errorCode;
   final String message;
   final int seq;
@@ -788,12 +796,15 @@ class FfiDesktopNative
   bool get privacyScreenSupported => _ffi.supportsPrivacyScreen;
 
   @override
+  bool get privacyScreenInputBlockSupported => _ffi.supportsPrivacyScreenInputBlock;
+
+  @override
   bool get privacyScreenAvailable =>
       privacyScreenSupported && _ffi.privacyScreenAvailable(_instance) != 0;
 
   @override
-  int privacyScreenSet({required bool enabled}) =>
-      _ffi.privacyScreenSet(_instance, enabled: enabled);
+  int privacyScreenSet({required bool enabled, bool blockInput = false}) =>
+      _ffi.privacyScreenSet(_instance, enabled: enabled, blockInput: blockInput);
 
   @override
   PrivacyScreenStatusSnapshot? get privacyScreenStatus =>
@@ -929,6 +940,7 @@ class FfiDesktopNative
         ok: status.ok,
         enabled: status.enabled,
         captureExcluded: status.captureExcluded,
+        inputBlocked: status.inputBlocked,
         errorCode: status.errorCode,
         message: _ffi.privacyScreenMessage(_instance),
         seq: status.seq,

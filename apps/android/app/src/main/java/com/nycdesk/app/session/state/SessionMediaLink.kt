@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 /**
  * 会话里那五个「往通道里发一条」的动作（`SessionClient` 实现它，单测给假实现）。

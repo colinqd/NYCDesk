@@ -3,8 +3,8 @@ package com.nycdesk.app.net
 import com.nycdesk.app.input.DoubleTapFramer
 import com.nycdesk.app.input.InputCoalescer
 
-import com.nycdesk.app.session.MediaLink
-import com.nycdesk.app.session.SessionMediaSender
+import com.nycdesk.app.session.state.MediaLink
+import com.nycdesk.app.session.state.SessionMediaSender
 import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.KeyframeResync
@@ -1882,9 +1882,9 @@ class SessionClient(
     fun setUnlockService(seq: Long, enabled: Boolean) =
         sendRaw(Msg.unlockServiceSet(seq, enabled), label = "unlock_service_set")
 
-    /** 显示/撤掉被控端隐私遮罩（`session.privacy_screen`，schema_rev 12）。结果以 ack 为准。 */
-    fun setPrivacyScreen(seq: Long, enabled: Boolean) =
-        sendRaw(Msg.privacyScreen(seq, enabled), label = "privacy_screen")
+    /** 显示/撤掉被控端隐私遮罩（`session.privacy_screen`，schema_rev 12/38）。结果以 ack 为准。 */
+    fun setPrivacyScreen(seq: Long, enabled: Boolean, blockInput: Boolean) =
+        sendRaw(Msg.privacyScreen(seq, enabled, blockInput), label = "privacy_screen")
 
     /**
      * 发送鼠标按键 down/up，**不移动远端光标**（触摸板模式用）。
@@ -2184,7 +2184,7 @@ class SessionClient(
      *
      * 空 audio_id = 系统默认设备：这是用户在拿到设备表之前最自然的请求形态，被控端会按默认
      * 设备解析并在 `audio_state` 里回报实际是哪一台。回执走 `RemoteControlInbound.AudioState`
-     * → [com.nycdesk.app.session.MediaSwitches.onState]（界面只认回执，不认点击）。
+     * → [com.nycdesk.app.session.state.MediaSwitches.onState]（界面只认回执，不认点击）。
      */
     override fun startAudio(): String? =
         trySendMedia("麦克风") { sendRaw(AudioMsg.start(), "audio_start") }

@@ -1,5 +1,6 @@
 package com.nycdesk.app.session
 
+import com.nycdesk.app.session.state.*
 import org.junit.Assert.*
 import org.junit.Test
 

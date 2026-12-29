@@ -15,7 +15,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import com.nycdesk.app.input.DirectImeBridge
 import com.nycdesk.app.input.KeyboardComposer
-import com.nycdesk.app.session.SessionOverlay
+import com.nycdesk.app.session.state.SessionOverlay
 import com.nycdesk.app.view.ModifierBarView
 import com.nycdesk.app.view.UiPalette
 

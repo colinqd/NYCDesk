@@ -2,7 +2,7 @@ package com.nycdesk.app.crypto
 
 import android.content.SharedPreferences
 import android.util.Base64
-import com.nycdesk.app.session.SecretSink
+import com.nycdesk.app.session.state.SecretSink
 
 /**
  * 密文落盘：SharedPreferences 里只出现 Base64 的密文，不出现口令明文。

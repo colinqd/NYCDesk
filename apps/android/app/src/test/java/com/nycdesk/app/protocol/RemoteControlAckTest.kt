@@ -30,9 +30,14 @@ class RemoteControlAckTest {
         assertEquals("PrivacyScreen", on.str("action"))
         assertEquals(9L, on.long("seq"))
         assertEquals(true, on["enabled"])
+        assertEquals("默认带 block_input=true", true, on["block_input"])
 
         val off = Json.parse(Msg.privacyScreen(10L, false)) as Map<*, *>
         assertEquals(false, off["enabled"])
+        assertEquals(true, off["block_input"])
+
+        val unblocked = Json.parse(Msg.privacyScreen(11L, true, blockInput = false)) as Map<*, *>
+        assertEquals(false, unblocked["block_input"])
     }
 
     @Test
@@ -90,6 +95,22 @@ class RemoteControlAckTest {
         )!!
         val ack = (inbound as RemoteControlInbound.Ack).ack as SessionControlAck.PrivacyScreen
         assertFalse(ack.captureExcluded)
+    }
+
+    @Test
+    fun privacyAckInputBlockedReflectsHost() {
+        val blocked = RemoteControlInbound.parse(
+            """{"action":"PrivacyScreen","seq":4,"ok":true,"enabled":true,"capture_excluded":true,"input_blocked":true}""",
+        )!!
+        val ack = (blocked as RemoteControlInbound.Ack).ack as SessionControlAck.PrivacyScreen
+        assertTrue(ack.captureExcluded)
+        assertTrue(ack.inputBlocked)
+
+        // 缺字段按 false（= 未能拦截）处理：界面不能假装本地键鼠已禁用。
+        val missing = RemoteControlInbound.parse(
+            """{"action":"PrivacyScreen","seq":4,"ok":true,"enabled":true}""",
+        )!!
+        assertFalse(((missing as RemoteControlInbound.Ack).ack as SessionControlAck.PrivacyScreen).inputBlocked)
     }
 
     @Test

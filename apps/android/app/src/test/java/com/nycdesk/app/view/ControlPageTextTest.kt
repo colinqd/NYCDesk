@@ -1,7 +1,7 @@
 package com.nycdesk.app.view
 
-import com.nycdesk.app.session.ControlLane
-import com.nycdesk.app.session.LanePhase
+import com.nycdesk.app.session.state.ControlLane
+import com.nycdesk.app.session.state.LanePhase
 import org.junit.Assert.*
 import org.junit.Test
 

@@ -34,6 +34,7 @@ import 'letterbox_fit.dart';
 import 'lock_screen_controller.dart';
 import 'media_lanes.dart';
 import 'mouse_lock.dart';
+import 'privacy_mute_link.dart';
 import 'privacy_screen_controller.dart';
 import 'scan_code_map.dart';
 import 'session_fullscreen.dart';
@@ -279,6 +280,12 @@ class _SessionShellPageState extends State<SessionShellPage>
   int Function(String text, int replaceLen, int coveredKey)? get onText => widget.onText;
   VoidCallback get onDisconnect => widget.onDisconnect;
 
+  /// 断开前先把隐私屏联动静音恢复掉（会话关了就没通道可发了）。
+  void _handleDisconnect() {
+    _privacyMuteLink?.restoreForSessionEnd();
+    widget.onDisconnect();
+  }
+
   /// 为什么不能写成 `modifierState ?? SharedModifierState()` 放在 build 里：那样每次
   /// 重建都会 new 一个新对象，[KeyboardForwarder.didUpdateWidget] 随之把内部状态换成
   /// 新对象，按住中的 Shift/Ctrl 位当场丢失——下一次按键就会声明「没按修饰键」，
@@ -313,6 +320,9 @@ class _SessionShellPageState extends State<SessionShellPage>
   late final PrivacyScreenController? _privacyScreen = widget.privacyScreenChannel == null
       ? null
       : PrivacyScreenController(channel: widget.privacyScreenChannel!);
+
+  /// 隐私屏 ↔ 被控端外放静音联动（NYCD-468）：两条通道都在时才建。
+  PrivacyMuteLink? _privacyMuteLink;
   /// 锁屏远端：生命周期跟着会话页（断开即销毁）。
   late final LockScreenController? _lockScreen = widget.lockScreenChannel == null
       ? null
@@ -522,6 +532,9 @@ class _SessionShellPageState extends State<SessionShellPage>
       remote.attachTransferQueue(_transfer);
     }
     _watchIncoming();
+    if (_privacyScreen != null && _hostAudio != null) {
+      _privacyMuteLink = PrivacyMuteLink(privacy: _privacyScreen, hostAudio: _hostAudio);
+    }
     // 小窗标题必须写清"是谁的摄像头"。这一步以前没人做：CameraController 有
     // bindPeer，但生产路径上没有任何地方调用，于是窗口永远显示"远端摄像头"，
     // 用户在同一屏上同时看到会话画面和它时只能猜。
@@ -580,6 +593,14 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     // 重连（换 media 对象 / live 更新成 running）：按当前代次补发一次画面开关同步。
     _syncVideoEnableWithLanes();
+    // 会话意外断掉（sessionRunning 翻 false）：把隐私屏联动静音恢复掉；连接已死时只能尽力
+    // 入队（真实恢复依赖主动断开/关闭隐私屏这两条活路径）。
+    final bool wasRunning =
+        oldWidget.live?.sessionRunning ?? oldWidget.session.sessionRunning;
+    final bool nowRunning = widget.live?.sessionRunning ?? widget.session.sessionRunning;
+    if (wasRunning && !nowRunning) {
+      _privacyMuteLink?.restoreForSessionEnd();
+    }
     // 会话结束/降级成预览：锁定态必须解除 —— 光标被夹在窗口里而会话没了，
     // 用户连点别处都没法点；捕获态同理（已经没有人能收输入了，留着提示只会骗人）。
     if (!_inputReady) {
@@ -626,6 +647,8 @@ class _SessionShellPageState extends State<SessionShellPage>
     _clipboard?.dispose();
     widget.media?.removeListener(_onLanesChanged);
     _camera.dispose();
+    _privacyMuteLink?.dispose();
+    _privacyMuteLink = null;
     _audio?.dispose();
     _hostAudio?.dispose();
     _privacyScreen?.dispose();
@@ -1156,7 +1179,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                           const SizedBox(width: 8),
                           TextButton(
                             key: const Key('sessionDropBackButton'),
-                            onPressed: widget.onDisconnect,
+                            onPressed: _handleDisconnect,
                             child: const Text('返回'),
                           ),
                         ],
@@ -1217,7 +1240,7 @@ class _SessionShellPageState extends State<SessionShellPage>
         padding: const EdgeInsets.symmetric(horizontal: 10),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-      onPressed: widget.onDisconnect,
+      onPressed: _handleDisconnect,
       icon: const Icon(Icons.link_off, size: 14),
       label: const Text('断开连接', style: TextStyle(fontSize: 12)),
     );
@@ -1862,6 +1885,7 @@ class _SessionShellPageState extends State<SessionShellPage>
               audio: _audio,
               hostAudio: _hostAudio,
               privacyScreen: _privacyScreen,
+              privacyMuteLink: _privacyMuteLink,
               lockScreen: _lockScreen,
               // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
               // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
