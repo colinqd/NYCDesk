@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "b80ddd54264963c1",
-          "value": "5224b7e806bc4c24c6290c106607a780aa75c60f33ddd669f05a5cecaec9cfeb",
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "49f23c997026db67",
+          "value": "f28e0de2e2946afae9b58fcb13e91ac8133932aaa96e1b6ea151fe84b565ebad",
+          "why": "NYCD-462 合入 integration（NYCD-461 死代码清理）后刷新 dup 基线并重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "cfb5fe3aece494b0",
-          "value": 2092397,
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "da3b893d5777d1ad",
+          "value": 2092378,
+          "why": "NYCD-462 合入 integration（NYCD-461 死代码清理）后刷新 dup 基线并重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -127,14 +127,14 @@
   `python protocol/codegen/gen.py --check` → **95 file(s) up to date**（schema_rev=37, messages=83,
   errors=53）；`python tools/ci/docs_drift.py` → **0 drift(s)**；`python -m ruff check tools/ci` →
   **All checks passed!**。
-  - dup：`31139/2092397`（1.49%），`cap=31386`，**headroom=247**，`blocks=10`，
-    `input_digest=5224b7e806bc`；已按流程 `--update-baseline` 并重签 `rules.lock.json`
+  - dup：`31139/2092378`（1.49%），`cap=31386`，**headroom=247**，`blocks=10`，
+    `input_digest=f28e0de2e294`；已按流程 `--update-baseline` 并重签 `rules.lock.json`
     （6 files / 116 keys / 0 changed）。
   - boundary：`native/win_media` **16742（未动）**、`native/linux_media` 8315、
     `apps/android/app/src/main` 18464；violations=0。
   - common_sync：common=101 / win=102 / excluded=4 / missing=0 / stale=0。
   - contract：31 checks / 94 files / schema_rev=37；semantic：44 pairs / 0 drifts；scancode：102；
-    secret：1601 files / 0 leaks；trustpin：873 files / 0 violations；authgate：1713 files /
+    secret：1601 files / 0 leaks；trustpin：873 files / 0 violations；authgate：1707 files /
     49 declarations / 49 allowlisted；metrics：reuse=0.7422 / platform_loc=43521；
     rules_guard：6 files / 116 keys / 0 changed；docs_drift：17 files / 0 drifts。
 
