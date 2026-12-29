@@ -714,9 +714,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 隐私屏的实际状态（privacy_screen_ack，schema_rev 12 / v1.32）。与 host_audio_state
   // 同一条纪律：ack 是唯一真相，界面不做乐观置位；降级位 capture_excluded 必须原样交出。
   session.SetPrivacyScreenAckHandler([&config](const protocol::PrivacyScreenAck& ack) {
-    std::printf("privacy_screen_ack seq=%u ok=%d enabled=%d capture_excluded=%d error_code=%s\n",
+    std::printf("privacy_screen_ack seq=%u ok=%d enabled=%d capture_excluded=%d input_blocked=%d error_code=%s\n",
                 static_cast<unsigned>(ack.seq), ack.ok ? 1 : 0, ack.enabled ? 1 : 0,
-                ack.capture_excluded ? 1 : 0, ack.error_code.c_str());
+                ack.capture_excluded ? 1 : 0, ack.input_blocked ? 1 : 0, ack.error_code.c_str());
     std::fflush(stdout);
     if (config.privacy_screen_control != nullptr) {
       config.privacy_screen_control->OnAck(ack);
@@ -1549,9 +1549,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         if (!IsOk(session.SendPrivacyScreen(privacy_request))) {
           config.privacy_screen_control->MarkPending();
         } else {
-          std::printf("privacy_screen_sent seq=%u enabled=%d\n",
+          std::printf("privacy_screen_sent seq=%u enabled=%d block_input=%d\n",
                       static_cast<unsigned>(privacy_request.seq),
-                      privacy_request.enabled ? 1 : 0);
+                      privacy_request.enabled ? 1 : 0,
+                      privacy_request.block_input ? 1 : 0);
           std::fflush(stdout);
         }
       }

@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 32
+#define NYCDESK_FFI_VERSION_MINOR 33
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -81,8 +81,14 @@ extern "C" {
    v1.32：隐私屏（schema_rev 12 的 privacy_screen / privacy_screen_ack，NYCD-462）。协议与
    宿主侧早就有，缺的是桌面主控端入口。新增 §3.14 的 nycdesk_privacy_screen_* 一组导出、
    NycdeskPrivacyScreenStatus 快照与 NYCDESK_EVENT_PRIVACY_SCREEN_STATE 事件；老导出与
-   老事件一个都没动。 */
-#define NYCDESK_FFI_ABI 0x00010020
+   老事件一个都没动。
+   v1.33：隐私屏补强（schema_rev 38，NYCD-463）。新增 nycdesk_privacy_screen_set_ex
+   (instance, enabled, block_input) —— **新增导出而不是改 nycdesk_privacy_screen_set 签名**：
+   老 DLL 有同名导出，加参数没法用符号缺失探测能力，旧调用方会把寄存器/栈上的垃圾当
+   block_input 传进来（与 v1.30 nycdesk_audio_start_ex 同一条理由）；_ex 缺符号时绑定退回
+   老 set（block_input=false）。NycdeskPrivacyScreenStatus 末尾追加 input_blocked 字段
+   （struct_size 校验拒绝旧布局，不会越界写）；老 DLL 没有该字段时按未禁用解释。 */
+#define NYCDESK_FFI_ABI 0x00010021
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -940,14 +946,21 @@ typedef struct NycdeskPrivacyScreenStatus {
   int32_t error_code;        /* NYCDESK_PRIVACY_ERR_* */
   uint32_t seq;              /* 最近一次 ack 回显的请求序号 */
   int32_t pending;           /* 1 = 请求已登记/已发出、在等 ack */
+  int32_t input_blocked;     /* v1.33：本地键鼠是否实际被禁用（以 ack 为准） */
 } NycdeskPrivacyScreenStatus;
 
 /* 隐私屏通道是否可用：常驻会话在跑 + 本构建有这条通道。
    0 = 界面不显示开关（宁可没有入口，也不要一个按下去永远失败的按钮）。 */
 NYCDESK_FFI_API int32_t nycdesk_privacy_screen_available(NycdeskInstance* instance);
 /* 请求开启/关闭被控端隐私屏（只入队）。界面**不得**在这里改按钮状态：
-   真实状态经 PRIVACY_SCREEN_STATE 事件回来。 */
+   真实状态经 PRIVACY_SCREEN_STATE 事件回来。老行为：block_input=false（只遮罩）。 */
 NYCDESK_FFI_API int32_t nycdesk_privacy_screen_set(NycdeskInstance* instance, int32_t enabled);
+/* v1.33：同 nycdesk_privacy_screen_set，另带 block_input（true = 同时禁用被控端本地键鼠，
+   只吞本地物理输入、远程注入照常；缺省/0 = 老行为）。**新增导出而不是改旧签名**：老 DLL
+   有同名导出，加参数没法用符号缺失探测能力；_ex 缺符号时绑定退回老 set（block_input=false）。
+   实际是否禁上以 ack 的 input_blocked 为准（钩子可能装不上）。 */
+NYCDESK_FFI_API int32_t nycdesk_privacy_screen_set_ex(NycdeskInstance* instance, int32_t enabled,
+                                                      int32_t block_input);
 /* 状态快照。没有会话时返回全零，不返回错误。 */
 NYCDESK_FFI_API int32_t nycdesk_privacy_screen_status(NycdeskInstance* instance,
                                                       NycdeskPrivacyScreenStatus* out);

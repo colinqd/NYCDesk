@@ -88,6 +88,17 @@ int main() {
                                                 sizeof(int32_t));
     Check(nycdesk_privacy_screen_status(instance, &privacy) == NYCDESK_OK,
           "privacy_screen_status 接受最小前缀");
+    // v1.33：旧布局（到 pending 为止）不写 input_blocked；完整布局才写。
+    privacy.input_blocked = 7;
+    privacy.struct_size = static_cast<uint32_t>(offsetof(NycdeskPrivacyScreenStatus, pending) +
+                                                sizeof(int32_t));
+    Check(nycdesk_privacy_screen_status(instance, &privacy) == NYCDESK_OK,
+          "privacy_screen_status 接受 v1.32 布局");
+    Check(privacy.input_blocked == 7, "privacy_screen_status 不写旧调用方没有的 input_blocked");
+    privacy.struct_size = sizeof(NycdeskPrivacyScreenStatus);
+    Check(nycdesk_privacy_screen_status(instance, &privacy) == NYCDESK_OK,
+          "privacy_screen_status 完整布局");
+    Check(privacy.input_blocked == 0, "privacy_screen_status 写 input_blocked");
     privacy.struct_size = 4;
     Check(nycdesk_privacy_screen_status(instance, &privacy) == NYCDESK_ERR_INVALID_ARGUMENT,
           "privacy_screen_status 拒绝过小 struct_size");
@@ -106,6 +117,8 @@ int main() {
     Check(nycdesk_privacy_screen_available(instance) == 0, "无会话 privacy_screen_available=0");
     Check(nycdesk_privacy_screen_set(instance, 1) == NYCDESK_ERR_UNSUPPORTED,
           "无会话 privacy_screen_set 拒绝");
+    Check(nycdesk_privacy_screen_set_ex(instance, 1, 1) == NYCDESK_ERR_UNSUPPORTED,
+          "无会话 privacy_screen_set_ex 拒绝");
     Check(nycdesk_file_available(instance) == 0, "无会话 file_available=0");
     Check(nycdesk_file_list(instance, "/", nullptr) == NYCDESK_ERR_NOT_FOUND,
           "无会话 file_list 拒绝");

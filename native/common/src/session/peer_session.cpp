@@ -1820,6 +1820,7 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ack.ok = false;
       ack.enabled = false;
       ack.capture_excluded = false;
+      ack.input_blocked = false;
       ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
       ack.message = "this host has no session-control backend";
     }

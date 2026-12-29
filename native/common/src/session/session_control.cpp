@@ -63,20 +63,28 @@ PrivacyScreenControl::~PrivacyScreenControl() {
   Shutdown();
 }
 
-PrivacyScreenControl::Update PrivacyScreenControl::Set(bool enabled) {
+PrivacyScreenControl::Update PrivacyScreenControl::Set(bool enabled, bool block_input) {
   Update update;
   update.enabled = active_;
+  update.block_input = block_input;
+  update.input_blocked = input_blocked_;
   if (backend_ == nullptr) {
     // 没有平台实现时**不能**假装成功：主控端会据此显示「隐私屏已开启」，
     // 而被控端屏幕上一片正常 —— 用户以为防住了旁人，其实什么都没有。
     update.ok = !enabled;
     update.outcome = enabled ? PrivacyScreenOutcome::Unsupported : PrivacyScreenOutcome::Applied;
     update.enabled = false;
+    update.input_blocked = false;
+    active_ = false;
+    capture_excluded_ = false;
+    input_blocked_ = false;
     return update;
   }
 
   PrivacyScreenResult result{};
-  const Status applied = backend_->SetPrivacyScreen(enabled, &result);
+  // enabled=false 时 block_input 一律按 false 下传：撤遮罩必须同时撤钩子，
+  // 不能因为请求里还带着 block_input=true 就把用户锁在无遮罩的键鼠禁用态里。
+  const Status applied = backend_->SetPrivacyScreen(enabled, enabled && block_input, &result);
   update.outcome = result.outcome;
   update.os_error = result.os_error;
   if (enabled) {
@@ -87,16 +95,21 @@ PrivacyScreenControl::Update PrivacyScreenControl::Set(bool enabled) {
     active_ = IsOk(applied) && (result.outcome == PrivacyScreenOutcome::Applied ||
                                 result.outcome == PrivacyScreenOutcome::Degraded);
     capture_excluded_ = IsOk(applied) && result.outcome == PrivacyScreenOutcome::Applied;
+    // 钩子只在遮罩真的上屏时才算数：遮罩失败时后端必须把钩子撤掉（否则用户既看不见
+    // 又被锁住键鼠），状态机这里再兜一层，不把失败记成「键鼠已禁用」。
+    input_blocked_ = active_ && result.input_blocked;
     update.ok = active_;
   } else {
     // 撤掉失败也要把本端的事实改掉：用户要求的是「不要遮罩」，平台层撤不掉是它的
     // 错误（会原样传给调用方），但本端不能因此继续认为「遮罩应该在」。
     active_ = false;
     capture_excluded_ = false;
+    input_blocked_ = false;
     update.ok = IsOk(applied) && result.outcome == PrivacyScreenOutcome::Applied;
   }
   update.enabled = active_;
   update.capture_excluded = capture_excluded_;
+  update.input_blocked = input_blocked_;
   return update;
 }
 
@@ -146,20 +159,26 @@ void SessionLockMonitor::Stop() {
 }
 
 void PrivacyScreenControl::Shutdown() {
-  if (!active_ || backend_ == nullptr) {
+  // 遮罩与钩子任一还在就必须走一次后端：只撤遮罩不撤钩子会把用户锁在键鼠禁用态里，
+  // 只撤钩子不撤遮罩会留一层黑窗。两者由同一次 SetPrivacyScreen(false, false) 收掉。
+  if ((!active_ && !input_blocked_) || backend_ == nullptr) {
     active_ = false;
+    capture_excluded_ = false;
+    input_blocked_ = false;
     return;
   }
   PrivacyScreenResult result{};
-  (void)backend_->SetPrivacyScreen(false, &result);
+  (void)backend_->SetPrivacyScreen(false, false, &result);
   active_ = false;
   capture_excluded_ = false;
+  input_blocked_ = false;
 }
 
-void PrivacyScreenClient::Request(bool enabled) {
+void PrivacyScreenClient::Request(bool enabled, bool block_input) {
   std::lock_guard<std::mutex> lock(mutex_);
   pending_ = true;
   pending_enabled_ = enabled;
+  pending_block_input_ = block_input;
 }
 
 bool PrivacyScreenClient::TakePending(protocol::PrivacyScreen* out) {
@@ -174,6 +193,7 @@ bool PrivacyScreenClient::TakePending(protocol::PrivacyScreen* out) {
     out->action = protocol::ControlAction::PrivacyScreen;
     out->seq = pending_seq_;
     out->enabled = pending_enabled_;
+    out->block_input = pending_block_input_;
   }
   return true;
 }
@@ -201,6 +221,7 @@ void PrivacyScreenClient::OnAck(const protocol::PrivacyScreenAck& ack) {
     // 失败时保持原状态：界面显示的必须是远端**实际**的状态，不是我们想要的。
     state_.enabled = ack.enabled;
     state_.capture_excluded = ack.enabled && ack.capture_excluded;
+    state_.input_blocked = ack.enabled && ack.input_blocked;
   }
 }
 
@@ -223,6 +244,7 @@ bool PrivacyScreenClient::FailUnsupported(const std::string& message,
     out->ok = false;
     out->enabled = state_.enabled;
     out->capture_excluded = state_.capture_excluded;
+    out->input_blocked = state_.input_blocked;
     out->error_code = state_.error_code;
     out->message = message;
   }

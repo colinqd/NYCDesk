@@ -337,7 +337,12 @@ manifest = "protocol/gen/manifest.json"
 # 37（NYCD-446，2026-12-27）：session.camera_state 增加可选 bool occluded（摄像头遮挡）。
 #   不新增消息/枚举，纯新增可选字段；老被控端不带该字段时按未遮挡解释，老主控端忽略
 #   未知键。上限随 schema 走，不是质量线：dup / boundary / metrics 的阈值本轮一个都没动。
-schema_rev_max = 37
+# 38（NYCD-463，2026-12-29）：session.privacy_screen 增加可选 bool block_input（禁用被控端
+#   本地键鼠，缺省 false = 老行为）与可选 list<u32> monitors（预留，当前恒为全部）；
+#   privacy_screen_ack 增加可选 bool input_blocked（实际状态）。不新增消息/枚举，纯新增
+#   可选字段；老宿主忽略未知键，老主控端不发，行为不变。上限随 schema 走，不是质量线：
+#   dup / boundary / metrics 的阈值本轮一个都没动。
+schema_rev_max = 38
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

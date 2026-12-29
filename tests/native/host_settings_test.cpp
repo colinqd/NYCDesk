@@ -208,4 +208,84 @@ TEST(host_settings_stores_normalized_pair_code) {
   RemoveScratchDirectory(scratch.directory);
 }
 
+// schema_rev 38：自定义隐私画面（privacy_text / privacy_image）与自设码共用一张文件。
+TEST(host_settings_privacy_content_roundtrip) {
+  const ScratchSettings scratch = MakeScratch("host_settings_privacy_roundtrip");
+
+  HostSettings settings;
+  settings.pair_code = "123456";
+  settings.privacy_text = "请勿打扰\nDo not disturb";
+  settings.privacy_image = "C:/Users/DHL/pictures/privacy.png";
+  CHECK(IsOk(SaveHostSettings(scratch.path, settings)));
+
+  const auto loaded = LoadHostSettings(scratch.path);
+  CHECK(loaded.status == HostSettingsLoad::kLoaded);
+  CHECK(loaded.settings.pair_code == "123456");
+  CHECK(loaded.settings.privacy_text == "请勿打扰\nDo not disturb");
+  CHECK(loaded.settings.privacy_image == "C:/Users/DHL/pictures/privacy.png");
+
+  RemoveScratchDirectory(scratch.directory);
+}
+
+// 只有隐私画面、没有自设码：文件有效（kLoaded），pair_code 为空。
+// 不能因为缺 pair_code 就判成 kMissing —— 那样宿主会静默丢掉用户配好的遮罩内容。
+TEST(host_settings_privacy_only_without_pair_code) {
+  const ScratchSettings scratch = MakeScratch("host_settings_privacy_only");
+  CHECK(WriteRawFile(scratch.path,
+                     "{\"version\":1,\"privacy_text\":\"hello\",\"privacy_image\":\"a.jpg\"}"));
+
+  const auto loaded = LoadHostSettings(scratch.path);
+  CHECK(loaded.status == HostSettingsLoad::kLoaded);
+  CHECK(loaded.settings.pair_code.empty());
+  CHECK(loaded.settings.privacy_text == "hello");
+  CHECK(loaded.settings.privacy_image == "a.jpg");
+
+  // 保存侧：空 pair_code + 非空隐私画面是合法组合。
+  HostSettings settings;
+  settings.privacy_text = "only text";
+  CHECK(IsOk(SaveHostSettings(scratch.path, settings)));
+  const auto saved = LoadHostSettings(scratch.path);
+  CHECK(saved.status == HostSettingsLoad::kLoaded);
+  CHECK(saved.settings.pair_code.empty());
+  CHECK(saved.settings.privacy_text == "only text");
+
+  RemoveScratchDirectory(scratch.directory);
+}
+
+// 类型不符必须报 kUnreadable（不静默忽略：用户以为自定义画面生效了，实际还是默认文案）。
+TEST(host_settings_privacy_content_rejects_wrong_types) {
+  const ScratchSettings scratch = MakeScratch("host_settings_privacy_types");
+  const char* const bodies[] = {
+      "{\"version\":1,\"privacy_text\":123}",
+      "{\"version\":1,\"privacy_image\":true}",
+      "{\"version\":1,\"privacy_text\":[\"a\"]}",
+  };
+  for (const char* body : bodies) {
+    CHECK(WriteRawFile(scratch.path, body));
+    const auto loaded = LoadHostSettings(scratch.path);
+    CHECK(loaded.status == HostSettingsLoad::kUnreadable);
+    CHECK(!loaded.error.empty());
+  }
+  RemoveScratchDirectory(scratch.directory);
+}
+
+// --reset-pair-code 只清自设码，不顺手删掉自定义隐私画面。
+TEST(host_settings_clear_keeps_privacy_content) {
+  const ScratchSettings scratch = MakeScratch("host_settings_clear_privacy");
+  HostSettings settings;
+  settings.pair_code = "123456";
+  settings.privacy_text = "keep me";
+  settings.privacy_image = "keep.png";
+  CHECK(IsOk(SaveHostSettings(scratch.path, settings)));
+
+  CHECK(IsOk(ClearHostSettings(scratch.path)));
+  const auto loaded = LoadHostSettings(scratch.path);
+  CHECK(loaded.status == HostSettingsLoad::kLoaded);
+  CHECK(loaded.settings.pair_code.empty());
+  CHECK(loaded.settings.privacy_text == "keep me");
+  CHECK(loaded.settings.privacy_image == "keep.png");
+
+  RemoveScratchDirectory(scratch.directory);
+}
+
 }  // namespace
