@@ -203,6 +203,9 @@ void PrintUsage() {
       "  --reset-identity       删除本机设备身份后退出（下次运行会生成新身份）\n"
       "  --pair-code <配对码>  自设配对码：长期有效，直到下次改码（6–64 位，字符不限，不能用 @；空格与连字符忽略）\n"
       "  --settings-file <path> 自设配对码的保存位置（默认 %%LOCALAPPDATA%%\\NYCDesk\\host-settings.json）\n"
+      "  --privacy-text <text>  自定义隐私屏文本（支持多行；仅本次运行覆盖设置文件里的 privacy_text）\n"
+      "  --privacy-image <path> 自定义隐私屏图片（PNG/JPG 本地路径；仅本次运行覆盖 privacy_image；\n"
+      "                         有图片时优先于文本；加载失败回退默认文案并打一行日志）\n"
       "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n"
       "  --help                 显示本帮助\n");
 }
@@ -503,6 +506,11 @@ int RunMain(int argc, char** argv) {
   std::string settings_file;
   bool pair_code_from_cli = false;
   bool reset_pair_code = false;
+  // 自定义隐私画面（schema_rev 38）：CLI 覆盖设置文件（仅本次运行）。
+  std::string privacy_text_cli;
+  std::string privacy_image_cli;
+  bool privacy_text_from_cli = false;
+  bool privacy_image_from_cli = false;
   nycdesk::transport::TlsServerIdentityOptions session_identity_options;
   // 会话身份（NYCD-171）的落盘基础路径。空 = 用平台默认目录；显式给值只出现在验收脚本里
   // （隔离真实用户目录）。身份与端口/信令解耦：换端口、换信令地址都不该换这张证书。
@@ -1050,6 +1058,20 @@ int RunMain(int argc, char** argv) {
       }
       continue;
     }
+    if (is("--privacy-text") && has_value) {
+      privacy_text_cli = argv[++index];
+      privacy_text_from_cli = true;
+      continue;
+    }
+    if (is("--privacy-image") && has_value) {
+      privacy_image_cli = argv[++index];
+      if (privacy_image_cli.empty()) {
+        std::fprintf(stderr, "--privacy-image 需要非空路径\n");
+        return 2;
+      }
+      privacy_image_from_cli = true;
+      continue;
+    }
     if (is("--reset-pair-code")) {
       reset_pair_code = true;
       continue;
@@ -1325,6 +1347,31 @@ int RunMain(int argc, char** argv) {
     return 0;
   }
 
+  // 设置文件读一次：自设配对码（信令模式）与自定义隐私画面（直连/信令都要）共用。
+  // 读失败不退出：配对码退回 CLI/随机码，隐私画面退回默认文案，但必须大声告警。
+  const nycdesk::host::HostSettingsResult loaded_settings =
+      nycdesk::host::LoadHostSettings(settings_target);
+  if (loaded_settings.status == nycdesk::host::HostSettingsLoad::kUnreadable) {
+    std::fprintf(stderr,
+                 "host: 设置文件不可用（%s），本次自设配对码与自定义隐私画面均回退默认。\n"
+                 "host: 文件位置：%s（修好或用 --reset-pair-code 清掉后重启）\n",
+                 loaded_settings.error.c_str(), settings_target.c_str());
+    std::printf("pair_code_settings=unreadable\n");
+    std::fflush(stdout);
+  }
+  // 自定义隐私画面（schema_rev 38）：设置文件为底，CLI 覆盖（仅本次运行）。
+  nycdesk::session::PrivacyScreenContent privacy_content;
+  if (loaded_settings.status == nycdesk::host::HostSettingsLoad::kLoaded) {
+    privacy_content.text = loaded_settings.settings.privacy_text;
+    privacy_content.image_path = loaded_settings.settings.privacy_image;
+  }
+  if (privacy_text_from_cli) {
+    privacy_content.text = privacy_text_cli;
+  }
+  if (privacy_image_from_cli) {
+    privacy_content.image_path = privacy_image_cli;
+  }
+
   // 直连模式下 --pair-code 收下但不参与鉴权。
   //
   // 为什么不再 exit 2：桌面壳的参数是「用户设定的码始终带上」，两套启动路径只记一套参数。
@@ -1586,6 +1633,14 @@ int RunMain(int argc, char** argv) {
   nycdesk::session::SessionControlBackend* const session_control =
       nycdesk::platform::WindowSessionControl();
   config.session_control = session_control;
+  // 自定义隐私画面（schema_rev 38）：本地配置在会话开始前交给平台后端。
+  session_control->SetPrivacyScreenContent(privacy_content);
+  if (!privacy_content.image_path.empty() || !privacy_content.text.empty()) {
+    std::printf("privacy_screen content image=%d text=%d\n",
+                privacy_content.image_path.empty() ? 0 : 1,
+                privacy_content.text.empty() ? 0 : 1);
+    std::fflush(stdout);
+  }
 #endif
 
   // --deny-media 在参数全部解析完之后才生效：它压的是「本轮最终结果」，
@@ -1796,21 +1851,10 @@ int RunMain(int argc, char** argv) {
     // 退回去的行为是随机码（老行为），但必须大声说出来 —— 用户会以为自设码还在生效，
     // 然后拿着它去主控端输，得到的是 PAIR_CODE_INVALID，而屏幕上什么提示都没有。
     if (!pair_code_from_cli) {
-      const nycdesk::host::HostSettingsResult loaded =
-          nycdesk::host::LoadHostSettings(settings_target);
-      switch (loaded.status) {
-        case nycdesk::host::HostSettingsLoad::kLoaded:
-          preset_pair_code = loaded.settings.pair_code;
-          break;
-        case nycdesk::host::HostSettingsLoad::kMissing:
-          break;
-        case nycdesk::host::HostSettingsLoad::kUnreadable:
-          std::fprintf(stderr,
-                       "host: 自设配对码的设置文件不可用（%s），本次回到服务器随机码。\n"
-                       "host: 文件位置：%s（修好或用 --reset-pair-code 清掉后重启）\n",
-                       loaded.error.c_str(), settings_target.c_str());
-          std::printf("pair_code_settings=unreadable\n");
-          break;
+      // 设置文件已在前面统一读过一次（隐私画面也要用）；这里只取自设配对码。
+      // 读失败时上面已经打过告警与 pair_code_settings=unreadable，这里不再重复。
+      if (loaded_settings.status == nycdesk::host::HostSettingsLoad::kLoaded) {
+        preset_pair_code = loaded_settings.settings.pair_code;
       }
     }
     // 配对码必填（rev 19）：服务端已经不再生成随机码，没码的注册一定失败。
@@ -2045,8 +2089,16 @@ int RunMain(int argc, char** argv) {
     // 只有服务端确认了才落盘：注册失败（含 PAIR_CODE_TAKEN）不该覆盖本机已经能用的旧码。
     // 写失败同样不许静默 —— 用户以为设上了，重启后却回到随机码。
     if (!preset_pair_code.empty() && pair_code_from_cli) {
-      const nycdesk::Status saved = nycdesk::host::SaveHostSettings(
-          settings_target, nycdesk::host::HostSettings{preset_pair_code});
+      // 保存配对码时保留设置文件里已有的自定义隐私画面（schema_rev 38）：
+      // 只写 pair_code 会把用户配好的 privacy_text / privacy_image 一起抹掉。
+      nycdesk::host::HostSettings to_save;
+      to_save.pair_code = preset_pair_code;
+      if (loaded_settings.status == nycdesk::host::HostSettingsLoad::kLoaded) {
+        to_save.privacy_text = loaded_settings.settings.privacy_text;
+        to_save.privacy_image = loaded_settings.settings.privacy_image;
+      }
+      const nycdesk::Status saved =
+          nycdesk::host::SaveHostSettings(settings_target, to_save);
       if (!nycdesk::IsOk(saved)) {
         std::fprintf(stderr,
                      "host: 自设配对码已生效，但保存失败（%s）—— 重启后会回到随机码。\n"

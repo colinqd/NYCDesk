@@ -42,7 +42,8 @@
 # 而 file_list 根本没有 transfer_id 可以回一条 file_reject。
 # rev 35（NYCD-355 S-01/S-08）：没有新增错误码，只把 required/allow_empty 语义分层并让
 # file_move.mode 在请求里可缺省；三份事实源必须声明同一个 schema_rev。
-schema_rev = "37"
+# 37 -> 38（NYCD-463）：隐私屏补强只加可选字段，没有新增错误码；三份事实源必须声明同一个 schema_rev。
+schema_rev = "38"
 generator_version = "1"
 
 [error.AUTH_FAILED]

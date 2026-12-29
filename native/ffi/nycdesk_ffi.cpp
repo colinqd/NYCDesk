@@ -63,7 +63,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.32.0";
+constexpr char kVersionString[] = "1.33.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -268,6 +268,7 @@ struct State {
   int32_t privacy_ok{0};
   int32_t privacy_enabled{0};
   int32_t privacy_capture_excluded{0};
+  int32_t privacy_input_blocked{0};
   int32_t privacy_error{NYCDESK_PRIVACY_ERR_NONE};
   std::uint32_t privacy_seq{0};
   int32_t privacy_pending{0};
@@ -721,6 +722,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->privacy_ok = 0;
     state->privacy_enabled = 0;
     state->privacy_capture_excluded = 0;
+    state->privacy_input_blocked = 0;
     state->privacy_error = NYCDESK_PRIVACY_ERR_NONE;
     state->privacy_seq = 0;
     state->privacy_pending = 0;
@@ -891,6 +893,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
       owner->privacy_ok = snapshot.ok ? 1 : 0;
       owner->privacy_enabled = snapshot.enabled ? 1 : 0;
       owner->privacy_capture_excluded = snapshot.capture_excluded ? 1 : 0;
+      owner->privacy_input_blocked = snapshot.input_blocked ? 1 : 0;
       owner->privacy_error = FfiPrivacyError(snapshot.error_code);
       owner->privacy_seq = snapshot.seq;
       owner->privacy_pending = snapshot.pending ? 1 : 0;
@@ -3159,6 +3162,11 @@ int32_t nycdesk_privacy_screen_available(NycdeskInstance* instance) {
 }
 
 int32_t nycdesk_privacy_screen_set(NycdeskInstance* instance, int32_t enabled) {
+  return nycdesk_privacy_screen_set_ex(instance, enabled, 0);
+}
+
+int32_t nycdesk_privacy_screen_set_ex(NycdeskInstance* instance, int32_t enabled,
+                                      int32_t block_input) {
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
@@ -3173,9 +3181,9 @@ int32_t nycdesk_privacy_screen_set(NycdeskInstance* instance, int32_t enabled) {
         state->last_error = "本会话没有隐私屏通道（需要常驻会话）";
         return NYCDESK_ERR_UNSUPPORTED;
       }
-      // ★ 这里**不**改 enabled/ok 字段：真实状态只能由 privacy_screen_ack 回来。
+      // ★ 这里**不**改 enabled/ok/input_blocked 字段：真实状态只能由 privacy_screen_ack 回来。
     }
-    control->Request(enabled != 0);
+    control->Request(enabled != 0, block_input != 0);
     return NYCDESK_OK;
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;
@@ -3209,6 +3217,9 @@ int32_t nycdesk_privacy_screen_status(NycdeskInstance* instance,
     }
     if (reported >= offsetof(NycdeskPrivacyScreenStatus, pending) + sizeof(std::int32_t)) {
       out->pending = state->privacy_pending;
+    }
+    if (reported >= offsetof(NycdeskPrivacyScreenStatus, input_blocked) + sizeof(std::int32_t)) {
+      out->input_blocked = state->privacy_input_blocked;
     }
     return NYCDESK_OK;
   } catch (...) {

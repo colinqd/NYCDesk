@@ -276,6 +276,9 @@ add_library(nycdesk_win_media STATIC
   # schema_rev 12：锁屏（LockWorkStation）+ 隐私遮罩（置顶黑窗 + WDA_EXCLUDEFROMCAPTURE）。
   # 状态机在 common，这里只有 OS 调用，理由见两个文件的头注释。
   session_control_win.cpp
+  # schema_rev 38（NYCD-463）：隐私屏禁用本地键鼠（WH_KEYBOARD_LL / WH_MOUSE_LL 低级钩子）。
+  # 过滤判定在 common/session/input_block.hpp，这里只有 OS 调用。
+  input_block_win.cpp
   # schema_rev 29（COL-255）：外放静音（IAudioEndpointVolume::SetMute/GetMute）。
   host_mute_win.cpp
   # schema_rev 29（COL-255）：主控端播放（MF AAC 解码 + WASAPI 共享模式）。
@@ -359,7 +362,8 @@ target_link_libraries(nycdesk_win_media
     nycdesk_unlock_platform
     # imm32：ImmIsIME —— 前台挂着输入法时，注入的扫描码先进 IME 组合缓冲、此刻不出
     # WM_CHAR；判断「这条键产不产字符」必须把这个事实算进去（见 input_win.cpp）。
-    d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32 imm32
+    # windowscodecs：隐私屏自定义图片的 WIC 解码（schema_rev 38，NYCD-463）。
+    d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32 imm32 windowscodecs
     # dbghelp：MiniDumpWriteDump 是系统自带 DLL，随系统走（不需要分发）。只被
     # crash_handler_win.cpp 用到，PUBLIC 是为了宿主壳拿同一份定义、不必各写一遍。
     dbghelp
@@ -942,9 +946,9 @@ add_test(NAME clipboard_win_limit COMMAND clipboard_win_limit_test)
 # ---------------------------------------------------------------------------
 # 必须在有交互桌面的 MSVC 会话里跑：用例要的是真窗口（FindWindow / GetWindowLongPtr /
 # GetWindowDisplayAffinity），MinGW 侧没有这些实现。锁屏**动作**不在这里做（会锁掉跑用例
-# 的机器）；锁状态观察在 `tests/session_control_test.cpp` 里靠「与独立观测对账」来验，
-# 所以锁屏与解锁两种机器上都必须过。
-add_executable(session_control_win_test tests/session_control_test.cpp)
+# 的机器）；锁状态观察在 `tests/native/session_control_win_test.cpp` 里靠「与独立观测对账」来验，
+# 所以锁屏与解锁两种机器上都必须过。用例放 tests/native/：不占平台 LOC 预算。
+add_executable(session_control_win_test ${NYCDESK_TEST_DIR}/session_control_win_test.cpp)
 target_include_directories(session_control_win_test PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_compile_options(session_control_win_test PRIVATE ${NYCDESK_MSVC_FLAGS})
@@ -1041,7 +1045,7 @@ set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
 # ---------------------------------------------------------------------------
 # 链接导入库而不是 LoadLibrary：这样「Dart 绑定的符号是否真的导出」在链接期就被检查到。
 # 依赖 nycdesk_ffi 保证 DLL 与 exe 同目录（ctest 的 cwd 是 build/win_media）。
-add_executable(ffi_smoke_test tests/ffi_smoke_test.cpp)
+add_executable(ffi_smoke_test ${NYCDESK_TEST_DIR}/ffi_smoke_test.cpp)
 # COMMON_INCLUDE：ffi_status.hpp 的全覆盖断言要看见 Status 枚举本体（与 .so 同一份头）。
 # TEST_DIR：ffi_host_proc.hpp 放在 tests/native（用例夹具不该记进平台 LOC 预算）。
 target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR} ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
