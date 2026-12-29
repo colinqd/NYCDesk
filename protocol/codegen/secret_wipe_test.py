@@ -58,7 +58,7 @@ def test_positive_guard_present() -> None:
     check("schema-password-secret", password.secret is True, "session.unlock.password.secret=true")
     files = gen.build_outputs(schema, REPO_ROOT)
     codec = files[gen.CODEC_REL]
-    check("generator-assertion-pass", gen.verify_secret_fields(schema, files) == [])
+    check("generator-assertion-pass", gen.verify_codec_guards(schema, files) == [])
     check("guard-struct-emitted", "struct SecretFieldWipe" in codec)
     decode_body = _function_body(codec, "inline Status DecodeUnlockEx(")
     encode_body = _function_body(codec, "inline std::string EncodeUnlock(")
@@ -88,7 +88,7 @@ def test_negative_missing_guard_fails_checker() -> None:
         mutated = codec[:start] + body.replace(guard_line, "", 1) + codec[end:]
         mutated_files = dict(files)
         mutated_files[gen.CODEC_REL] = mutated
-        problems = gen.verify_secret_fields(schema, mutated_files)
+        problems = gen.verify_codec_guards(schema, mutated_files)
         check(
             f"negative-missing-{label}-guard-detected",
             any(signature in problem for problem in problems),
