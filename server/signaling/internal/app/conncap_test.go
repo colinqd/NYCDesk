@@ -1,10 +1,8 @@
 package app_test
 
 import (
-	"encoding/json"
 	"log"
 	"net"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -56,25 +54,9 @@ func TestMaxConnsRejectsExcessConnectionAndKeepsHookUsable(t *testing.T) {
 	}
 
 	// 健康检查走独立监听：主入口满了它也必须能用，否则"过载"会被运维读成"进程死了"。
-	var hookAddr net.Addr
-	select {
-	case hookAddr = <-hookReady:
-	case <-time.After(3 * time.Second):
-		t.Fatal("hook 监听 3s 内没有就绪")
-	}
-	resp, err := http.Get("http://" + hookAddr.String() + "/healthz")
-	if err != nil {
-		t.Fatalf("超限时 /healthz 必须仍可访问：%v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("/healthz 状态码 = %d，期望 200", resp.StatusCode)
-	}
-	var payload struct {
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Status != "ok" {
-		t.Fatalf("/healthz 不是 ok：%v / %q", err, payload.Status)
+	payload := waitHookAndFetchHealthz(t, hookReady)
+	if payload.Status != "ok" {
+		t.Fatalf("/healthz 不是 ok：%q", payload.Status)
 	}
 
 	// 拒绝必须留痕（限速一行），否则运维只能看到"新连不上"而不知道为什么。

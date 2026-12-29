@@ -67,6 +67,24 @@ inline nycdesk::Status DialAndPrint(const Options& options, nycdesk::signaling::
   return dialed;
 }
 
+// 两个 e2e 可执行文件的 main 前导（关缓冲 + 解析参数 + 打印用法 + 拨号）只写一份：
+// 它们只在是否覆盖 CurrentWindowsBuildNumber 与断言内容上不同。
+struct Session {
+  Options options;
+  nycdesk::signaling::Client client;
+  nycdesk::Status dialed{};
+};
+
+inline bool StartSession(int argc, char** argv, const char* usage, Session* session) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (!ParseOptions(argc, argv, &session->options)) {
+    std::fprintf(stderr, "%s", usage);
+    return false;
+  }
+  session->dialed = DialAndPrint(session->options, &session->client);
+  return true;
+}
+
 }  // namespace nycdesk_test
 
 #endif  // NYCDESK_TESTS_TLS_E2E_SUPPORT_HPP_
