@@ -183,14 +183,7 @@ void main() {
   testWidgets('重连超时后迟到成功：收敛为已连接，不再重拨', (WidgetTester tester) async {
     final Completer<PairingResult> late = Completer<PairingResult>();
     final ReconnectPairingGateway gateway =
-        ReconnectPairingGateway(<Future<PairingResult> Function()>[]);
-    gateway.responses.addAll(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(sessionSummaryForTests());
-      },
-      () => late.future,
-    ]);
+        ReconnectPairingGateway.pendingReconnect(late);
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
@@ -216,14 +209,7 @@ void main() {
   testWidgets('重连超时后 live 报已连接：同样收敛，不再重拨', (WidgetTester tester) async {
     final Completer<PairingResult> pending = Completer<PairingResult>();
     final ReconnectPairingGateway gateway =
-        ReconnectPairingGateway(<Future<PairingResult> Function()>[]);
-    gateway.responses.addAll(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(sessionSummaryForTests());
-      },
-      () => pending.future,
-    ]);
+        ReconnectPairingGateway.pendingReconnect(pending);
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
@@ -248,14 +234,7 @@ void main() {
 
   testWidgets('重连同步抛错：归 INTERNAL 不可重试，停止自动重连', (WidgetTester tester) async {
     final ReconnectPairingGateway gateway =
-        ReconnectPairingGateway(<Future<PairingResult> Function()>[]);
-    gateway.responses.addAll(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(sessionSummaryForTests());
-      },
-      () => throw StateError('通道错误'),
-    ]);
+        ReconnectPairingGateway.connectThen(() => throw StateError('通道错误'));
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
