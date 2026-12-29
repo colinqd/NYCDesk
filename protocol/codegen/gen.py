@@ -65,6 +65,47 @@ def build_outputs(schema: model.Schema, repo_root: Path) -> dict[Path, str]:
     return {path: files[path] for path in sorted(files, key=lambda item: item.as_posix())}
 
 
+CODEC_REL = Path("native/common/include/nycdesk/protocol_codec_gen.hpp")
+
+
+def verify_codec_guards(schema: model.Schema, files: dict[Path, str]) -> list[str]:
+    """生成器自检：带 secret 字段的消息，Decode<X>Ex / Encode<X> 必须挂擦除守卫。
+
+    为什么放在生成器里而不是只靠生成物测试：守卫一旦被 emit_cpp 的某次改动漏掉，
+    生成物照样能编、行为测试也照样绿（内存清零不可观测），只有对生成文本的断言能当场
+    变红。守卫必须出现在 root 声明之后、函数体里，且键表就是该消息的 secret 字段名。
+    """
+    problems: list[str] = []
+    codec = files.get(CODEC_REL, "")
+    secret_messages = [m for m in schema.messages if any(f.secret for f in m.fields)]
+    if secret_messages and "struct SecretFieldWipe" not in codec:
+        problems.append(f"{CODEC_REL.as_posix()}: 缺少 SecretFieldWipe 守卫定义")
+    for message in secret_messages:
+        name = message.type_name
+        keys = [f.name for f in message.fields if f.secret]
+        guard = f"SecretFieldWipe secret_wipe{{&root, kSecretKeys, {len(keys)}}};"
+        for signature, anchor in (
+            (f"inline Status Decode{name}Ex(", "  json::Value root;\n"),
+            (f"inline std::string Encode{name}(", "  json::Value root = json::Value::MakeObject();\n"),
+        ):
+            start = codec.find(signature)
+            if start < 0:
+                problems.append(f"{CODEC_REL.as_posix()}: 找不到 {signature}...")
+                continue
+            end = codec.find("\n}\n", start)
+            body = codec[start : end if end >= 0 else len(codec)]
+            anchor_pos = body.find(anchor)
+            if anchor_pos < 0:
+                problems.append(f"{CODEC_REL.as_posix()}: {signature}... 找不到 root 声明")
+                continue
+            if body.find(guard, anchor_pos) < 0:
+                problems.append(f"{CODEC_REL.as_posix()}: {signature}... 未在 root 声明后挂 SecretFieldWipe 守卫")
+            for key in keys:
+                if f'"{key}"' not in body:
+                    problems.append(f"{CODEC_REL.as_posix()}: {signature}... 守卫键表缺少 {key}")
+    return problems
+
+
 def _lf_bytes(data: bytes) -> bytes:
     """把 CRLF 归一成 LF，供比较与哈希使用（写出永远是 LF，见 _expected_content）。
 
@@ -185,6 +226,12 @@ def main(argv: list[str]) -> int:
         return EXIT_SCHEMA
 
     all_files = build_outputs(schema, repo_root)
+    guard_problems = verify_codec_guards(schema, all_files)
+    if guard_problems:
+        print(f"codegen secret-field guard missing ({len(guard_problems)}):", file=sys.stderr)
+        for problem in guard_problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return EXIT_DRIFT
     files = all_files
     if args.emit_wire_fixtures:
         # 夹具默认随其余生成物一起产出（manifest 与 --check 才管得住它们）；这个开关只是

@@ -435,6 +435,7 @@ Future<void> main(List<String> args) async {
     privacyScreenChannel: platform.privacyScreenChannel,
     lockScreenChannel: platform.lockScreenChannel,
     unlockServiceChannel: platform.unlockServiceChannel,
+    unlockChannel: platform.unlockChannel,
     clipboardChannel: platform.clipboardChannel,
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
@@ -521,6 +522,7 @@ class NycDeskApp extends StatelessWidget {
     this.privacyScreenChannel,
     this.lockScreenChannel,
     this.unlockServiceChannel,
+    this.unlockChannel,
     this.clipboardChannel,
     this.fullscreen,
   });
@@ -556,6 +558,9 @@ class NycDeskApp extends StatelessWidget {
 
   /// 被控端解锁服务通道（v1.35，schema_rev 14），透传给壳 → 会话页。
   final UnlockServiceChannel? unlockServiceChannel;
+
+  /// 远程解锁通道（v1.36，schema_rev 14），透传给壳 → 会话页。
+  final UnlockChannel? unlockChannel;
 
   /// D3（NYCD-450）：会话页全屏/窗口切换能力；null = 不提供入口（测试/旧环境）。
   final SessionFullscreen? fullscreen;
@@ -637,6 +642,7 @@ class NycDeskApp extends StatelessWidget {
               privacyScreenChannel: privacyScreenChannel,
               lockScreenChannel: lockScreenChannel,
               unlockServiceChannel: unlockServiceChannel,
+              unlockChannel: unlockChannel,
               clipboardChannel: clipboardChannel,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
@@ -662,6 +668,7 @@ class NycDeskApp extends StatelessWidget {
               privacyScreenChannel: privacyScreenChannel,
               lockScreenChannel: lockScreenChannel,
               unlockServiceChannel: unlockServiceChannel,
+              unlockChannel: unlockChannel,
               clipboardChannel: clipboardChannel,
               controlled: session,
               autostart: autostart,

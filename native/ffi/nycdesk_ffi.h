@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 35
+#define NYCDESK_FFI_VERSION_MINOR 36
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -95,8 +95,12 @@ extern "C" {
    v1.35：解锁服务（schema_rev 14，NYCD-469）。协议与宿主侧早就有（unlock_service_get /
    unlock_service_set / unlock_service_state），缺的是桌面主控端入口。新增 §3.16 的
    nycdesk_unlock_service_* 一组导出、NycdeskUnlockServiceStatus 快照与
-   NYCDESK_EVENT_UNLOCK_SERVICE_STATE 事件；老导出与老事件一个都没动。 */
-#define NYCDESK_FFI_ABI 0x00010023
+   NYCDESK_EVENT_UNLOCK_SERVICE_STATE 事件；老导出与老事件一个都没动。
+   v1.36：远程解锁（schema_rev 14，NYCD-471）。协议（unlock / unlock_ack）与宿主执行端
+   早就有，缺的是桌面主控端入口。新增 §3.17 的 nycdesk_unlock_* 一组导出、NycdeskUnlockState
+   快照与 NYCDESK_EVENT_UNLOCK_STATE 事件；口令只以 UTF-8 字节 + 显式长度进入 FFI，
+   非 TLS 会话 fail-closed，老导出与老事件一个都没动。 */
+#define NYCDESK_FFI_ABI 0x00010024
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -1089,6 +1093,56 @@ NYCDESK_FFI_API int32_t nycdesk_unlock_service_status(NycdeskInstance* instance,
 /* 最近一次回包或失败说明（SCM 的 reason，按协议契约绝不含口令/密钥/管道名）。
    空串 = 没有说明。线程私有副本，下次同线程调用或 destroy 后失效。 */
 NYCDESK_FFI_API const char* nycdesk_unlock_service_message(NycdeskInstance* instance);
+
+/* ------------------------------------------------------------------------- */
+/* §3.17 远程解锁（v1.36，schema_rev 14 / NYCD-471）                            */
+/* ------------------------------------------------------------------------- */
+/* 在远程会话里用被控端 Windows 口令解锁其锁屏会话。口令是协议里唯一的秘密字段：
+   只以 UTF-8 字节 + 显式长度进入 FFI（不是 C 字符串）；空/超 256 字节/内嵌 NUL/非法
+   UTF-8 在入口直接拒绝，不消耗尝试次数、不发送；原生侧拷贝后立刻清零；明文会话即使
+   设了 NYCDESK_ALLOW_PLAINTEXT=1 也 fail-closed 拒绝发送。口令绝不进日志/事件/快照。 */
+
+/* 解锁结果（unlock_ack 到达；新会话重置也走这条）。
+   payload = 12 字节小端：int32 ok、int32 error_code（NYCDESK_UNLOCK_ERR_*）、uint32 seq。
+   真实值一律取 nycdesk_unlock_status 快照。 */
+#define NYCDESK_EVENT_UNLOCK_STATE 21
+
+#define NYCDESK_UNLOCK_ERR_NONE 0
+#define NYCDESK_UNLOCK_ERR_UNSUPPORTED 1   /* CAPABILITY_UNSUPPORTED / VERSION_UNSUPPORTED */
+#define NYCDESK_UNLOCK_ERR_WRONG_PASSWORD 2 /* UNLOCK_WRONG_PASSWORD：输错或输入未到登录框 */
+#define NYCDESK_UNLOCK_ERR_NOT_LOCKED 3    /* UNLOCK_NOT_LOCKED */
+#define NYCDESK_UNLOCK_ERR_UNAVAILABLE 4   /* UNLOCK_UNAVAILABLE */
+#define NYCDESK_UNLOCK_ERR_DISABLED 5      /* UNLOCK_DISABLED */
+#define NYCDESK_UNLOCK_ERR_FAILED 6        /* UNLOCK_FAILED / INTERNAL / 其它：看 message */
+
+/* 远程解锁状态快照。调用方先置 struct_size = sizeof(NycdeskUnlockState)；只写 struct_size
+   覆盖到的字段（老调用方传旧 size 时后面的字段不会被碰）。说明文字不嵌在结构体里，走
+   nycdesk_unlock_message（与隐私屏/锁屏同一条纪律）。 */
+typedef struct NycdeskUnlockState {
+  uint32_t struct_size;
+  int32_t have_state;   /* 1 = 本会话收到过 unlock_ack */
+  int32_t ok;           /* 最近一次 ack 是否成功 */
+  int32_t error_code;   /* NYCDESK_UNLOCK_ERR_* */
+  uint32_t seq;         /* 最近一次 ack 回显的请求序号 */
+  int32_t pending;      /* 1 = 请求已登记/已发出、在等 ack */
+} NycdeskUnlockState;
+
+/* 远程解锁通道是否可用：常驻会话在跑 + 本构建有这条通道 + 会话通道 TLS。
+   0 = 界面不显示入口（宁可没有入口，也不要一个按下去永远失败的按钮）；明文会话恒 0。 */
+NYCDESK_FFI_API int32_t nycdesk_unlock_available(NycdeskInstance* instance);
+/* 发送一次远程解锁请求（只入队）。口令以 UTF-8 字节 + 显式长度传入（不是 C 字符串）：
+   空、超过 256 字节、内嵌 NUL、非法 UTF-8 返回 NYCDESK_ERR_INVALID_ARGUMENT 且不消耗
+   次数；明文会话 / 无通道返回 NYCDESK_ERR_UNSUPPORTED；已有在途请求返回
+   NYCDESK_ERR_BUSY。out_seq 必须非空，仅在返回 NYCDESK_OK 时写入本次请求序号。 */
+NYCDESK_FFI_API int32_t nycdesk_unlock_send(NycdeskInstance* instance,
+                                            const uint8_t* password_utf8, uint32_t len,
+                                            uint32_t* out_seq);
+/* 状态快照。没有会话时返回全零，不返回错误。 */
+NYCDESK_FFI_API int32_t nycdesk_unlock_status(NycdeskInstance* instance,
+                                              NycdeskUnlockState* out);
+/* 最近一次 ack 或本地错误说明（空串 = 没有说明）。线程私有副本，下次同线程调用或
+   destroy 后失效；只含 ack 的 message 或本地错误说明，绝不拼接口令。 */
+NYCDESK_FFI_API const char* nycdesk_unlock_message(NycdeskInstance* instance);
 
 /* ------------------------------------------------------------------------- */
 /* §3.x 剪贴板（v1.27，schema_rev 34 / NYCD-328 阶段二）                       */

@@ -25,6 +25,7 @@ class PlatformGateways {
     this.privacyScreenChannel,
     this.lockScreenChannel,
     this.unlockServiceChannel,
+    this.unlockChannel,
     this.clipboardChannel,
     this.manifestVerifier,
   });
@@ -62,6 +63,10 @@ class PlatformGateways {
   /// 被控端解锁服务通道（v1.35，schema_rev 14）。null = 老 DLL 没有这组导出，界面不显示入口。
   final UnlockServiceChannel? unlockServiceChannel;
 
+  /// 远程解锁通道（v1.36，schema_rev 14）：把被控端 Windows 口令送过去解锁其锁屏会话。
+  /// null = 老 DLL 没有这组导出，界面不显示解锁入口。
+  final UnlockChannel? unlockChannel;
+
   /// 剪贴板通道（v1.27，schema_rev 34）。null = 老 DLL 没有这组导出，界面不显示剪贴板区。
   /// 与文件通道**独立**：剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
   final ClipboardChannel? clipboardChannel;
@@ -98,6 +103,7 @@ PlatformGateways createPlatformGateways({String? libraryName}) {
     privacyScreenChannel: native,
     lockScreenChannel: native,
     unlockServiceChannel: native,
+    unlockChannel: native,
     clipboardChannel: native,
     manifestVerifier: native.manifestVerifier,
   );

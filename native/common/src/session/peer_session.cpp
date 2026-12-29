@@ -580,6 +580,29 @@ Status PeerSession::SendLockScreen(const protocol::LockScreen& request) {
       "lock_screen");
 }
 
+Status PeerSession::SendUnlock(const protocol::Unlock& request) {
+  // 与 lock_screen 同一条前置：控制请求只在会话真正 Active 之后才发得出去。
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  // 口令在 wire body 里还有一份：用作用域守卫擦掉，成功/失败/异常都不留明文。
+  // 直发 channel_.SendMessage 绕过 SendPayload/SendQueue：SendQueue 会把 payload 复制进
+  // 队列节点且析构不擦，明文会滞留在队列内存里（unlock 是低频小消息，直发可接受）。
+  struct WireWipe {
+    std::string* body;
+    ~WireWipe() {
+      if (body != nullptr && !body->empty()) {
+        SecureZero(body->data(), body->size());
+      }
+    }
+  };
+  std::string body = protocol::EncodeUnlock(request);
+  WireWipe wipe{&body};
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "unlock");
+}
+
 Status PeerSession::SendUnlockServiceGet(const protocol::UnlockServiceGet& request) {
   // 与 lock_screen 同一条前置：控制请求只在会话真正 Active 之后才发得出去。
   if (phase_ != SessionPhase::Active) {
@@ -1852,6 +1875,21 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   // （std::string 的缓冲区在析构里被释放，但**内容仍可能留在已释放内存里**，所以下面
   // 处理完显式 Zeroize）。这一条是本文件唯一必须如此小心的地方。
   if (protocol::IsUnlockJson(root)) {
+    // 口令在 HandleJson 的解析树与 wire 缓冲里还各有一份：作用域守卫保证连解码失败
+    // 提前返回也擦掉（生成 codec 内部的 root 由 secret 字段守卫负责；request.password
+    // 由下面各路径显式清零）。
+    struct UnlockWireWipe {
+      json::Value* root;
+      std::string_view body;
+      ~UnlockWireWipe() {
+        if (json::Value* secret = const_cast<json::Value*>(root->Find("password")); secret != nullptr) {
+          secret->WipeString();
+        }
+        if (!body.empty()) {
+          SecureZero(const_cast<char*>(body.data()), body.size());
+        }
+      }
+    } wipe{&root, body};
     protocol::Unlock request{};
     if (!protocol::DecodeUnlock(body, &request)) {
       ++dropped_messages_;
@@ -1896,12 +1934,8 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
         }).detach();
         // 本地这份 job 也带着口令：闭包里那份由 worker 清零，这份在这里清。
         SecureZeroString(&job.password);
-        // 分派完成：口令的三份内存照旧在这里抹掉（安全不因为异步而妥协）。
+        // 分派完成：request 里这一份在这里抹掉（root 与 wire 缓冲由作用域守卫负责）。
         SecureZeroString(&request.password);
-        if (json::Value* secret = const_cast<json::Value*>(root.Find("password")); secret != nullptr) {
-          secret->WipeString();
-        }
-        SecureZero(const_cast<char*>(body.data()), body.size());
         return;
       }
     } else if (unlock_handler_) {
@@ -1919,14 +1953,8 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
       ack.message = "this host has no remote-unlock backend";
     }
-    // 口令用过就抹掉：请求结构、解析树里的字符串、wire 缓冲三份都必须显式清零。
-    // 只清 request.password 不够——json::Value 与离线的报文字节里各还有一份明文，
-    // 而析构只是把内存还给分配器，内容仍可被下一次分配读到。
+    // 口令用过就抹掉：request.password 在这里清，解析树与 wire 缓冲由作用域守卫在返回时清。
     SecureZeroString(&request.password);
-    if (json::Value* secret = const_cast<json::Value*>(root.Find("password")); secret != nullptr) {
-      secret->WipeString();
-    }
-    SecureZero(const_cast<char*>(body.data()), body.size());
     (void)SendUnlockAck(ack);
     return;
   }
@@ -1971,10 +1999,10 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   // 收到对端的控制应答：**必须在这里吃掉**，落到兜底分支会把一条正常 ack 当未知消息
   // 回一条 VERSION_UNSUPPORTED，两端从此互刷错误，看起来像协议坏了。
   //
-  // lock_screen_ack / privacy_screen_ack / unlock_service_state 各自一条分支
-  // （v1.32 / v1.33 / v1.35）：桌面主控端要拿它们更新状态（隐私屏含降级位
+  // lock_screen_ack / privacy_screen_ack / unlock_ack / unlock_service_state 各自一条分支
+  // （v1.32 / v1.33 / v1.36 / v1.35）：桌面主控端要拿它们更新状态（隐私屏含降级位
   // capture_excluded，锁屏含 LockWorkStation 的 OS 错误码，解锁服务含 SCM 真值
-  // running/available/reason）；unlock_ack 在桌面端还没有消费者，仍只计数。
+  // running/available/reason，解锁含 ok/error_code/message）。
   if (protocol::IsLockScreenAckJson(root)) {
     protocol::LockScreenAck ack{};
     if (!protocol::DecodeLockScreenAck(body, &ack)) {
@@ -2021,7 +2049,18 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     return;
   }
   if (protocol::IsUnlockAckJson(root)) {
+    protocol::UnlockAck ack{};
+    if (!protocol::DecodeUnlockAck(body, &ack)) {
+      LogDecodeDropped("unlock_ack", root);
+      return;
+    }
     ++control_acks_received_;
+    if (unlock_ack_handler_) {
+      try {
+        unlock_ack_handler_(ack);
+      } catch (...) {
+      }
+    }
     return;
   }
   // 锁屏画面共享的状态推送（schema_rev 32）：方向同样只有被控端→主控端。

@@ -1065,7 +1065,7 @@ target_include_directories(ffi_lifecycle_test PRIVATE
   ${NYCDESK_COMMON_INCLUDE}
   ${NYCDESK_TEST_DIR}/../support)
 target_compile_options(ffi_lifecycle_test PRIVATE ${NYCDESK_MSVC_FLAGS})
-target_link_libraries(ffi_lifecycle_test PRIVATE nycdesk_ffi)
+target_link_libraries(ffi_lifecycle_test PRIVATE nycdesk_ffi ws2_32)
 add_dependencies(ffi_lifecycle_test nycdesk_ffi)
 add_test(NAME ffi_lifecycle COMMAND ffi_lifecycle_test)
 

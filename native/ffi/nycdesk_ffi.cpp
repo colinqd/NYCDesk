@@ -33,6 +33,7 @@
 
 #include "ffi_status.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/common/zeroize.hpp"
 #include "nycdesk/common/text.hpp"
 #include "nycdesk/input/local_input.hpp"
 #include "nycdesk/json/json.hpp"
@@ -63,7 +64,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.35.0";
+constexpr char kVersionString[] = "1.36.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -214,6 +215,10 @@ struct State {
   // v1.13（COL-77）：会话**真的**建立（通道 Open + 配对通过）。session_running 是
   // 「线程在跑」，它在拨号前就置 1，失败要等超时才收敛；壳不能拿它当已连接。
   std::atomic<bool> session_established{false};
+  // v1.36：本次客户端会话是否走 TLS（由 StartClientSession 按 config.tls.enabled 记录，
+  // 新会话/断开/线程结束时清零）。远程解锁只在这条为 true 时可用/可发 —— 即使开发环境
+  // 设了 NYCDESK_ALLOW_PLAINTEXT=1，口令也不走明文通道。
+  bool session_tls{false};
   // 常驻会话的取消标志：nycdesk_disconnect 置位，worker 在每轮之间检查。
   std::atomic<bool> cancel_requested{false};
   // 被控端监听的停止标志：交给 HostConfig::stop_requested，RunHost 的 accept 循环
@@ -350,6 +355,17 @@ struct State {
   std::string unlock_message;
   std::array<std::uint8_t, 12> unlock_state_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 
+  // v1.36 远程解锁（schema_rev 14）：请求通道 + 最近一次 unlock_ack 快照。
+  // unlock_ack_message 只来自 ack 或本地错误说明；口令绝不进快照/事件/message。
+  std::shared_ptr<nycdesk::session::UnlockClient> unlock{nullptr};
+  int32_t unlock_ack_have_state{0};
+  int32_t unlock_ack_ok{0};
+  int32_t unlock_ack_error{NYCDESK_UNLOCK_ERR_NONE};
+  std::uint32_t unlock_ack_seq{0};
+  int32_t unlock_ack_pending{0};
+  std::string unlock_ack_message;
+  std::array<std::uint8_t, 12> unlock_ack_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+
   // v1.21 信令诊断（NYCD-178）：这次会话经没经服务器、服务端 pin 校验过没有、
   // lookup 用了多久、最终走的通道。写方是会话线程（解析完一次写一次），读方是 UI 线程。
   NycdeskSignalingInfo signaling_info{};
@@ -415,6 +431,41 @@ void ResetUnlockServiceStateLocked(State* state) {
   state->unlock_message.clear();
   state->unlock_state_payload.fill(0);
 }
+
+// 新一轮会话的远程解锁状态清零（持 state->mutex 调用）。上一场的 ack 结论/seq 不能带进
+// 新会话；随后 StartClientSession 在锁外用全零 payload 发一条 UNLOCK_STATE 事件，让界面
+// 清掉自己的去重水位。
+void ResetUnlockRequestStateLocked(State* state) {
+  state->unlock_ack_have_state = 0;
+  state->unlock_ack_ok = 0;
+  state->unlock_ack_error = NYCDESK_UNLOCK_ERR_NONE;
+  state->unlock_ack_seq = 0;
+  state->unlock_ack_pending = 0;
+  state->unlock_ack_message.clear();
+  state->unlock_ack_payload.fill(0);
+}
+
+// UnlockError 的数值必须与公开 ABI 的 NYCDESK_UNLOCK_ERR_* 一一对应（FFI 直接 cast）。
+static_assert(static_cast<int32_t>(nycdesk::session::UnlockError::None) == NYCDESK_UNLOCK_ERR_NONE,
+              "UnlockError::None 必须等于 NYCDESK_UNLOCK_ERR_NONE");
+static_assert(static_cast<int32_t>(nycdesk::session::UnlockError::Unsupported) ==
+                  NYCDESK_UNLOCK_ERR_UNSUPPORTED,
+              "UnlockError::Unsupported 必须等于 NYCDESK_UNLOCK_ERR_UNSUPPORTED");
+static_assert(static_cast<int32_t>(nycdesk::session::UnlockError::WrongPassword) ==
+                  NYCDESK_UNLOCK_ERR_WRONG_PASSWORD,
+              "UnlockError::WrongPassword 必须等于 NYCDESK_UNLOCK_ERR_WRONG_PASSWORD");
+static_assert(static_cast<int32_t>(nycdesk::session::UnlockError::NotLocked) ==
+                  NYCDESK_UNLOCK_ERR_NOT_LOCKED,
+              "UnlockError::NotLocked 必须等于 NYCDESK_UNLOCK_ERR_NOT_LOCKED");
+static_assert(static_cast<int32_t>(nycdesk::session::UnlockError::Unavailable) ==
+                  NYCDESK_UNLOCK_ERR_UNAVAILABLE,
+              "UnlockError::Unavailable 必须等于 NYCDESK_UNLOCK_ERR_UNAVAILABLE");
+static_assert(static_cast<int32_t>(nycdesk::session::UnlockError::Disabled) ==
+                  NYCDESK_UNLOCK_ERR_DISABLED,
+              "UnlockError::Disabled 必须等于 NYCDESK_UNLOCK_ERR_DISABLED");
+static_assert(static_cast<int32_t>(nycdesk::session::UnlockError::Failed) ==
+                  NYCDESK_UNLOCK_ERR_FAILED,
+              "UnlockError::Failed 必须等于 NYCDESK_UNLOCK_ERR_FAILED");
 
 std::atomic<std::int64_t> g_next_texture_token{1};
 
@@ -650,6 +701,13 @@ void FinishSession(const std::shared_ptr<State>& state) noexcept {
     std::lock_guard<std::mutex> lock(state->mutex);
     state->session_finished = true;
     state->session_running.store(false);
+    state->session_tls = false;
+    // 会话收尾：擦掉可能还在 UnlockClient 里的口令并清空快照（会话已死，残留只会在
+    // 内存里多留一份明文；新会话会从零开始）。
+    if (state->unlock != nullptr) {
+      state->unlock->Reset();
+    }
+    ResetUnlockRequestStateLocked(state.get());
     // 这里**不**清「已建立」：成功跑完的会话要留下「这次握手真的成了」这条结果，
     // 否则一次性会话（RunClient 返回 Ok 即收尾）在壳读到之前就把值抹掉了。
     // 失败由 SetError 清零，显式断开由 nycdesk_disconnect 清零，新会话开始时也清零。
@@ -712,6 +770,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->session_running.store(true);
     state->session_established.store(false);
     state->cancel_requested.store(false);
+    state->session_tls = false;
     // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
     state->last_error_code = NYCDESK_OK;
     state->last_error.clear();
@@ -742,6 +801,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     std::lock_guard<std::mutex> lock(state->mutex);
     state->configured_pin = config.tls.peer_spki_pin_sha256_hex;
     state->peer_pin.clear();  // 新一轮会话：上一次的对端指纹不许留在快照里
+    // v1.36：远程解锁的明文门禁读这一位（与 config.tls.enabled 同源，不靠调用方自觉）。
+    state->session_tls = config.tls.enabled;
   }
   config.count = (messages == 0) ? 1u : messages;
   // 0 = 与建立预算同一个数：会话既然有这么长去建立，就给它这么长去跑完这一轮（NYCD-250）。
@@ -794,6 +855,11 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     std::shared_ptr<nycdesk::session::UnlockServiceClient> unlock_service =
         std::make_shared<nycdesk::session::UnlockServiceClient>();
     config.unlock_service_control = unlock_service;
+    // v1.36 远程解锁：请求通道挂在常驻会话上。初始没有待发请求 —— 口令只在用户输入后
+    // 才入队；口令的擦除由 UnlockClient 与 SendUnlock 各自负责。
+    std::shared_ptr<nycdesk::session::UnlockClient> unlock_control =
+        std::make_shared<nycdesk::session::UnlockClient>();
+    config.unlock_control = unlock_control;
     {
       std::lock_guard<std::mutex> lock(state->mutex);
       if (state->audio_playback == nullptr) {
@@ -852,6 +918,9 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->unlock_service = std::move(unlock_service);
     // 新一轮会话：上一轮的解锁服务状态不能残留（SCM 真值要重新查）。
     ResetUnlockServiceStateLocked(state.get());
+    state->unlock = std::move(unlock_control);
+    // 新一轮会话：上一轮的解锁结论/seq 不能残留（新会话 seq 从 1 重新数）。
+    ResetUnlockRequestStateLocked(state.get());
   } else {
     // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -866,6 +935,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     ResetLockScreenStateLocked(state.get());
     state->unlock_service.reset();
     ResetUnlockServiceStateLocked(state.get());
+    state->unlock.reset();
+    ResetUnlockRequestStateLocked(state.get());
     state->selected_display = 0;
   }
   if (persistent) {
@@ -877,6 +948,9 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 解锁服务的 seq 水位同样随新会话清零：发一条全零快照让界面清掉自己的 seq 水位。
     EmitEvent(state, NYCDESK_EVENT_UNLOCK_SERVICE_STATE, state->unlock_state_payload.data(),
               static_cast<std::uint32_t>(state->unlock_state_payload.size()));
+    // 远程解锁的 seq 水位同样随新会话清零（全零 = 新会话，控制器据此重置次数与锁态）。
+    EmitEvent(state, NYCDESK_EVENT_UNLOCK_STATE, state->unlock_ack_payload.data(),
+              static_cast<std::uint32_t>(state->unlock_ack_payload.size()));
   }
   if (code != nullptr) {
     config.srp_code = code;
@@ -1171,6 +1245,39 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     EmitEvent(owner, NYCDESK_EVENT_UNLOCK_SERVICE_STATE, owner->unlock_state_payload.data(),
               static_cast<std::uint32_t>(owner->unlock_state_payload.size()));
+  };
+
+  // 远程解锁（v1.36）：以 UnlockClient 的快照为唯一真相。事件只是唤醒信号，Dart 一律
+  // 读 nycdesk_unlock_status 快照；口令绝不进快照、事件或 message。
+  config.on_unlock_ack = [weak_state](const nycdesk::protocol::UnlockAck&) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t ok = 0;
+    int32_t error_code = NYCDESK_UNLOCK_ERR_NONE;
+    std::uint32_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      const nycdesk::session::UnlockClient::Snapshot snapshot =
+          owner->unlock != nullptr ? owner->unlock->snapshot()
+                                   : nycdesk::session::UnlockClient::Snapshot{};
+      owner->unlock_ack_have_state = snapshot.have_state ? 1 : 0;
+      owner->unlock_ack_ok = snapshot.ok ? 1 : 0;
+      owner->unlock_ack_error = static_cast<int32_t>(snapshot.error_code);
+      owner->unlock_ack_seq = snapshot.seq;
+      owner->unlock_ack_pending = snapshot.pending ? 1 : 0;
+      owner->unlock_ack_message = snapshot.message;
+      ok = owner->unlock_ack_ok;
+      error_code = owner->unlock_ack_error;
+      seq = owner->unlock_ack_seq;
+      std::memcpy(owner->unlock_ack_payload.data(), &ok, sizeof(ok));
+      std::memcpy(owner->unlock_ack_payload.data() + sizeof(ok), &error_code, sizeof(error_code));
+      std::memcpy(owner->unlock_ack_payload.data() + sizeof(ok) + sizeof(error_code), &seq,
+                  sizeof(seq));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_UNLOCK_STATE, owner->unlock_ack_payload.data(),
+              static_cast<std::uint32_t>(owner->unlock_ack_payload.size()));
   };
 
   // 摄像头帧：走**摄像头那块**纹理。没有纹理（界面还没建）就只计数 —— 这与桌面帧
@@ -1525,6 +1632,7 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
     state->session_finished = false;
     state->session_running.store(true);
     state->stop_requested.store(false);
+    state->session_tls = false;
     // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
     state->last_error_code = NYCDESK_OK;
     state->last_error.clear();
@@ -2358,6 +2466,15 @@ void nycdesk_disconnect(NycdeskInstance* instance) {
   // 否则 session_finished 永远不置位、再次 listen 恒 ALREADY_RUNNING（NYCD-351 N-02）。
   instance->state->stop_requested.store(true);
   instance->state->session_running.store(false);
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    instance->state->session_tls = false;
+    // 断开即失效：在途/待发的口令请求不能再留在内存里等一个永远不会来的 ack。
+    if (instance->state->unlock != nullptr) {
+      instance->state->unlock->Reset();
+    }
+    ResetUnlockRequestStateLocked(instance->state.get());
+  }
   // 「已建立」必须在断开这一刻就落地：会话线程可能还卡在阻塞的 dial 里，
   // 而壳会立刻读这个值决定界面上是不是「已连接」。
   instance->state->session_established.store(false);
@@ -3722,6 +3839,132 @@ const char* nycdesk_unlock_service_message(NycdeskInstance* instance) {
     std::lock_guard<std::mutex> lock(state->mutex);
     thread_local std::string buffer;
     buffer = state->unlock_message;
+    return buffer.c_str();
+  } catch (...) {
+    return "";
+  }
+}
+
+int32_t nycdesk_unlock_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return (state->unlock != nullptr && state->session_running.load() && state->session_tls) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_unlock_send(NycdeskInstance* instance, const uint8_t* password_utf8, uint32_t len,
+                            uint32_t* out_seq) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::UnlockClient> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->unlock;
+      if (control == nullptr || !state->session_running.load()) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有远程解锁通道（需要常驻会话在运行）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      // 明文会话 fail-closed：即使开发环境设了 NYCDESK_ALLOW_PLAINTEXT=1，口令也不出门。
+      if (!state->session_tls) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "明文会话不允许发送口令；请使用 TLS 会话";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+    }
+    const auto fail_invalid = [&state](const char* message) {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->last_error_code = NYCDESK_ERR_INVALID_ARGUMENT;
+      state->last_error = message;
+      return NYCDESK_ERR_INVALID_ARGUMENT;
+    };
+    if (out_seq == nullptr || password_utf8 == nullptr) {
+      return fail_invalid("解锁参数无效（指针为空）");
+    }
+    if (len == 0) {
+      return fail_invalid("口令为空");
+    }
+    if (len > nycdesk::session::UnlockClient::kMaxPasswordBytes) {
+      return fail_invalid("口令过长（最多 256 字节）");
+    }
+    if (std::memchr(password_utf8, 0, len) != nullptr) {
+      return fail_invalid("口令包含不支持的字符（NUL）");
+    }
+    if (!nycdesk::json::IsValidUtf8(
+            std::string_view(reinterpret_cast<const char*>(password_utf8), len))) {
+      return fail_invalid("口令不是合法的 UTF-8");
+    }
+    // 拷贝进 std::string 交给 UnlockClient；局部副本在返回前清零（成功/失败都清）。
+    std::string local(reinterpret_cast<const char*>(password_utf8), len);
+    std::uint32_t seq = 0;
+    const bool accepted = control->Request(std::move(local), &seq);
+    nycdesk::SecureZeroString(&local);
+    if (!accepted) {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->last_error_code = NYCDESK_ERR_BUSY;
+      state->last_error = "上一次解锁请求还在等待回应";
+      return NYCDESK_ERR_BUSY;
+    }
+    *out_seq = seq;
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_unlock_status(NycdeskInstance* instance, NycdeskUnlockState* out) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize = offsetof(NycdeskUnlockState, error_code) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    // 以 UnlockClient 快照为唯一真相：pending 在 Request 入队后立刻为 true（不等 ack
+    // 回调），重置/断开后全零。缓存的 unlock_ack_* 只用于事件 payload，不能拿来读状态。
+    const nycdesk::session::UnlockClient::Snapshot snapshot =
+        state->unlock != nullptr ? state->unlock->snapshot()
+                                 : nycdesk::session::UnlockClient::Snapshot{};
+    out->have_state = snapshot.have_state ? 1 : 0;
+    out->ok = snapshot.ok ? 1 : 0;
+    out->error_code = static_cast<int32_t>(snapshot.error_code);
+    if (reported >= offsetof(NycdeskUnlockState, seq) + sizeof(std::uint32_t)) {
+      out->seq = snapshot.seq;
+    }
+    if (reported >= offsetof(NycdeskUnlockState, pending) + sizeof(std::int32_t)) {
+      out->pending = snapshot.pending ? 1 : 0;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+const char* nycdesk_unlock_message(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    thread_local std::string buffer;
+    buffer = state->unlock != nullptr ? state->unlock->snapshot().message : std::string();
     return buffer.c_str();
   } catch (...) {
     return "";

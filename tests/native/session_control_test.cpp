@@ -26,6 +26,8 @@ using nycdesk::session::PrivacyScreenControl;
 using nycdesk::session::PrivacyScreenOutcome;
 using nycdesk::session::PrivacyScreenResult;
 using nycdesk::session::SessionControlBackend;
+using nycdesk::session::UnlockClient;
+using nycdesk::session::UnlockError;
 using nycdesk::session::UnlockServiceClient;
 
 // 假后端：只记下「谁在什么时候被调了、参数是什么」，不做任何 OS 调用。
@@ -934,4 +936,182 @@ TEST(unlock_service_client_mark_pending_retries_with_new_seq) {
   CHECK(client.TakePending(&second_get, &second_set, &is_set));
   CHECK_EQ(second_get.seq, std::uint32_t{2});
   CHECK(client.HasAwaitingReply());
+}
+
+// ---- v1.36 远程解锁请求通道（schema_rev 14 的 unlock / unlock_ack）----
+//
+// 口令的擦除无法在单测里直接观测（std::string 析构后内存不可访问）；这里钉住的是
+// 状态机契约：seq 单调、在途唯一、超时不重置起点、ack 白名单、FailUnsupported 不抢错、
+// Reset 清空全部状态并复位 seq 水位。
+
+TEST(unlock_client_request_assigns_seq_and_rejects_busy_and_invalid) {
+  UnlockClient client;
+  std::uint32_t seq = 0;
+  CHECK(client.Request("hunter2-nycd471", &seq));
+  CHECK_EQ(seq, std::uint32_t{1});
+  CHECK(client.snapshot().pending);
+  CHECK(!client.HasAwaitingReply());  // 已登记但未发出：不算在等回包
+  std::uint32_t busy_seq = 7;
+  CHECK(!client.Request("second", &busy_seq));
+  CHECK_EQ(busy_seq, std::uint32_t{7});  // 拒绝时不写 out_seq
+  CHECK(!client.Request("", nullptr));
+  CHECK(!client.Request(std::string(257, 'a'), nullptr));
+
+  nycdesk::protocol::Unlock request{};
+  CHECK(client.TakePending(&request, 100));
+  CHECK_EQ(request.action, nycdesk::protocol::ControlAction::Unlock);
+  CHECK_EQ(request.seq, std::uint32_t{1});
+  CHECK_EQ(request.password, std::string("hunter2-nycd471"));
+  CHECK(client.HasAwaitingReply());
+  CHECK(!client.TakePending(&request, 100));  // 已被取走
+
+  // 无效请求不消耗 seq 水位：下一条有效请求拿 2。
+  nycdesk::protocol::UnlockAck ack{};
+  ack.seq = 1;
+  ack.ok = true;
+  CHECK(client.OnAck(ack));
+  std::uint32_t next_seq = 0;
+  CHECK(client.Request("pw-two", &next_seq));
+  CHECK_EQ(next_seq, std::uint32_t{2});
+}
+
+TEST(unlock_client_mark_pending_keeps_seq_and_timeout_start) {
+  UnlockClient client;
+  std::uint32_t seq = 0;
+  CHECK(client.Request("pw-one", &seq));
+  nycdesk::protocol::Unlock request{};
+  CHECK(client.TakePending(&request, 1000));
+  CHECK(!client.ExpirePending(35999));
+  client.MarkPending(std::move(request));
+  CHECK(request.password.empty());
+  CHECK(!client.HasAwaitingReply());
+  CHECK(client.snapshot().pending);
+  CHECK(!client.FailUnsupported("unrelated", nullptr));  // 没发出去：不抢别人的错
+
+  nycdesk::protocol::Unlock retry{};
+  CHECK(client.TakePending(&retry, 2000));
+  CHECK_EQ(retry.seq, seq);
+  CHECK_EQ(retry.password, std::string("pw-one"));
+  // MarkPending 不重置超时起点：起点仍是第一次发出的 1000，不是 2000。
+  CHECK(!client.ExpirePending(35999));
+  CHECK(client.ExpirePending(36000));
+  CHECK(!client.snapshot().pending);
+  CHECK(!client.HasAwaitingReply());
+
+  // 超时后迟到的 ack 被忽略（seq 不匹配/无在途），且不伪造结论。
+  nycdesk::protocol::UnlockAck late{};
+  late.seq = seq;
+  late.ok = true;
+  CHECK(!client.OnAck(late));
+  CHECK(!client.snapshot().have_state);
+  CHECK(client.Request("pw-two", nullptr));
+}
+
+TEST(unlock_client_ack_error_whitelist_and_stale_seq) {
+  struct Case {
+    const char* wire;
+    UnlockError expected;
+  };
+  const Case cases[] = {
+      {"UNLOCK_WRONG_PASSWORD", UnlockError::WrongPassword},
+      {"UNLOCK_NOT_LOCKED", UnlockError::NotLocked},
+      {"UNLOCK_UNAVAILABLE", UnlockError::Unavailable},
+      {"UNLOCK_DISABLED", UnlockError::Disabled},
+      {"UNLOCK_FAILED", UnlockError::Failed},
+      {"CAPABILITY_UNSUPPORTED", UnlockError::Unsupported},
+      {"VERSION_UNSUPPORTED", UnlockError::Unsupported},
+      {"INTERNAL", UnlockError::Failed},
+      {"SOMETHING_NEW", UnlockError::Failed},
+      {"", UnlockError::Failed},
+  };
+  for (const Case& item : cases) {
+    UnlockClient client;
+    std::uint32_t seq = 0;
+    CHECK(client.Request("pw", &seq));
+    nycdesk::protocol::Unlock request{};
+    CHECK(client.TakePending(&request, 0));
+    nycdesk::protocol::UnlockAck ack{};
+    ack.seq = seq;
+    ack.ok = false;
+    ack.error_code = item.wire;
+    ack.message = "detail";
+    CHECK(client.OnAck(ack));
+    const UnlockClient::Snapshot snap = client.snapshot();
+    CHECK(snap.have_state);
+    CHECK(!snap.ok);
+    CHECK(snap.error_code == item.expected);
+    CHECK_EQ(snap.seq, seq);
+    CHECK_EQ(snap.message, std::string("detail"));
+    CHECK(!snap.pending);
+  }
+
+  UnlockClient client;
+  std::uint32_t seq = 0;
+  CHECK(client.Request("pw", &seq));
+  nycdesk::protocol::Unlock request{};
+  CHECK(client.TakePending(&request, 0));
+  nycdesk::protocol::UnlockAck wrong{};
+  wrong.seq = seq + 99;
+  wrong.ok = true;
+  CHECK(!client.OnAck(wrong));
+  CHECK(!client.snapshot().have_state);
+  CHECK(client.HasAwaitingReply());
+  nycdesk::protocol::UnlockAck good{};
+  good.seq = seq;
+  good.ok = true;
+  good.message = "done";
+  CHECK(client.OnAck(good));
+  CHECK(client.snapshot().ok);
+  CHECK(client.snapshot().error_code == UnlockError::None);
+  CHECK_EQ(client.snapshot().message, std::string("done"));
+  CHECK(!client.OnAck(good));  // 重复 ack 不再接受
+}
+
+TEST(unlock_client_fail_unsupported_only_with_awaiting_request) {
+  UnlockClient client;
+  nycdesk::protocol::UnlockAck rejected{};
+  CHECK(!client.FailUnsupported("no awaiting", &rejected));
+  std::uint32_t seq = 0;
+  CHECK(client.Request("pw", &seq));
+  CHECK(!client.FailUnsupported("not sent yet", &rejected));
+  nycdesk::protocol::Unlock request{};
+  CHECK(client.TakePending(&request, 0));
+  CHECK(client.FailUnsupported("peer too old", &rejected));
+  CHECK_EQ(rejected.seq, seq);
+  CHECK(!rejected.ok);
+  CHECK_EQ(rejected.error_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(rejected.message, std::string("peer too old"));
+  const UnlockClient::Snapshot snap = client.snapshot();
+  CHECK(snap.have_state);
+  CHECK(!snap.ok);
+  CHECK(snap.error_code == UnlockError::Unsupported);
+  CHECK_EQ(snap.seq, seq);
+  CHECK(!snap.pending);
+  CHECK(!client.FailUnsupported("second", nullptr));
+}
+
+TEST(unlock_client_reset_clears_state_and_seq_watermark) {
+  UnlockClient client;
+  std::uint32_t seq = 0;
+  CHECK(client.Request("pw", &seq));
+  nycdesk::protocol::Unlock request{};
+  CHECK(client.TakePending(&request, 0));
+  nycdesk::protocol::UnlockAck ack{};
+  ack.seq = seq;
+  ack.ok = true;
+  CHECK(client.OnAck(ack));
+  CHECK(client.Request("pw2", &seq));
+  client.Reset();
+  const UnlockClient::Snapshot snap = client.snapshot();
+  CHECK(!snap.have_state);
+  CHECK(!snap.ok);
+  CHECK(snap.error_code == UnlockError::None);
+  CHECK_EQ(snap.seq, std::uint32_t{0});
+  CHECK(!snap.pending);
+  CHECK_EQ(snap.message, std::string(""));
+  nycdesk::protocol::Unlock leftover{};
+  CHECK(!client.TakePending(&leftover, 0));
+  std::uint32_t first_after_reset = 0;
+  CHECK(client.Request("pw3", &first_after_reset));
+  CHECK_EQ(first_after_reset, std::uint32_t{1});
 }
