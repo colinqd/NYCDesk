@@ -11,6 +11,7 @@ import '../src/transfer/file_transfer_ffi.dart';
 import '../src/transfer/file_manager_ffi.dart';
 import 'ffi.dart';
 import 'frame_pull.dart';
+import 'lock_screen_ffi.dart';
 
 /// 主控端输入事件（与 `session.input` 同口径，坐标 0..10000 归一）。
 ///
@@ -464,6 +465,36 @@ abstract class PrivacyScreenChannel {
   PrivacyScreenStatusSnapshot? get privacyScreenStatus;
   String get privacyScreenMessage;
   Stream<PrivacyScreenStateEvent> get privacyScreenStateEvents;
+}
+
+/// 锁屏远端通道（v1.33，schema_rev 12/13/32）：请求被控端锁屏，并接收锁状态与
+/// 锁屏画面共享状态。
+///
+/// 与隐私屏同一条纪律：`set` 只入队，界面**不得**乐观置位 —— 真实结果经
+/// lockScreenStateEvents（ack）与 lockStateEvents（lock_state / lock_share_state）回来。
+abstract class LockScreenChannel {
+  bool get lockScreenSupported;
+  bool get lockScreenAvailable;
+
+  /// 请求对端锁屏（只入队）。返回 FFI 错误码（0 = 已排队）。
+  int lockScreenSet();
+
+  LockScreenStatusSnapshot? get lockScreenStatus;
+  String get lockScreenMessage;
+
+  /// `lock_screen_ack` 到达（结果）。
+  Stream<LockScreenStateEvent> get lockScreenStateEvents;
+
+  /// `lock_state` / `lock_share_state` 推送到达（含新会话重置）。
+  Stream<LockScreenStateEvent> get lockStateEvents;
+}
+
+/// 一次锁屏状态变化（快照后的值 + 最近一次说明文字）。
+class LockScreenStateEvent {
+  const LockScreenStateEvent({required this.snapshot, this.message = ''});
+
+  final LockScreenStatusSnapshot snapshot;
+  final String message;
 }
 
 /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关

@@ -18,6 +18,7 @@
 namespace {
 
 using nycdesk::Status;
+using nycdesk::session::LockScreenClient;
 using nycdesk::session::PrivacyScreenClient;
 using nycdesk::session::PrivacyScreenControl;
 using nycdesk::session::PrivacyScreenOutcome;
@@ -331,6 +332,213 @@ TEST(privacy_client_mark_pending_retries_with_new_seq) {
   CHECK_EQ(second.seq, first.seq + 1);
   CHECK(second.enabled);
   CHECK(client.HasAwaitingReply());
+}
+
+// 主控端锁屏请求通道（v1.33）：请求 → ack 状态机。
+//
+// 判据与隐私屏互补：锁屏是单程动作，成功之后 locked 置 true 且不再接受第二次请求；
+// 失败保持未锁状态并带出 LockWorkStation 的 OS 错误码（排查方向只有它给得出来）。
+TEST(lock_screen_client_request_is_not_optimistic) {
+  LockScreenClient client;
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.HasAwaitingReply());
+
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen request{};
+  CHECK(client.TakePending(&request));
+  CHECK(request.action == nycdesk::protocol::ControlAction::LockScreen);
+  CHECK_EQ(request.seq, std::uint32_t{1});
+  CHECK(client.HasAwaitingReply());
+  // ★ 请求发出、ack 未到：不许乐观显示已锁屏。
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.snapshot().locked);
+  CHECK(client.snapshot().pending);
+
+  nycdesk::protocol::LockScreenAck ack{};
+  ack.action = nycdesk::protocol::ControlAction::LockScreen;
+  ack.seq = 1;
+  ack.ok = true;
+  client.OnAck(ack);
+  const LockScreenClient::Snapshot locked = client.snapshot();
+  CHECK(locked.have_state);
+  CHECK(locked.ok);
+  CHECK(locked.locked);
+  CHECK(!locked.pending);
+  CHECK(!client.HasAwaitingReply());
+  // 已经锁上：再点一次不许再发（单程动作，重复请求只会产生第二条 ack）。
+  CHECK(!client.Request());
+}
+
+TEST(lock_screen_client_failure_keeps_unlocked_and_carries_os_error) {
+  LockScreenClient client;
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen request{};
+  CHECK(client.TakePending(&request));
+
+  nycdesk::protocol::LockScreenAck failed{};
+  failed.action = nycdesk::protocol::ControlAction::LockScreen;
+  failed.seq = request.seq;
+  failed.ok = false;
+  failed.lock_error = 5;  // ERROR_ACCESS_DENIED
+  failed.error_code = "INTERNAL";
+  failed.message = "LockWorkStation failed on this host";
+  client.OnAck(failed);
+  const LockScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(!snapshot.ok);
+  CHECK(!snapshot.locked);
+  CHECK_EQ(snapshot.lock_error, std::uint32_t{5});
+  CHECK_EQ(snapshot.error_code, std::string("INTERNAL"));
+  CHECK_EQ(snapshot.message, std::string("LockWorkStation failed on this host"));
+  // 失败后可以再试一次（与「已锁屏」不同）。
+  CHECK(client.Request());
+}
+
+TEST(lock_screen_client_late_ack_with_stale_seq_is_ignored) {
+  LockScreenClient client;
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen request{};
+  CHECK(client.TakePending(&request));
+
+  nycdesk::protocol::LockScreenAck stale{};
+  stale.seq = request.seq + 99;
+  stale.ok = true;
+  client.OnAck(stale);
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.snapshot().locked);
+  CHECK(client.HasAwaitingReply());
+
+  nycdesk::protocol::LockScreenAck fresh{};
+  fresh.seq = request.seq;
+  fresh.ok = true;
+  client.OnAck(fresh);
+  CHECK(client.snapshot().have_state);
+  CHECK(client.snapshot().locked);
+}
+
+TEST(lock_screen_client_unsupported_error_fails_awaiting_request) {
+  LockScreenClient client;
+  CHECK(!client.FailUnsupported("x", nullptr));
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen request{};
+  CHECK(client.TakePending(&request));
+
+  nycdesk::protocol::LockScreenAck rejected{};
+  CHECK(client.FailUnsupported("被控端这一版不支持锁屏", &rejected));
+  CHECK(!rejected.ok);
+  CHECK_EQ(rejected.seq, request.seq);
+  CHECK_EQ(rejected.error_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(rejected.message, std::string("被控端这一版不支持锁屏"));
+  const LockScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(!snapshot.ok);
+  CHECK(!snapshot.locked);
+  CHECK(!client.HasAwaitingReply());
+  // 已经不在等回包：第二条错误不许再抢这个结论。
+  CHECK(!client.FailUnsupported("again", nullptr));
+}
+
+TEST(lock_screen_client_mark_pending_retries_with_new_seq) {
+  LockScreenClient client;
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen first{};
+  CHECK(client.TakePending(&first));
+  client.MarkPending();
+  CHECK(!client.HasAwaitingReply());
+  CHECK(client.snapshot().pending);
+
+  nycdesk::protocol::LockScreen second{};
+  CHECK(client.TakePending(&second));
+  CHECK_EQ(second.seq, first.seq + 1);
+  CHECK(client.HasAwaitingReply());
+}
+
+// lock_state 的 seq 只在宿主实例内单调（宿主重启归零）：按「不重复」去重，不能按「更大」判。
+// 按「更大」判会把新实例的第一条状态丢掉（NYCD-322 实测：重启宿主后画面锁着、按钮写可控制）。
+TEST(lock_screen_client_lock_state_dedupes_by_non_repeat_seq) {
+  LockScreenClient client;
+  nycdesk::protocol::LockState locked{};
+  locked.action = nycdesk::protocol::ControlAction::LockState;
+  locked.seq = 1;
+  locked.state = nycdesk::protocol::SessionLockState::Locked;
+  CHECK(client.OnLockState(locked));
+  CHECK(client.snapshot().have_lock_state);
+  CHECK(client.snapshot().locked);
+  CHECK_EQ(client.snapshot().lock_state_seq, std::uint32_t{1});
+
+  // 同一个 seq 的重传丢弃；同值不同 seq 也不改状态。
+  CHECK(!client.OnLockState(locked));
+  nycdesk::protocol::LockState repeat{};
+  repeat.action = nycdesk::protocol::ControlAction::LockState;
+  repeat.seq = 2;
+  repeat.state = nycdesk::protocol::SessionLockState::Locked;
+  CHECK(!client.OnLockState(repeat));
+
+  nycdesk::protocol::LockState unlocked{};
+  unlocked.action = nycdesk::protocol::ControlAction::LockState;
+  unlocked.seq = 3;
+  unlocked.state = nycdesk::protocol::SessionLockState::Unlocked;
+  CHECK(client.OnLockState(unlocked));
+  CHECK(!client.snapshot().locked);
+
+  // 宿主重启把 seq 打回 1：这是新实例的第一条状态，必须接受。
+  nycdesk::protocol::LockState restarted{};
+  restarted.action = nycdesk::protocol::ControlAction::LockState;
+  restarted.seq = 1;
+  restarted.state = nycdesk::protocol::SessionLockState::Locked;
+  CHECK(client.OnLockState(restarted));
+  CHECK(client.snapshot().locked);
+  // 同一个 seq 的重传仍然丢弃。
+  nycdesk::protocol::LockState duplicate{};
+  duplicate.action = nycdesk::protocol::ControlAction::LockState;
+  duplicate.seq = 1;
+  duplicate.state = nycdesk::protocol::SessionLockState::Unlocked;
+  CHECK(!client.OnLockState(duplicate));
+  CHECK(client.snapshot().locked);
+}
+
+// lock_share_state：失败原因必须原样保留（服务未装/忙/过旧/本地失败），旧 seq 丢弃。
+TEST(lock_screen_client_lock_share_state_dedupes_and_keeps_reason) {
+  LockScreenClient client;
+  nycdesk::protocol::LockShareState failed{};
+  failed.action = nycdesk::protocol::ControlAction::LockShareState;
+  failed.seq = 1;
+  failed.state = nycdesk::protocol::LockSharePhase::Failed;
+  failed.reason = nycdesk::protocol::LockShareReason::ServiceUnavailable;
+  failed.message = "service not installed";
+  CHECK(client.OnLockShareState(failed));
+  LockScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.lock_share_state == nycdesk::protocol::LockSharePhase::Failed);
+  CHECK(snapshot.lock_share_reason == nycdesk::protocol::LockShareReason::ServiceUnavailable);
+  CHECK_EQ(snapshot.lock_share_seq, std::uint32_t{1});
+  CHECK_EQ(snapshot.lock_share_message, std::string("service not installed"));
+
+  nycdesk::protocol::LockShareState sharing{};
+  sharing.action = nycdesk::protocol::ControlAction::LockShareState;
+  sharing.seq = 2;
+  sharing.state = nycdesk::protocol::LockSharePhase::Sharing;
+  sharing.reason = nycdesk::protocol::LockShareReason::Ok;
+  CHECK(client.OnLockShareState(sharing));
+  snapshot = client.snapshot();
+  CHECK(snapshot.lock_share_state == nycdesk::protocol::LockSharePhase::Sharing);
+  CHECK(snapshot.lock_share_reason == nycdesk::protocol::LockShareReason::Ok);
+
+  // 迟到的旧状态（seq 更小）不能把「已恢复」覆盖回失败。
+  nycdesk::protocol::LockShareState stale{};
+  stale.action = nycdesk::protocol::ControlAction::LockShareState;
+  stale.seq = 1;
+  stale.state = nycdesk::protocol::LockSharePhase::Failed;
+  stale.reason = nycdesk::protocol::LockShareReason::ServiceBusy;
+  CHECK(!client.OnLockShareState(stale));
+  CHECK(client.snapshot().lock_share_state == nycdesk::protocol::LockSharePhase::Sharing);
+
+  nycdesk::protocol::LockShareState stopped{};
+  stopped.action = nycdesk::protocol::ControlAction::LockShareState;
+  stopped.seq = 3;
+  stopped.state = nycdesk::protocol::LockSharePhase::Stopped;
+  stopped.reason = nycdesk::protocol::LockShareReason::Ok;
+  CHECK(client.OnLockShareState(stopped));
+  CHECK(client.snapshot().lock_share_state == nycdesk::protocol::LockSharePhase::Stopped);
 }
 
 // 锁屏共享失败分类 → 线上原因码（schema_rev 32 的 LockShareReason）。

@@ -380,6 +380,19 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         }
       }
     }
+    if (config.lock_screen_control != nullptr &&
+        config.lock_screen_control->HasAwaitingReply()) {
+      protocol::LockScreenAck rejected{};
+      const std::string message =
+          error.message.empty() ? "被控端这一版不支持锁屏" : error.message;
+      if (config.lock_screen_control->FailUnsupported(message, &rejected) &&
+          config.on_lock_screen_ack) {
+        try {
+          config.on_lock_screen_ack(rejected);
+        } catch (...) {
+        }
+      }
+    }
   });
 
   // ---- 可视区切换驱动（schema_rev 22 验收）----
@@ -711,6 +724,54 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     if (config.on_privacy_screen_ack) {
       try {
         config.on_privacy_screen_ack(ack);
+      } catch (...) {
+      }
+    }
+  });
+  // 锁屏远端（lock_screen_ack / lock_state / lock_share_state，v1.33）。日志只打
+  // 结论与错误码：这几条消息里没有口令或凭据（unlock 才有），可安全落盘。
+  session.SetLockScreenAckHandler([&config](const protocol::LockScreenAck& ack) {
+    std::printf("lock_screen_ack seq=%u ok=%d lock_error=%u error_code=%s\n",
+                static_cast<unsigned>(ack.seq), ack.ok ? 1 : 0,
+                static_cast<unsigned>(ack.lock_error), ack.error_code.c_str());
+    std::fflush(stdout);
+    if (config.lock_screen_control != nullptr) {
+      config.lock_screen_control->OnAck(ack);
+    }
+    if (config.on_lock_screen_ack) {
+      try {
+        config.on_lock_screen_ack(ack);
+      } catch (...) {
+      }
+    }
+  });
+  session.SetLockStateHandler([&config](const protocol::LockState& state) {
+    std::printf("lock_state state=%s seq=%u\n",
+                std::string(protocol::SessionLockStateName(state.state)).c_str(),
+                static_cast<unsigned>(state.seq));
+    std::fflush(stdout);
+    if (config.lock_screen_control != nullptr) {
+      config.lock_screen_control->OnLockState(state);
+    }
+    if (config.on_lock_state) {
+      try {
+        config.on_lock_state(state);
+      } catch (...) {
+      }
+    }
+  });
+  session.SetLockShareStateHandler([&config](const protocol::LockShareState& state) {
+    std::printf("lock_share_state state=%s reason=%s seq=%u\n",
+                std::string(protocol::LockSharePhaseName(state.state)).c_str(),
+                std::string(protocol::LockShareReasonName(state.reason)).c_str(),
+                static_cast<unsigned>(state.seq));
+    std::fflush(stdout);
+    if (config.lock_screen_control != nullptr) {
+      config.lock_screen_control->OnLockShareState(state);
+    }
+    if (config.on_lock_share_state) {
+      try {
+        config.on_lock_share_state(state);
       } catch (...) {
       }
     }
@@ -1491,6 +1552,20 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           std::printf("privacy_screen_sent seq=%u enabled=%d\n",
                       static_cast<unsigned>(privacy_request.seq),
                       privacy_request.enabled ? 1 : 0);
+          std::fflush(stdout);
+        }
+      }
+    }
+    // 锁屏远端（schema_rev 12，v1.33）：单程动作，发一条 lock_screen；发不出去挂回去
+    // 下一拍重发（同一条请求，不产生新的锁屏意图）。
+    if (config.lock_screen_control != nullptr) {
+      protocol::LockScreen lock_request{};
+      if (config.lock_screen_control->TakePending(&lock_request)) {
+        if (!IsOk(session.SendLockScreen(lock_request))) {
+          config.lock_screen_control->MarkPending();
+        } else {
+          std::printf("lock_screen_sent seq=%u\n",
+                      static_cast<unsigned>(lock_request.seq));
           std::fflush(stdout);
         }
       }

@@ -569,6 +569,17 @@ Status PeerSession::SendPrivacyScreen(const protocol::PrivacyScreen& request) {
       "privacy_screen");
 }
 
+Status PeerSession::SendLockScreen(const protocol::LockScreen& request) {
+  // 与 privacy_screen 同一条前置：只有在会话真正 Active 之后才谈得上控制对端会话。
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeLockScreen(request);
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "lock_screen");
+}
+
 Status PeerSession::SendHostAudioState(const protocol::HostAudioState& state) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -1938,8 +1949,24 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   // 收到对端的控制应答：**必须在这里吃掉**，落到兜底分支会把一条正常 ack 当未知消息
   // 回一条 VERSION_UNSUPPORTED，两端从此互刷错误，看起来像协议坏了。
   //
-  // privacy_screen_ack 单独一条分支（v1.32）：桌面主控端要拿它更新隐私屏状态（含降级位
-  // capture_excluded），其余三条仍只计数 —— 锁屏/解锁/解锁服务在桌面端还没有消费者。
+  // lock_screen_ack / privacy_screen_ack 各自一条分支（v1.32 / v1.33）：桌面主控端要拿
+  // 它们更新状态（隐私屏含降级位 capture_excluded，锁屏含 LockWorkStation 的 OS 错误码），
+  // 其余两条仍只计数 —— 解锁/解锁服务在桌面端还没有消费者。
+  if (protocol::IsLockScreenAckJson(root)) {
+    protocol::LockScreenAck ack{};
+    if (!protocol::DecodeLockScreenAck(body, &ack)) {
+      LogDecodeDropped("lock_screen_ack", root);
+      return;
+    }
+    ++control_acks_received_;
+    if (lock_screen_ack_handler_) {
+      try {
+        lock_screen_ack_handler_(ack);
+      } catch (...) {
+      }
+    }
+    return;
+  }
   if (protocol::IsPrivacyScreenAckJson(root)) {
     protocol::PrivacyScreenAck ack{};
     if (!protocol::DecodePrivacyScreenAck(body, &ack)) {
@@ -1955,26 +1982,42 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     return;
   }
-  if (protocol::IsLockScreenAckJson(root) || protocol::IsUnlockAckJson(root) ||
-      protocol::IsUnlockServiceStateJson(root)) {
+  if (protocol::IsUnlockAckJson(root) || protocol::IsUnlockServiceStateJson(root)) {
     ++control_acks_received_;
     return;
   }
   // 锁屏画面共享的状态推送（schema_rev 32）：方向同样只有被控端→主控端。
-  // Android 主控端消费它（RemoteControlInbound）；native client/FFI 没有消费者 ——
-  // 吃掉、不回调，不落兜底分支（那里会回一条 VERSION_UNSUPPORTED，两端互刷错误）。
+  // 桌面主控端消费它（v1.33）：共享起不来时远端只有黑屏，失败原因必须送到界面，
+  // 否则用户会把黑屏当断线反复重连。不落兜底分支（那里会回一条 VERSION_UNSUPPORTED）。
   if (protocol::IsLockShareStateJson(root)) {
     protocol::LockShareState state{};
     if (!protocol::DecodeLockShareState(body, &state)) {
       LogDecodeDropped("lock_share_state", root);
       return;
     }
+    if (lock_share_state_handler_) {
+      try {
+        lock_share_state_handler_(state);
+      } catch (...) {
+      }
+    }
     return;
   }
   // 锁状态推送同理：它本来就只有被控端→主控端这一个方向，宿主收到说明对端在回放或者
-  // 版本错位。吃掉、计数，不回调、不报错。
+  // 版本错位。吃掉、计数并交给消费者（桌面主控端据此显示「已锁屏」），不报错。
   if (protocol::IsLockStateJson(root)) {
+    protocol::LockState state{};
+    if (!protocol::DecodeLockState(body, &state)) {
+      LogDecodeDropped("lock_state", root);
+      return;
+    }
     ++control_acks_received_;
+    if (lock_state_handler_) {
+      try {
+        lock_state_handler_(state);
+      } catch (...) {
+      }
+    }
     return;
   }
   // session.keyframe_request（id=7）：与 bye 共用 reason 键，判据见
