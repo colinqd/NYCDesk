@@ -11,9 +11,6 @@ import org.junit.Test
  */
 class FileMsgTest {
 
-    private fun keys(json: String): Set<String> =
-        (Json.parse(json) as Map<*, *>).keys.map { it as String }.toSet()
-
     private val sha = ByteArray(32) { it.toByte() }
 
     @Test

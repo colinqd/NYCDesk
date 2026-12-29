@@ -1,10 +1,8 @@
 package com.nycdesk.app.crypto
 
 import com.nycdesk.app.protocol.FileMsg
-import com.nycdesk.app.protocol.Json
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.math.BigInteger
 
 /**
  * 会话握手里的能力位（schema_rev 21）：`file_transfer` 必须报出去。
@@ -20,11 +18,7 @@ class HelloCapabilityTest {
 
     @Test
     fun `HELLO 声明 file_transfer 能力位`() {
-        val srp = Srp6a()
-        val nonce = byteArrayOf(0, 0, 0, 0, 0, 0, 0, 7)
-        val hello = Json.parse(
-            srp.encodeHello(BigInteger.valueOf(9), nonce, Srp6a.DEVICE_ID),
-        ) as Map<*, *>
+        val hello = parseHello()
         val raw = hello["capabilities"]
         assertTrue("capabilities 必须是字符串数组：$raw", raw is List<*> && (raw as List<*>).all { it is String })
         assertTrue(

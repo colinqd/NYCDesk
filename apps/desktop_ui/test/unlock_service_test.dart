@@ -267,14 +267,11 @@ void main() {
 
   testWidgets('打开面板触发 get；面板文案写明被控端、与本机设置区分', (WidgetTester tester) async {
     final FakeUnlockServiceChannel channel = FakeUnlockServiceChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       unlockServiceChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     expect(channel.getRequests, 0, reason: '面板没开不查');
 
     await openSessionMore(tester);
@@ -324,14 +321,11 @@ void main() {
   testWidgets('点开关弹二次确认：取消不发 set，确认后发 set 且回包前不乐观置位',
       (WidgetTester tester) async {
     final FakeUnlockServiceChannel channel = FakeUnlockServiceChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       unlockServiceChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
     channel.emitState(running: true, available: true, seq: 1);
     await tester.idle();
@@ -385,14 +379,11 @@ void main() {
 
   testWidgets('set 失败（AccessDenied）：界面不乐观置位，显示分类提示', (WidgetTester tester) async {
     final FakeUnlockServiceChannel channel = FakeUnlockServiceChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       unlockServiceChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
     channel.emitState(running: false, available: false, reason: '远程解锁服务已停止', seq: 1);
     await tester.idle();
@@ -433,14 +424,11 @@ void main() {
 
   testWidgets('刷新按钮重新查真值', (WidgetTester tester) async {
     final FakeUnlockServiceChannel channel = FakeUnlockServiceChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       unlockServiceChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
     expect(channel.getRequests, 1);
     channel.emitState(running: true, available: true, seq: 1);
@@ -455,13 +443,10 @@ void main() {
   });
 
   testWidgets('老 DLL 没有解锁服务通道：不显示入口', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
     expect(unlockKey('controlPanelUnlockServiceSwitch'), findsNothing);
     expect(unlockKey('controlPanelUnlockServiceStatus'), findsNothing);

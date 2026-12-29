@@ -13,11 +13,6 @@ import org.junit.Test
  */
 class MsgVideoFeedbackTest {
 
-    private fun body(json: String): Map<*, *> {
-        val root = Json.parse(json) as? Map<*, *> ?: error("不是对象：$json")
-        return root
-    }
-
     @Test
     fun feedback_carriesExactlyTheContractKeys() {
         // schema_rev 20 起多了两个**可选**字段：`idle_ms` 与 `partial_frame_drops`。

@@ -13,9 +13,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -117,6 +120,38 @@ inline bool WriteRawFile(const std::filesystem::path& path, const std::string& c
   output.write(content.data(), static_cast<std::streamsize>(content.size()));
   output.flush();
   return static_cast<bool>(output);
+}
+
+// 在一棵 scratch 根下造夹具树：先建目录，再按「相对路径 → 内容」写文件。
+//
+// 为什么集中在这里：file_browse 与 file_manager 的 Fixture 原本各抄一遍同一串
+// WriteRawFile / create_directories，dup 门禁把它们算成重复块；目录先建、文件后写
+// 也保证「写在子目录里的文件」不会因调用方漏建目录而静默失败。
+inline bool PopulateFixtureTree(
+    const std::filesystem::path& root,
+    const std::vector<std::pair<std::string, std::string>>& files,
+    const std::vector<std::string>& directories = {}) {
+  std::error_code ignored;
+  for (const std::string& directory : directories) {
+    std::filesystem::create_directories(root / directory, ignored);
+  }
+  bool ok = true;
+  for (const auto& file : files) {
+    ok = ok && WriteRawFile(root / file.first, file.second);
+  }
+  return ok;
+}
+
+// 读一个原始文件（坏文件/二进制夹具的断言用）。
+inline std::string ReadRawFile(const std::filesystem::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+// 文件/目录是否存在（不抛异常；判效果不判错误码的用例都用它）。
+inline bool PathExists(const std::filesystem::path& path) {
+  std::error_code error;
+  return std::filesystem::exists(path, error) && !error;
 }
 
 // 建一个指向目录的符号链接。

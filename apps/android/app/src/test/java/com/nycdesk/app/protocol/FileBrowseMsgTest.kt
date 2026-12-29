@@ -13,9 +13,6 @@ import org.junit.Test
  */
 class FileBrowseMsgTest {
 
-    private fun keys(json: String): Set<String> =
-        (Json.parse(json) as Map<*, *>).keys.map { it as String }.toSet()
-
     @Test
     fun `file_list 请求带 reply=false 与 page_token，且不会被当成应答`() {
         val json = FileBrowseMsg.listRequest("docs", "2")

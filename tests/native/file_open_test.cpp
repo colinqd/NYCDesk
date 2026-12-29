@@ -28,11 +28,7 @@ using nycdesk::Status;
 using nycdesk::platform::FileOpenMode;
 using nycdesk::platform::MoveFileNoReplace;
 using nycdesk::platform::OpenFile;
-
-std::string ReadFileText(const fs::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
+using nycdesk::test::ReadRawFile;
 
 std::string ReadAll(std::FILE* file) {
   std::string out;
@@ -84,7 +80,7 @@ TEST(file_ops_open_read_write_creates_then_reports_existing_size) {
   CHECK_EQ(std::fwrite("abc", 1, 3, file), static_cast<std::size_t>(3));
   std::fclose(file);
 
-  CHECK_EQ(ReadFileText(path), first + "abc");
+  CHECK_EQ(ReadRawFile(path), first + "abc");
 }
 
 TEST(file_ops_open_read_returns_content_and_size) {
@@ -175,8 +171,8 @@ TEST(file_ops_move_no_replace_refuses_existing_target) {
 
   CHECK_EQ(MoveFileNoReplace(from.u8string(), to.u8string()), Status::AlreadyExists);
 
-  CHECK_EQ(ReadFileText(to), std::string("user's own file"));
-  CHECK_EQ(ReadFileText(from), std::string("freshly received bytes"));
+  CHECK_EQ(ReadRawFile(to), std::string("user's own file"));
+  CHECK_EQ(ReadRawFile(from), std::string("freshly received bytes"));
 }
 
 // 目录也必须搬得动（R-03）：POSIX 禁止对目录建硬链接，所以「link()+unlink()」这条
@@ -193,7 +189,7 @@ TEST(file_ops_move_no_replace_moves_directory) {
 
   CHECK(!fs::exists(directory / "src"));
   CHECK_EQ(nycdesk::test::CountEntries(directory / "dst" / "deep"), static_cast<std::size_t>(1));
-  CHECK_EQ(ReadFileText(directory / "dst" / "deep" / "leaf.txt"), std::string("leaf"));
+  CHECK_EQ(ReadRawFile(directory / "dst" / "deep" / "leaf.txt"), std::string("leaf"));
 }
 
 // 「不覆盖」在目录上同样要有断言：目标目录已存在时必须 AlreadyExists，源树原地不动。
@@ -236,7 +232,7 @@ TEST(file_ops_move_no_replace_einval_does_not_pin_the_fallback) {
   CHECK_EQ(MoveFileNoReplace((directory / "into").u8string(),
                             (directory / "into" / "newchild").u8string()),
            Status::IoError);
-  CHECK_EQ(ReadFileText(directory / "into" / "leaf.txt"), std::string("leaf"));
+  CHECK_EQ(ReadRawFile(directory / "into" / "leaf.txt"), std::string("leaf"));
 
   // 判据：这次 EINVAL 没有把内核原语记成「这台机器没有」。
   CHECK(nycdesk::platform::detail::RenameNoReplaceKernelPathEnabled());
@@ -244,7 +240,7 @@ TEST(file_ops_move_no_replace_einval_does_not_pin_the_fallback) {
   // 正对照：紧接着的正常目录改名照旧成功，内容随名字走。
   CHECK_EQ(MoveFileNoReplace((directory / "into").u8string(), (directory / "moved").u8string()),
            Status::Ok);
-  CHECK_EQ(ReadFileText(directory / "moved" / "leaf.txt"), std::string("leaf"));
+  CHECK_EQ(ReadRawFile(directory / "moved" / "leaf.txt"), std::string("leaf"));
 }
 #endif
 
@@ -265,6 +261,6 @@ TEST(file_ops_move_no_replace_moves_symlink_itself) {
   CHECK(nycdesk::test::IsLinkEntry(directory / "moved.txt"));
   std::error_code error;
   CHECK(fs::is_regular_file(fs::symlink_status(directory / "target.txt", error)));
-  CHECK_EQ(ReadFileText(directory / "target.txt"), std::string("target bytes"));
+  CHECK_EQ(ReadRawFile(directory / "target.txt"), std::string("target bytes"));
   CHECK_EQ(nycdesk::test::CountEntries(directory), static_cast<std::size_t>(2));
 }

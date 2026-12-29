@@ -219,9 +219,7 @@ func TestRestartInvalidatesOldSessionAndLookupStillWorks(t *testing.T) {
 	reg1, _ := newTestRegistry(t, nil)
 	hostReply := registerDevice(t, reg1, "dev-host")
 
-	if _, err := reg1.Lookup(ctx, LookupRequest{Code: hostReply.PairCode, RemoteAddr: "203.0.113.110:9000"}); err != nil {
-		t.Fatalf("重启前 lookup 应成功：%v", err)
-	}
+	lookupOK(t, reg1, hostReply.PairCode, "203.0.113.110:9000")
 	if err := reg1.Connect(ctx, "sess-old", "dev-host", "10.0.0.2"); err != nil {
 		t.Fatalf("重启前 connect 应成功：%v", err)
 	}
@@ -242,17 +240,12 @@ func TestRestartInvalidatesOldSessionAndLookupStillWorks(t *testing.T) {
 	}
 	// 重新注册 + lookup 必须可达（重启不是死路）。
 	freshReply := registerDevice(t, reg2, "dev-host")
-	lookup, err := reg2.Lookup(ctx, LookupRequest{Code: freshReply.PairCode, RemoteAddr: "203.0.113.112:9000"})
-	if err != nil {
-		t.Fatalf("重启后重新 lookup 应成功：%v", err)
-	}
+	lookup := lookupOK(t, reg2, freshReply.PairCode, "203.0.113.112:9000")
 	if lookup.Device.ID != "dev-host" {
 		t.Fatalf("重启后查到的设备不对：%q", lookup.Device.ID)
 	}
 	// 新 session 可用。
-	if err := reg2.Connect(ctx, "sess-new", "dev-host", ""); err != nil {
-		t.Fatalf("重启后新 session 应可建立：%v", err)
-	}
+	mustConnect(t, reg2, "sess-new", "dev-host")
 	if err := reg2.ExchangeCandidate(ctx, "sess-new", Candidate{Addr: "10.0.0.9", Port: 1, Proto: "udp"}); err != nil {
 		t.Fatalf("重启后新 session 应可交换候选：%v", err)
 	}

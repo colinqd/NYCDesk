@@ -24,37 +24,12 @@
 #include <vector>
 
 #include "check.hpp"
+#include "free_port.hpp"
 
 namespace {
 
 using nycdesk::test_support::Check;
 using nycdesk::test_support::Finish;
-
-// 取一个本机空闲端口（进程内监听与客户端在同一个测试进程里配对用）。
-std::uint16_t PickFreePort() {
-  WSADATA wsa{};
-  const bool started = ::WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
-  std::uint16_t port = 0;
-  SOCKET sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (sock != INVALID_SOCKET) {
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
-      sockaddr_in bound{};
-      int length = sizeof(bound);
-      if (::getsockname(sock, reinterpret_cast<sockaddr*>(&bound), &length) == 0) {
-        port = ::ntohs(bound.sin_port);
-      }
-    }
-    ::closesocket(sock);
-  }
-  if (started) {
-    ::WSACleanup();
-  }
-  return port;
-}
 
 // 事件 21 的取证：在回调里立刻拷走 12 字节 payload（异步派发后指针失效）。
 struct UnlockEventLog {
@@ -437,7 +412,7 @@ int main() {
   {
     NycdeskInstance* host = nycdesk_create();
     Check(host != nullptr, "unlock tls: host create");
-    const std::uint16_t listen_port = PickFreePort();
+    const std::uint16_t listen_port = nycdesk::test::PickFreePort();
     char host_pin[65] = {0};
     const int32_t listen_rc =
         host != nullptr ? nycdesk_listen_tls_auth(host, "127.0.0.1", listen_port, 0, nullptr,

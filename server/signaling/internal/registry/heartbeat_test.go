@@ -55,9 +55,7 @@ func TestSweepKeepsPresetCodeWhileDeviceAlive(t *testing.T) {
 	// 设备按心跳判活：先补一次心跳，否则被清掉的是设备而不是码（那就测错对象了）。
 	mustHeartbeat(t, reg, "dev-a")
 	mustSweepNothing(t, reg, "设备不该被清理")
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.99:9000"}); err != nil {
-		t.Fatalf("自设码不该被 Sweep 删掉：%v", err)
-	}
+	lookupOK(t, reg, reply.PairCode, "203.0.113.99:9000")
 	mustHeartbeat(t, reg, "dev-a")
 }
 
@@ -83,9 +81,7 @@ func TestSweepRemovesOnlyTimedOutDevices(t *testing.T) {
 func TestSweepRemovesSessionsOwnedBySweptDevice(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
 	registerDevice(t, reg, "dev-a")
-	if err := reg.Connect(context.Background(), "sess-1", "dev-a", ""); err != nil {
-		t.Fatalf("Connect 失败：%v", err)
-	}
+	mustConnect(t, reg, "sess-1", "dev-a")
 
 	clock.Advance(heartbeatWindow(t, reg) + time.Second)
 	reg.Sweep(context.Background())

@@ -49,6 +49,7 @@ using nycdesk::session::StunChainResult;
 using nycdesk::session::ToPunchPeer;
 using nycdesk::session::MakePunchEndpoint;
 using nycdesk::transport::UdpAddress;
+using nycdesk::transport::UdpAddressText;
 using nycdesk::test::NatKind;
 using nycdesk::test::Rendezvous;
 using nycdesk::test::RendezvousExchange;
@@ -63,12 +64,6 @@ constexpr std::uint32_t kPunchedBudgetMs = 300 * 2 + 50;  // 判据上界：注�
 // 是 dup 门禁里最容易被漏掉的一类重复（它不叫"重复"，它叫"顺手"）。
 UdpAddress PbxAddress(const char* host, std::uint16_t port) {
   return nycdesk::test::detail::MakeAddress(host, port);
-}
-
-std::string Text(const UdpAddress& address) {
-  char buffer[96] = {0};
-  std::snprintf(buffer, sizeof(buffer), "%s:%u", address.host, static_cast<unsigned>(address.port));
-  return buffer;
 }
 
 // 两端必须**同时**推进打洞（阻塞版一次只推进一端，两端在同一线程里必然互相等死），
@@ -773,8 +768,8 @@ TEST(p2p_wiring_stun_chain_falls_back_and_says_why) {
   std::printf("    [chain] %s\n", chain.line.c_str());
   CHECK(chain.mapping.ok);
   CHECK_EQ(chain.used_index, static_cast<std::size_t>(2));
-  CHECK_EQ(chain.line, std::string("stun=") + Text(live) + "(fallback#2 from=" + Text(dead) +
-                           " reason=unreachable)");
+  CHECK_EQ(chain.line, std::string("stun=") + UdpAddressText(live) + "(fallback#2 from=" +
+                           UdpAddressText(dead) + " reason=unreachable)");
   // 第一项真的等满一轮才换（不是被跳过）：少了这一条，"立刻换下一个"也能让上面全绿。
   CHECK(clock.NowUs() / 1000u >= 500);
 }
@@ -791,9 +786,10 @@ TEST(p2p_wiring_stun_chain_all_unreachable_keeps_last_detail) {
   std::printf("    [chain-dead] %s\n", chain.line.c_str());
   CHECK(!chain.mapping.ok);
   CHECK_EQ(chain.used_index, static_cast<std::size_t>(0));
-  CHECK(chain.line.find("stun=none tried=" + Text(first) + "," + Text(last)) == 0);
+  CHECK(chain.line.find("stun=none tried=" + UdpAddressText(first) + "," + UdpAddressText(last)) ==
+        0);
   CHECK(chain.line.find("detail=") != std::string::npos);
   // detail 必须是**最后一项**的原因，而不是第一项的。
-  CHECK(chain.line.find("STUN 无回包（" + Text(last) + "）") != std::string::npos);
+  CHECK(chain.line.find("STUN 无回包（" + UdpAddressText(last) + "）") != std::string::npos);
   CHECK(chain.line.find("未开端口") != std::string::npos);
 }

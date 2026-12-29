@@ -38,8 +38,22 @@ type Client struct {
 // mutate 用于覆盖 Config（心跳超时、限流阈值、Sweep 周期等），可为 nil。
 func StartServer(t *testing.T, mutate func(*app.Config)) (string, context.CancelFunc) {
 	t.Helper()
+	addr, _, cancel := startServer(t, mutate)
+	return addr, cancel
+}
+
+// StartServerDone 与 StartServer 相同，但把 Run 的返回值通道也交出来 ——
+// 「ctx 取消后 Run 必须等完在飞连接再返回」这类用例要自己触发 cancel 并读 done。
+func StartServerDone(t *testing.T, mutate func(*app.Config)) (string, <-chan error, context.CancelFunc) {
+	t.Helper()
+	return startServer(t, mutate)
+}
+
+func startServer(t *testing.T, mutate func(*app.Config)) (string, <-chan error, context.CancelFunc) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan string, 1)
+	done := make(chan error, 1)
 
 	cfg := app.Config{
 		Listen:        "127.0.0.1:0",
@@ -51,16 +65,16 @@ func StartServer(t *testing.T, mutate func(*app.Config)) (string, context.Cancel
 		mutate(&cfg)
 	}
 
-	go func() { _ = app.Run(ctx, cfg) }()
+	go func() { done <- app.Run(ctx, cfg) }()
 
 	select {
 	case addr := <-ready:
 		t.Cleanup(cancel)
-		return addr, cancel
+		return addr, done, cancel
 	case <-time.After(3 * time.Second):
 		cancel()
 		t.Fatal("服务端 3s 内没有就绪")
-		return "", cancel
+		return "", done, cancel
 	}
 }
 
@@ -74,13 +88,33 @@ func dialTCP(t *testing.T, addr string) net.Conn {
 	return conn
 }
 
+// newClientWithConn 把一条已连上的底层连接包成 Client，并登记 t.Cleanup 关闭。
+func newClientWithConn(t *testing.T, netConn net.Conn, conn wire.Conn) *Client {
+	t.Helper()
+	client := &Client{t: t, NetConn: netConn, Conn: conn}
+	t.Cleanup(func() { _ = client.Conn.Close() })
+	return client
+}
+
 // Dial 连上 addr 并返回客户端（t.Cleanup 负责关闭）。
 func Dial(t *testing.T, addr string) *Client {
 	t.Helper()
 	conn := dialTCP(t, addr)
-	client := &Client{t: t, NetConn: conn, Conn: wire.NewNDJSON(conn)}
-	t.Cleanup(func() { _ = client.Conn.Close() })
-	return client
+	return newClientWithConn(t, conn, wire.NewNDJSON(conn))
+}
+
+// AssertConnClosed 断言 conn 在 deadline 内被对端关闭（读到 EOF/错误，而不是读超时）。
+//
+// 为什么抽到 harness：空闲连接回收（internal/app）与半截 WS 握手超时（harness 自己）
+// 验的是同一条「服务端主动关连接」的判据；把读超时当成关闭是这条断言要区分的假绿。
+func AssertConnClosed(t *testing.T, conn net.Conn, deadline time.Duration, what string) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(deadline))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatalf("%s：连接未被关闭", what)
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatalf("%s：%s 内没有被关闭（读超时而不是 EOF）", what, deadline)
+	}
 }
 
 // Send 打包一条请求并发送。

@@ -302,22 +302,12 @@ func TestIdleAndPreRegisterConnectionsAreClosed(t *testing.T) {
 		t.Fatalf("连接失败：%v", err)
 	}
 	defer raw.Close()
-	_ = raw.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := raw.Read(make([]byte, 1)); err == nil {
-		t.Fatal("未注册空闲连接没有被关闭")
-	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		t.Fatal("未注册空闲连接没有被关闭（读超时而不是 EOF）")
-	}
+	harness.AssertConnClosed(t, raw, 2*time.Second, "未注册空闲连接")
 
 	client := harness.Dial(t, addr)
 	client.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-idle"))
 	harness.Decode[protocol.SignalingRegisterReply](t, client.Recv())
-	_ = client.NetConn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := client.Conn.ReadMessage(); err == nil {
-		t.Fatal("已注册空闲连接没有被关闭")
-	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		t.Fatal("已注册空闲连接没有被关闭（读超时而不是 EOF）")
-	}
+	harness.AssertConnClosed(t, client.NetConn, 2*time.Second, "已注册空闲连接")
 }
 
 // S-05：WS 半截握手必须在握手超时后被关闭，不能无限挂起 goroutine/fd。
@@ -434,8 +424,7 @@ func TestLookupReplyWithoutSessionPinStaysEmpty(t *testing.T) {
 // 少了这两行，「码没对上」「设备刚被 sweep」「单码被限流」三种原因永远分不开。
 func TestRegistryFailuresAreLoggedWithErrorCode(t *testing.T) {
 	var logs lockedLogBuffer
-	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
-		cfg.Logger = log.New(&logs, "", 0)
+	addr := startLogCaptureServer(t, &logs, func(cfg *app.Config) {
 		cfg.Options.MaxAttemptsPerCode = 1
 		cfg.Options.CodeLock = 10 * time.Minute
 		// 指纹默认关（R-13）：这条用例要验的是"排障开关打开后"的形态。
@@ -491,9 +480,7 @@ func TestRegistryFailuresAreLoggedWithErrorCode(t *testing.T) {
 // 而客户端那边看到的只是一次连接失败。与 COL-242 的 lookup_failed 同一条病。
 func TestDecodeFailuresAreLoggedWithoutBody(t *testing.T) {
 	var logs lockedLogBuffer
-	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
-		cfg.Logger = log.New(&logs, "", 0)
-	})
+	addr := startLogCaptureServer(t, &logs, nil)
 
 	client := harness.Dial(t, addr)
 	// session_id 在协议里是字符串：给数字，json.Unmarshal 会报 UnmarshalTypeError。
@@ -522,9 +509,7 @@ func TestDecodeFailuresAreLoggedWithoutBody(t *testing.T) {
 // 空 body 是另一条失败路径：它没有 json 错误可报，必须自己说清原因。
 func TestDecodeFailureWithEmptyBodyIsLogged(t *testing.T) {
 	var logs lockedLogBuffer
-	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
-		cfg.Logger = log.New(&logs, "", 0)
-	})
+	addr := startLogCaptureServer(t, &logs, nil)
 
 	client := harness.Dial(t, addr)
 	client.SendRaw(`{"id":113}`)

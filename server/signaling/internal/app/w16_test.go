@@ -223,26 +223,11 @@ func TestConnectWithoutPubKeyKeepsLegacyPath(t *testing.T) {
 }
 
 func TestRunWaitsForInflightConnections(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	ready := make(chan net.Addr, 1)
-	done := make(chan error, 1)
-	go func() {
-		done <- app.Run(ctx, app.Config{
-			Listen:        "127.0.0.1:0",
-			SweepInterval: 20 * time.Millisecond,
-			Logger:        log.New(io.Discard, "", 0),
-			Ready:         func(addr net.Addr) { ready <- addr },
-		})
-	}()
+	addr, done, cancel := harness.StartServerDone(t, func(cfg *app.Config) {
+		cfg.SweepInterval = 20 * time.Millisecond
+	})
 
-	var addr net.Addr
-	select {
-	case addr = <-ready:
-	case <-time.After(3 * time.Second):
-		t.Fatal("服务端未在 3s 内就绪")
-	}
-
-	client := harness.Dial(t, addr.String())
+	client := harness.Dial(t, addr)
 	client.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-leak"))
 	harness.Decode[protocol.SignalingRegisterReply](t, client.Recv())
 

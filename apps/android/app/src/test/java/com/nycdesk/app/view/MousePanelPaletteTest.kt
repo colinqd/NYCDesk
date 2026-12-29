@@ -11,11 +11,6 @@ import org.junit.Test
  */
 class MousePanelPaletteTest {
 
-    private val white = 0xFFFFFFFF.toInt()
-    private val black = 0xFF000000.toInt()
-
-    private fun pct(value: Double): String = String.format(java.util.Locale.US, "%.2f:1", value)
-
     // ---------------- 文字 ----------------
 
     @Test

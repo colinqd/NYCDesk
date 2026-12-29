@@ -22,6 +22,7 @@
 #include <system_error>
 #include <vector>
 
+#include "free_port.hpp"
 #include "nycdesk_ffi.h"
 
 namespace nycdesk_ffi_test {
@@ -139,34 +140,6 @@ inline std::string HostField(const std::string& text, const char* key) {
   return text.substr(at, end - at);
 }
 
-// 先占一个空闲端口再交给 host：`--profile test` 的实例锁按「test|<监听端口>」分作用域，
-// 端口 0 会让所有测试宿主共用 `test|port0` 这一把锁 —— 别的线程起一个测试宿主就会把
-// 这里的 host 顶成 lock=refused（实测 2026-12-25）。固定一个空闲端口，作用域就只属于本次运行。
-inline std::uint16_t PickFreePort() {
-  WSADATA wsa{};
-  const bool started = ::WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
-  std::uint16_t port = 0;
-  SOCKET sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (sock != INVALID_SOCKET) {
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
-      sockaddr_in bound{};
-      int length = sizeof(bound);
-      if (::getsockname(sock, reinterpret_cast<sockaddr*>(&bound), &length) == 0) {
-        port = ntohs(bound.sin_port);
-      }
-    }
-    ::closesocket(sock);
-  }
-  if (started) {
-    ::WSACleanup();
-  }
-  return port;
-}
-
 // started=false 且 env_missing=true → 环境不具备（没构建 host），调用方按 SKIP 处理。
 // started=false 且 env_missing=false → **真失败**：host 是我们自己的二进制，
 // 它起来了却打印不出 port/spki_pin，说明监听或日志坏了，不许退化成 SKIP。
@@ -200,7 +173,10 @@ inline bool StartHost(const std::string& exe, const char* code, int max_messages
   if (!sandbox_path.empty()) {
     command += " --instance-dir \"" + sandbox_path + "\"";
   }
-  const std::uint16_t listen_port = PickFreePort();
+  // 先占一个空闲端口再交给 host：`--profile test` 的实例锁按「test|<监听端口>」分作用域，
+  // 端口 0 会让所有测试宿主共用 `test|port0` 这一把锁 —— 别的线程起一个测试宿主就会把
+  // 这里的 host 顶成 lock=refused（实测 2026-12-25）。固定一个空闲端口，作用域就只属于本次运行。
+  const std::uint16_t listen_port = nycdesk::test::PickFreePort();
   command += " --listen 127.0.0.1:" + std::to_string(listen_port) + " --print-port --require-code " +
              std::string(code);
   if (echo_input) {

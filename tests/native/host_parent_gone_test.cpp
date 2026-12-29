@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "poll_until.hpp"
 #include "win_text.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
@@ -172,14 +173,8 @@ class ChildProcess {
   std::string log() const { return log_path_.empty() ? std::string() : ReadTextFile(log_path_); }
 
   bool WaitForLog(const std::string& needle, unsigned timeout_ms) const {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (Contains(log(), needle)) {
-        return true;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return false;
+    return nycdesk::test::WaitUntil([this, &needle]() { return Contains(log(), needle); },
+                                    timeout_ms);
   }
 
  private:

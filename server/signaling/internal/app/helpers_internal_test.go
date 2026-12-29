@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,28 @@ import (
 	"nycdesk/signaling/internal/protocol"
 	"nycdesk/signaling/internal/registry"
 )
+
+// startServerForTest 起一个真 Run 并等到 Ready（package app 的白盒测试不能 import
+// test/harness：harness 反过来 import app，会形成 import 环）。
+// 返回地址与取消函数；t.Cleanup 负责兜底取消。
+func startServerForTest(t *testing.T, cfg Config) (string, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan net.Addr, 1)
+	cfg.Listen = "127.0.0.1:0"
+	cfg.Logger = log.New(io.Discard, "", 0)
+	cfg.Ready = func(addr net.Addr) { ready <- addr }
+	go func() { _ = Run(ctx, cfg) }()
+	select {
+	case addr := <-ready:
+		t.Cleanup(cancel)
+		return addr.String(), cancel
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("服务端未在 3s 内就绪")
+		return "", cancel
+	}
+}
 
 func TestNormaliseTransportAcceptsKnownNames(t *testing.T) {
 	cases := map[string]string{

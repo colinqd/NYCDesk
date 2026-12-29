@@ -39,6 +39,7 @@
 #include "check.hpp"
 #include "forwarding_socket.hpp"
 #include "loopback_punch.hpp"
+#include "poll_until.hpp"
 #include "punch_rendezvous.hpp"
 #include "session_test_harness.hpp"
 #include "stdout_capture.hpp"
@@ -360,10 +361,7 @@ CaseResult RunCase(const CaseOptions& options) {
   CaseResult result;
   const auto began = std::chrono::steady_clock::now();
   result.client = nycdesk::session::RunClient(client);
-  result.elapsed_ms = static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
-                                                            began)
-          .count());
+  result.elapsed_ms = nycdesk::test::ElapsedMs(began);
   nycdesk::session_test::StopHost(host);
   result.host = host->status;
   result.log = capture.Read();
