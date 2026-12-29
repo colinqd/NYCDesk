@@ -6,7 +6,7 @@
     "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "71d4b17aa45a8e1176530711afedc76a107235b99c0f708075107c70717e8e92",
     "native/common/include/nycdesk/errors_gen.hpp": "d937934fd5eab185c1946076ec04cc33e4e8050ad56258c7e77cf45e9bca13fa",
     "native/common/include/nycdesk/profiles_gen.hpp": "d8ccaf900f27bce94edf136523a23fe2c5c9bb7e273efa29f0324a97741a0f17",
-    "native/common/include/nycdesk/protocol_codec_gen.hpp": "a6ae60446bd621dde2255d725f3c9d495089cf92c6fd4cbbfa864b168b026956",
+    "native/common/include/nycdesk/protocol_codec_gen.hpp": "62e2bf34134b5d7d9d321fe43997d7a689ed9841c81e3b168cf4bd4a62fb4781",
     "native/common/include/nycdesk/protocol_gen.hpp": "263d79f28b8fd15a61c9583e524116de4bb08d9b332fc414128d23d81c51c3df",
     "server/signaling/internal/protocol/consts_gen.go": "347ffa725ab029ad0da8381af64bc5a181902b31cf3a98d6e685ed0679478dfd",
     "server/signaling/internal/protocol/enums_gen.go": "8efb7b35ce22b74982f15f35f1945f406fc6581f5b371a06721d90956d35431b",
@@ -105,6 +105,6 @@
   "source_hashes": {
     "protocol/profiles.toml": "6163402cd7cc88701b7cb18a165a37c7ff484bfe3f1ac4c4e3e6e02d50165614",
     "protocol/schema/errors.toml": "7cbcb87a3b976485325bf5145befae75860d63e42245bcbb4098406cd39126bc",
-    "protocol/schema/protocol.toml": "54e032eaca2cc84840450bc7a5530b04b66fc8009c4662198420150faff29f04"
+    "protocol/schema/protocol.toml": "89e1e967c61c7c89800175c8812bde24ea69e30bf0be85d27237df731be93567"
   }
 }

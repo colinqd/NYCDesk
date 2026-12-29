@@ -249,6 +249,57 @@ schema_rev 14 起就有，宿主（`host_runner.cpp` 的 `SetUnlockServiceHandle
   `NONE` / `UNSUPPORTED`（老被控端 `VERSION_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED`）/
   `FAILED`（请求目标与回包 `running` 不一致，即 set 未达到目标）。
 
+## 5.9 远程解锁（schema_rev 14，NYCD-471）
+
+`session.unlock`(20) / `session.unlock_ack`(21) 把被控端的 Windows 口令送到被控端，由宿主
+在锁屏界面代输以解锁被控端锁屏会话。协议与宿主执行链（`host_runner.cpp` 的
+`SetAsyncUnlockHandler` / `PerformUnlock`、`session_control_win.cpp` 的 `g_unlock_gate`）
+早已存在；NYCD-471 补的是桌面主控端通道（FFI v1.36 / 事件 21 / 原生客户端会话层 / Dart 控制器与 UI）。
+
+* **口令的传输与擦除**：口令只以 UTF-8 字节 + 显式长度进入 FFI（`nycdesk_unlock_send`），
+  空 / >256 字节 / 内嵌 NUL / 非法 UTF-8 在 FFI 入口拒绝且不消耗尝试次数；**发送前必须 TLS**
+  （`nycdesk_unlock_available` 与 `nycdesk_unlock_send` 对明文会话 fail-closed，包括
+  `NYCDESK_ALLOW_PLAINTEXT=1` 开发路径）。原生侧拷贝后立刻清零，Dart 侧 `Uint8List` 在
+  `finally` 清零；口令不进快照/事件/message/日志/文件/异常消息。Dart `String` 不可清零是
+  如实记录的限制（输入框禁建议/纠错/自动填充，提交/取消即清空）。
+* **P0 codec 擦除**：`protocol/schema/protocol.toml` 的 `unlock.password` 标记 `secret = true`，
+  生成 codec 的 `DecodeUnlockEx` / `EncodeUnlock` 在**所有返回路径**用 `SecretFieldWipe` 擦除
+  内层 `json::Value` 里的口令副本（`python protocol/codegen/secret_wipe_test.py` 守住）；宿主
+  `peer_session.cpp` 的 unlock 分支再用 `UnlockWireWipe` 擦外层 root/body（含 decode 失败路径）。
+* **发送路径**：`PeerSession::SendUnlock` 把 `protocol::Unlock` 编码后用 RAII guard 擦 body，
+  并**直接 `channel_.SendMessage`**，不经 `SendPayload`/`SendQueue` —— `SendQueue` 会把
+  payload 复制进队列且队列项析构不擦除，明文会留在队列内存里；unlock 是低频小消息，直发可接受。
+  `phase_ != Active` 返回 `InvalidArgument`。
+* **接收路径**：`IsUnlockAckJson` 解码 `unlock_ack`，`control_acks_received_++` 后交给
+  `unlock_ack_handler_`（异常吞掉）；`client_runner` 只打 `unlock_ack seq=%u ok=%d error_code=%s`
+  （不打 message、不打口令），再调 `UnlockClient::OnAck` 与 FFI 回调。老对端
+  `VERSION_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` 翻译路径若 `unlock_control` 有在途请求，调
+  `FailUnsupported` 合成一条失败 ack 并触发 `on_unlock_ack`，用户不必等 35 秒超时。
+* **发送泵与超时**：会话循环每拍调 `ExpirePending(now_ms)`；`TakePending` 首次真正发出时记录
+  `pending_since_ms` 与 `pending_seq_`，`MarkPending` 回退到待发队列时不重置起点；`SendUnlock`
+  失败 → `MarkPending(std::move(request))`（口令随请求回退，不擦），成功 → 打 `unlock_sent seq=%u`
+  并立刻 `SecureZeroString(&request.password)`。35 秒（宿主助手 30s + 5s 余量）到点清
+  pending/awaiting 并擦口令，**不伪造 ack、不发事件**；之后迟到的 ack 因 seq 不匹配被忽略。
+* **ack 白名单**：`UnlockClient::OnAck` 只接受 `awaiting_reply_ && ack.seq == pending_seq_`；
+  `UNLOCK_WRONG_PASSWORD`→`WrongPassword`、`UNLOCK_NOT_LOCKED`→`NotLocked`、
+  `UNLOCK_UNAVAILABLE`→`Unavailable`、`UNLOCK_DISABLED`→`Disabled`、
+  `CAPABILITY_UNSUPPORTED`/`VERSION_UNSUPPORTED`→`Unsupported`，其余/未知→`Failed`；
+  `ack.ok` 时恒为 `None`。`Reset`/析构擦 pending 口令并清零状态与 seq 水位（`next_seq_=1`）。
+* **Dart 控制器（`RemoteUnlockController`）**：3 次上限 / 10 分钟窗口 / 35 秒超时 / 仅
+  `lock_state=Locked` 才可发 / 服务真值只消费 NYCD-469 的 `unlock_service_state`（未知
+  fail-closed，不依赖无生产者的 `session.start.unlock_available`）/ 只有 `unlock_send` 返回
+  `NYCDESK_OK`（已入队）才消耗一次机会（本地校验失败、未 TLS、BUSY 都不消耗）/ 不自动重试、
+  失败不自动重开对话框 / `lock_state` 按「seq 不重复」去重（宿主重启 seq=1 要接受，NYCD-322）/
+  新会话与锁态变化（任一方向）重置次数 / 错误文案白名单每类都给下一步。FFI 事件 21 与
+  `nycdesk_unlock_status` 快照是唯一真相，界面不乐观置位。
+* **UI**：锁屏态才显示工具条 `sessionToolbarUnlock` 与面板「远程解锁」行（`controlPanelUnlock*`）；
+  一次性口令对话框（`obscureText`、禁建议/纠错/自动填充、提交/取消即清空、失败不自动重开）；
+  黑屏（`lock_share_state=Failed`）复用 `lockShareReasonText` 的说明。桌面不做「记住密码」，
+  并与设置页本机的 `UnlockServiceControl`（「接受远程解锁请求」，走本机 `nycdesk_unlock_ctl.exe`）
+  严格区分。
+* 契约细节见 `docs/desktop-ffi-v1.md` §3.17 与 `docs/contracts.md` ①；FFI v1.36 / ABI
+  `0x00010024` / 事件 21 / 120 个导出。
+
 ## 6. 视频画质的可观测面
 
 从 `schema_rev 21`（历史引入）起 `session.stats` 追加了脏块指标（`dirty_block_count`、`dirty_area_ratio`、

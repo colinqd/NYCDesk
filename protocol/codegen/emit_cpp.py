@@ -743,12 +743,22 @@ def _emit_struct_codec(schema: model.Schema) -> list[str]:
     return out
 
 
+def _secret_guard_lines(secret_keys: list[str]) -> list[str]:
+    """secret 字段的 RAII 擦除守卫（声明在 root 之后、所有 early return 之前）。"""
+    keys = ", ".join(f'"{key}"' for key in secret_keys)
+    return [
+        f"  constexpr std::string_view kSecretKeys[] = {{{keys}}};",
+        f"  SecretFieldWipe secret_wipe{{&root, kSecretKeys, {len(secret_keys)}}};",
+    ]
+
+
 def _emit_message_codec(schema: model.Schema) -> list[str]:
     out: list[str] = []
     out.append(f"// ---- 消息编解码（{len(schema.messages)} 条，全部由 protocol.toml 生成）----")
     out.append("")
     for message in schema.messages:
         name = message.type_name
+        secret_keys = [field.name for field in message.fields if field.secret]
         out.append(
             f"// {name}：{message.ns}.{message.name}（id={message.id}，{message.direction}）。"
         )
@@ -757,6 +767,8 @@ def _emit_message_codec(schema: model.Schema) -> list[str]:
         out.append(_fail("    ", "out 为空"))
         out.append("  }")
         out.append("  json::Value root;")
+        if secret_keys:
+            out += _secret_guard_lines(secret_keys)
         out.append("  if (!IsOk(json::Parse(text, &root))) {")
         out.append(_fail("    ", "JSON 语法错误"))
         out.append("  }")
@@ -777,6 +789,8 @@ def _emit_message_codec(schema: model.Schema) -> list[str]:
         out.append(f"// Encode{name} 序列化为 wire JSON。")
         out.append(f"inline std::string Encode{name}(const {name}& value) {{")
         out.append("  json::Value root = json::Value::MakeObject();")
+        if secret_keys:
+            out += _secret_guard_lines(secret_keys)
         _emit_encode_fields(message.fields, "value", out)
         out.append("  return json::Write(root);")
         out.append("}")
@@ -905,6 +919,32 @@ def emit_codec(schema: model.Schema) -> str:
     out.append("//     所以「缺键 == 默认值」是互通的必要条件）；")
     out.append("//   * 类型不符 / 数值越界 / 未知枚举值 -> 失败，绝不静默取 0。")
     out.append("")
+    if any(field.secret for message in schema.messages for field in message.fields):
+        out.append("// 秘密字段擦除守卫（schema 里标了 secret = true 的字段，当前只有 unlock.password）。")
+        out.append("// 为什么不能靠析构：json::Value 析构只把字符串缓冲还给分配器，内容仍留在内存里。")
+        out.append("// 守卫挂在 root 声明之后、所有 early return 之前：解码/编码的每一条返回路径（含异常）")
+        out.append("// 都会在离开作用域时把秘密字段从 root 里擦掉。Find 返回 const Value*，WipeString")
+        out.append("// 非 const，需要 const_cast（与宿主 peer_session 的写法一致）。")
+        out.append("struct SecretFieldWipe {")
+        out.append("  json::Value* root;")
+        out.append("  std::string_view const* names;")
+        out.append("  std::size_t count;")
+        out.append("  SecretFieldWipe(json::Value* root_in, std::string_view const* names_in, std::size_t count_in)")
+        out.append("      : root(root_in), names(names_in), count(count_in) {}")
+        out.append("  SecretFieldWipe(const SecretFieldWipe&) = delete;")
+        out.append("  SecretFieldWipe& operator=(const SecretFieldWipe&) = delete;")
+        out.append("  ~SecretFieldWipe() {")
+        out.append("    if (root == nullptr) {")
+        out.append("      return;")
+        out.append("    }")
+        out.append("    for (std::size_t index = 0; index < count; ++index) {")
+        out.append("      if (const json::Value* value = root->Find(names[index])) {")
+        out.append("        const_cast<json::Value*>(value)->WipeString();")
+        out.append("      }")
+        out.append("    }")
+        out.append("  }")
+        out.append("};")
+        out.append("")
     # 结构体按名字排序生成，前面的结构体可能引用后面的（DeviceInfo 引用 Display）。
     # 先给所有结构体编解码一个前向声明，否则生成的 TU 里 EncodeDisplay 还没声明就被调用。
     out.append("// 结构体编解码的前向声明（结构体按名字排序，前向引用必须有声明）。")

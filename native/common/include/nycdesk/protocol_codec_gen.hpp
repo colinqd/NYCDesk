@@ -34,6 +34,31 @@ namespace nycdesk::protocol {
 //     所以「缺键 == 默认值」是互通的必要条件）；
 //   * 类型不符 / 数值越界 / 未知枚举值 -> 失败，绝不静默取 0。
 
+// 秘密字段擦除守卫（schema 里标了 secret = true 的字段，当前只有 unlock.password）。
+// 为什么不能靠析构：json::Value 析构只把字符串缓冲还给分配器，内容仍留在内存里。
+// 守卫挂在 root 声明之后、所有 early return 之前：解码/编码的每一条返回路径（含异常）
+// 都会在离开作用域时把秘密字段从 root 里擦掉。Find 返回 const Value*，WipeString
+// 非 const，需要 const_cast（与宿主 peer_session 的写法一致）。
+struct SecretFieldWipe {
+  json::Value* root;
+  std::string_view const* names;
+  std::size_t count;
+  SecretFieldWipe(json::Value* root_in, std::string_view const* names_in, std::size_t count_in)
+      : root(root_in), names(names_in), count(count_in) {}
+  SecretFieldWipe(const SecretFieldWipe&) = delete;
+  SecretFieldWipe& operator=(const SecretFieldWipe&) = delete;
+  ~SecretFieldWipe() {
+    if (root == nullptr) {
+      return;
+    }
+    for (std::size_t index = 0; index < count; ++index) {
+      if (const json::Value* value = root->Find(names[index])) {
+        const_cast<json::Value*>(value)->WipeString();
+      }
+    }
+  }
+};
+
 // 结构体编解码的前向声明（结构体按名字排序，前向引用必须有声明）。
 inline Status DecodeAudioDevice(const json::Value& node, AudioDevice* out);
 inline json::Value EncodeAudioDevice(const AudioDevice& value);
@@ -2546,6 +2571,8 @@ inline Status DecodeUnlockEx(std::string_view text, Unlock* out) {
     return Status::InvalidArgument;  // out 为空
   }
   json::Value root;
+  constexpr std::string_view kSecretKeys[] = {"password"};
+  SecretFieldWipe secret_wipe{&root, kSecretKeys, 1};
   if (!IsOk(json::Parse(text, &root))) {
     return Status::InvalidArgument;  // JSON 语法错误
   }
@@ -2595,6 +2622,8 @@ inline bool DecodeUnlock(std::string_view text, Unlock* out) {
 // EncodeUnlock 序列化为 wire JSON。
 inline std::string EncodeUnlock(const Unlock& value) {
   json::Value root = json::Value::MakeObject();
+  constexpr std::string_view kSecretKeys[] = {"password"};
+  SecretFieldWipe secret_wipe{&root, kSecretKeys, 1};
   root.Set("action", json::Value::MakeString(ControlActionName(value.action)));
   root.Set("seq", json::Value::MakeU64(static_cast<std::uint64_t>(value.seq)));
   root.Set("password", json::Value::MakeString(value.password));

@@ -261,6 +261,8 @@ class PeerSession {
   // 主控端收到 unlock_service_state 时回调（v1.35 桌面主控端入口）。get 与 set 共用
   // 这一条回包：running / available 是宿主实查 SCM 的真值，界面不做乐观置位。
   using UnlockServiceStateHandler = std::function<void(const protocol::UnlockServiceState&)>;
+  // 主控端收到 unlock_ack 时回调（v1.36 桌面主控端入口）。ack 是解锁的唯一真相。
+  using UnlockAckHandler = std::function<void(const protocol::UnlockAck&)>;
 
   // CONFIG（session.config，id=5）能力判定：返回 NotSupported 表示本端不具备请求的
   // 编码能力组合，会话层据此回 CAPABILITY_UNSUPPORTED。
@@ -385,6 +387,9 @@ class PeerSession {
   Status SendPrivacyScreen(const protocol::PrivacyScreen& request);
   // 锁屏请求（schema_rev 12）：主控端 → 被控端，被控端回 lock_screen_ack。
   Status SendLockScreen(const protocol::LockScreen& request);
+  // 远程解锁请求（schema_rev 14）：主控端 → 被控端，被控端回 unlock_ack。
+  // 口令不进发送队列：直发通道并擦除 wire body（见实现）。
+  Status SendUnlock(const protocol::Unlock& request);
   // 解锁服务查询/启停（schema_rev 14）：主控端 → 被控端，被控端回 unlock_service_state。
   Status SendUnlockServiceGet(const protocol::UnlockServiceGet& request);
   Status SendUnlockServiceSet(const protocol::UnlockServiceSet& request);
@@ -654,6 +659,9 @@ class PeerSession {
   void SetUnlockServiceStateHandler(UnlockServiceStateHandler handler) {
     unlock_service_state_handler_ = std::move(handler);
   }
+  void SetUnlockAckHandler(UnlockAckHandler handler) {
+    unlock_ack_handler_ = std::move(handler);
+  }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
   void Close();
@@ -735,6 +743,7 @@ class PeerSession {
   std::shared_ptr<UnlockAckQueue> unlock_ack_queue_{std::make_shared<UnlockAckQueue>()};
   UnlockServiceHandler unlock_service_handler_;
   UnlockServiceStateHandler unlock_service_state_handler_;
+  UnlockAckHandler unlock_ack_handler_;
   FileOfferHandler file_offer_handler_;
   FileAcceptHandler file_accept_handler_;
   FileRejectHandler file_reject_handler_;

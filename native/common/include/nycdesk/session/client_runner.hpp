@@ -534,6 +534,10 @@ struct ClientConfig {
   // 会话行为逐字节不变。
   std::shared_ptr<UnlockServiceClient> unlock_service_control;
   std::function<void(const protocol::UnlockServiceState&)> on_unlock_service_state;
+  // 远程解锁（schema_rev 14，v1.36）：主控端请求通道 + ack 回调。留空时 CLI/一次性
+  // 会话行为逐字节不变。口令只在内存里经过本层，任何日志都不打印它。
+  std::shared_ptr<UnlockClient> unlock_control;
+  std::function<void(const protocol::UnlockAck&)> on_unlock_ack;
   // 画面开关（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关。
   // 留空时（CLI/一次性会话）行为逐字节不变 —— 画面跟着会话走，没有独立开关。
   std::shared_ptr<VideoEnableControl> video_enable_control;

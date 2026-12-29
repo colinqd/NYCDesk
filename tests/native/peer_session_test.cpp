@@ -16,6 +16,7 @@
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/peer_session.hpp"
+#include "nycdesk/transport/send_queue.hpp"
 
 namespace {
 
@@ -2400,4 +2401,131 @@ TEST(peer_session_unlock_service_client_round_trip_reports_state) {
   CHECK_EQ(client.control_acks_received(), static_cast<std::uint64_t>(2));
   CHECK_EQ(client.unsupported_messages(), static_cast<std::uint64_t>(0));
   CHECK_EQ(client.dropped_messages(), static_cast<std::uint64_t>(0));
+}
+
+// 远程解锁主控端入口（v1.36 / schema_rev 14）：client.SendUnlock → host handler →
+// unlock_ack → client handler。判据：ack 的错误码与 message 原样到达，且不被当成
+// 未知消息回 VERSION_UNSUPPORTED。
+TEST(peer_session_unlock_client_round_trip_reports_ack) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  int handled = 0;
+  host.SetUnlockHandler([&handled](const protocol::Unlock& request, protocol::UnlockAck* ack) {
+    ++handled;
+    CHECK_EQ(request.seq, static_cast<std::uint32_t>(8));
+    CHECK_EQ(request.password, std::string("hunter2-nycd471"));
+    ack->action = protocol::ControlAction::Unlock;
+    ack->seq = request.seq;
+    ack->ok = false;
+    ack->error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::UnlockWrongPassword));
+    ack->message = "rejected by host";
+  });
+
+  bool got = false;
+  protocol::UnlockAck seen{};
+  client.SetUnlockAckHandler([&got, &seen](const protocol::UnlockAck& ack) {
+    got = true;
+    seen = ack;
+  });
+
+  protocol::Unlock request{};
+  request.action = protocol::ControlAction::Unlock;
+  request.seq = 8;
+  request.password = "hunter2-nycd471";
+  CHECK_EQ(client.SendUnlock(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK_EQ(handled, 1);
+  CHECK(got);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(8));
+  CHECK(!seen.ok);
+  CHECK_EQ(seen.error_code, std::string("UNLOCK_WRONG_PASSWORD"));
+  CHECK_EQ(seen.message, std::string("rejected by host"));
+  CHECK_EQ(client.control_acks_received(), static_cast<std::uint64_t>(1));
+  CHECK_EQ(client.unsupported_messages(), static_cast<std::uint64_t>(0));
+  CHECK_EQ(client.dropped_messages(), static_cast<std::uint64_t>(0));
+}
+
+// SendUnlock 必须绕过 SendQueue 直发：队列会把 payload 拷进节点且析构不擦，口令会滞留。
+// 正例：装了 SendQueue 的客户端发 unlock，不 Pump 队列也能到达宿主；负对照：同一条通道上
+// 走 SendPayload 的 unlock_service_get 会被队列拦住，直到 Pump 队列才到达。
+TEST(peer_session_send_unlock_bypasses_send_queue) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+  transport::SendQueue queue(*pair.a, clock);
+  client.SetSendQueue(&queue);
+
+  int unlock_handled = 0;
+  host.SetUnlockHandler([&unlock_handled](const protocol::Unlock& request,
+                                          protocol::UnlockAck* ack) {
+    ++unlock_handled;
+    ack->action = protocol::ControlAction::Unlock;
+    ack->seq = request.seq;
+    ack->ok = true;
+  });
+  protocol::Unlock unlock{};
+  unlock.action = protocol::ControlAction::Unlock;
+  unlock.seq = 9;
+  unlock.password = "hunter2-nycd471";
+  CHECK_EQ(client.SendUnlock(unlock), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  CHECK_EQ(unlock_handled, 1);
+  CHECK_EQ(queue.stats().reliable.messages_enqueued, std::uint64_t{0});
+
+  // 负对照：走 SendPayload 的 session.input 会进队列，不 Pump 队列就不发出。
+  int input_handled = 0;
+  host.SetInputHandler([&input_handled](const protocol::Input&, const std::string&) {
+    ++input_handled;
+    return Status::Ok;
+  });
+  protocol::Input input{};
+  input.kind = protocol::InputKind::Key;
+  input.seq = 1;
+  input.scan_code = 0x1E;
+  input.down = true;
+  CHECK_EQ(client.SendInput(input), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  CHECK_EQ(input_handled, 0);
+  CHECK_EQ(queue.Pump(), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  CHECK_EQ(input_handled, 1);
+}
+
+TEST(peer_session_send_unlock_requires_active) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = false;
+  config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, config);
+  protocol::Unlock request{};
+  request.action = protocol::ControlAction::Unlock;
+  request.seq = 1;
+  request.password = "pw";
+  CHECK_EQ(client.SendUnlock(request), Status::InvalidArgument);
 }

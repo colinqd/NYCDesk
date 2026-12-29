@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c31cf3d60f630914",
-          "value": 31979,
-          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
+          "digest": "ea7fd8dd84fa6fd7",
+          "value": 32317,
+          "why": "NYCD-471：桌面端远程解锁 FFI v1.36（dup 刷新 32102/32317，余 215）"
         },
         "abs_headroom": {
-          "digest": "5e968ce47ce4a17e",
-          "value": 888,
-          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
+          "digest": "d86580a57f7bf542",
+          "value": 215,
+          "why": "NYCD-471：桌面端远程解锁 FFI v1.36（dup 刷新 32102/32317，余 215）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "d37a536a4ea2ba72",
-          "value": 31091,
-          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
+          "digest": "42dfc4c98cccea44",
+          "value": 32102,
+          "why": "NYCD-471：桌面端远程解锁 FFI v1.36（dup 刷新 32102/32317，余 215）"
         },
         "files": {
-          "digest": "a13df1211cf4c38c",
-          "value": 1478,
-          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
+          "digest": "e3e69eaf6c365e40",
+          "value": 1482,
+          "why": "NYCD-471：桌面端远程解锁 FFI v1.36（dup 刷新 32102/32317，余 215）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "07c63f85fae04f25",
-          "value": "4ae46780586a108535aca01ba2f6eebc9cc2c91476cb82deff5ba090b6705b49",
-          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
+          "digest": "94ade4e4aa3fefd8",
+          "value": "93d2ae0530aeb50668f49c3f781e882de40f47ba57a5d61180fcbf7f06efb7be",
+          "why": "NYCD-471：桌面端远程解锁 FFI v1.36（dup 刷新 32102/32317，余 215）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "0971db7a9cb36e3d",
-          "value": 2131947,
-          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
+          "digest": "ccee7034ff0f974d",
+          "value": 2154447,
+          "why": "NYCD-471：桌面端远程解锁 FFI v1.36（dup 刷新 32102/32317，余 215）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

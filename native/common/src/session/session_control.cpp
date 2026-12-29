@@ -1,5 +1,10 @@
 #include "nycdesk/session/session_control.hpp"
 
+#include "nycdesk/common/zeroize.hpp"
+#include "nycdesk/errors_gen.hpp"
+
+#include <string_view>
+
 namespace nycdesk {
 namespace session {
 
@@ -484,6 +489,186 @@ UnlockServiceClient::Snapshot UnlockServiceClient::snapshot() const {
   std::lock_guard<std::mutex> lock(mutex_);
   Snapshot copy = state_;
   copy.pending = awaiting_reply_ || pending_;
+  return copy;
+}
+
+namespace {
+
+// ack 的错误码白名单：只把已知协议码映射成固定分类，其余（含未知串）一律 Failed ——
+// 绝不把对端给的任意字符串透传给界面，也绝不把未知错误码当成功。
+UnlockError MapUnlockErrorCode(const std::string& code) {
+  const std::string_view text(code);
+  using protocol::ErrorCode;
+  using protocol::ErrorCodeName;
+  if (text == ErrorCodeName(ErrorCode::UnlockWrongPassword)) {
+    return UnlockError::WrongPassword;
+  }
+  if (text == ErrorCodeName(ErrorCode::UnlockNotLocked)) {
+    return UnlockError::NotLocked;
+  }
+  if (text == ErrorCodeName(ErrorCode::UnlockUnavailable)) {
+    return UnlockError::Unavailable;
+  }
+  if (text == ErrorCodeName(ErrorCode::UnlockDisabled)) {
+    return UnlockError::Disabled;
+  }
+  if (text == ErrorCodeName(ErrorCode::CapabilityUnsupported) ||
+      text == ErrorCodeName(ErrorCode::VersionUnsupported)) {
+    return UnlockError::Unsupported;
+  }
+  return UnlockError::Failed;
+}
+
+}  // namespace
+
+UnlockClient::~UnlockClient() {
+  SecureZeroString(&pending_.password);
+}
+
+bool UnlockClient::Request(std::string password, std::uint32_t* out_seq) {
+  if (password.empty() || password.size() > kMaxPasswordBytes) {
+    SecureZeroString(&password);
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (has_pending_ || awaiting_reply_) {
+    SecureZeroString(&password);
+    return false;
+  }
+  pending_ = protocol::Unlock{};
+  pending_.action = protocol::ControlAction::Unlock;
+  pending_.seq = next_seq_++;
+  pending_.password = std::move(password);
+  SecureZeroString(&password);
+  has_pending_ = true;
+  awaiting_reply_ = false;
+  send_started_ = false;
+  pending_since_ms_ = 0;
+  if (out_seq != nullptr) {
+    *out_seq = pending_.seq;
+  }
+  return true;
+}
+
+bool UnlockClient::TakePending(protocol::Unlock* out, std::uint64_t now_ms) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!has_pending_) {
+    return false;
+  }
+  has_pending_ = false;
+  awaiting_reply_ = true;
+  pending_seq_ = pending_.seq;
+  if (!send_started_) {
+    pending_since_ms_ = now_ms;
+    send_started_ = true;
+  }
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::Unlock;
+    out->seq = pending_.seq;
+    out->password = std::move(pending_.password);
+  }
+  SecureZeroString(&pending_.password);
+  return true;
+}
+
+void UnlockClient::MarkPending(protocol::Unlock&& request) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_ = std::move(request);
+  SecureZeroString(&request.password);
+  pending_.action = protocol::ControlAction::Unlock;
+  pending_.seq = pending_seq_;
+  has_pending_ = true;
+  awaiting_reply_ = false;
+}
+
+bool UnlockClient::OnAck(const protocol::UnlockAck& ack) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_ || ack.seq != pending_seq_) {
+    return false;
+  }
+  awaiting_reply_ = false;
+  has_pending_ = false;
+  send_started_ = false;
+  pending_since_ms_ = 0;
+  SecureZeroString(&pending_.password);
+  pending_ = protocol::Unlock{};
+  state_.have_state = true;
+  state_.ok = ack.ok;
+  state_.seq = ack.seq;
+  state_.message = ack.message;
+  state_.error_code = ack.ok ? UnlockError::None : MapUnlockErrorCode(ack.error_code);
+  state_.pending = false;
+  return true;
+}
+
+bool UnlockClient::FailUnsupported(const std::string& message, protocol::UnlockAck* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_) {
+    return false;
+  }
+  awaiting_reply_ = false;
+  has_pending_ = false;
+  send_started_ = false;
+  pending_since_ms_ = 0;
+  SecureZeroString(&pending_.password);
+  pending_ = protocol::Unlock{};
+  state_.have_state = true;
+  state_.ok = false;
+  state_.error_code = UnlockError::Unsupported;
+  state_.message = message;
+  state_.seq = pending_seq_;
+  state_.pending = false;
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::Unlock;
+    out->seq = pending_seq_;
+    out->ok = false;
+    out->error_code =
+        std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+    out->message = message;
+  }
+  return true;
+}
+
+bool UnlockClient::ExpirePending(std::uint64_t now_ms) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if ((!awaiting_reply_ && !has_pending_) || !send_started_) {
+    return false;
+  }
+  if (now_ms < pending_since_ms_ || now_ms - pending_since_ms_ < kTimeoutMs) {
+    return false;
+  }
+  awaiting_reply_ = false;
+  has_pending_ = false;
+  send_started_ = false;
+  pending_since_ms_ = 0;
+  SecureZeroString(&pending_.password);
+  pending_ = protocol::Unlock{};
+  state_.pending = false;
+  return true;
+}
+
+void UnlockClient::Reset() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  SecureZeroString(&pending_.password);
+  pending_ = protocol::Unlock{};
+  has_pending_ = false;
+  awaiting_reply_ = false;
+  send_started_ = false;
+  pending_seq_ = 0;
+  next_seq_ = 1;
+  pending_since_ms_ = 0;
+  state_ = Snapshot{};
+}
+
+bool UnlockClient::HasAwaitingReply() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return awaiting_reply_;
+}
+
+UnlockClient::Snapshot UnlockClient::snapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Snapshot copy = state_;
+  copy.pending = awaiting_reply_ || has_pending_;
   return copy;
 }
 

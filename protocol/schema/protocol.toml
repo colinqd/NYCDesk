@@ -1239,7 +1239,7 @@ seq = { type = "u32", required = true, doc = "请求序号（客户端单调递�
 #   2) 不落盘（不写配置、不写临时文件、不进崩溃转储之外的任何持久位置）；
 #   3) 用完立刻清零（C++ 侧 ZeroizeString，Kotlin 侧 char[] 填充后丢弃）。
 # 传输安全由会话通道的 TLS 1.3 + pin 保证；明文会话通道在客户端侧被直接拒绝。
-password = { type = "string", required = true, doc = "远端口令（UTF-8；仅存在于内存，禁止记录/落盘）" }
+password = { type = "string", required = true, secret = true, doc = "远端口令（UTF-8；仅存在于内存，禁止记录/落盘）" }
 
 [session.unlock_ack]
 id = 21

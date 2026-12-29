@@ -87,6 +87,18 @@ const int nycdeskEventLockState = 19;
 /// 真实值一律取快照。
 const int nycdeskEventUnlockServiceState = 20;
 
+/// v1.36 远程解锁（unlock_ack 到达；新会话重置也走这条）。payload = 12 字节小端
+/// （int32 ok / int32 error_code / uint32 seq）；真实值一律取快照。
+const int nycdeskEventUnlockState = 21;
+
+const int nycdeskUnlockErrNone = 0;
+const int nycdeskUnlockErrUnsupported = 1;
+const int nycdeskUnlockErrWrongPassword = 2;
+const int nycdeskUnlockErrNotLocked = 3;
+const int nycdeskUnlockErrUnavailable = 4;
+const int nycdeskUnlockErrDisabled = 5;
+const int nycdeskUnlockErrFailed = 6;
+
 const int nycdeskUnlockServiceErrNone = 0;
 const int nycdeskUnlockServiceErrUnsupported = 1;
 const int nycdeskUnlockServiceErrFailed = 2;
@@ -589,6 +601,27 @@ final class NycdeskUnlockServiceStatus extends Struct {
   external int pending;
 }
 
+/// v1.36 远程解锁状态快照（`nycdesk_unlock_status` 的 out 参数）。
+final class NycdeskUnlockState extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int haveState;
+
+  @Int32()
+  external int ok;
+
+  @Int32()
+  external int errorCode;
+
+  @Uint32()
+  external int seq;
+
+  @Int32()
+  external int pending;
+}
+
 typedef _DisplaysNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskDisplayInfo>, Uint32, Pointer<Uint32>);
 typedef _DisplaysDart = int Function(
@@ -770,6 +803,12 @@ typedef _UnlockServiceStatusNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskUnlockServiceStatus>);
 typedef _UnlockServiceStatusDart = int Function(
     Pointer<Void>, Pointer<NycdeskUnlockServiceStatus>);
+typedef _UnlockSendNative = Int32 Function(
+    Pointer<Void>, Pointer<Uint8>, Uint32, Pointer<Uint32>);
+typedef _UnlockSendDart = int Function(
+    Pointer<Void>, Pointer<Uint8>, int, Pointer<Uint32>);
+typedef _UnlockStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskUnlockState>);
+typedef _UnlockStatusDart = int Function(Pointer<Void>, Pointer<NycdeskUnlockState>);
 
 typedef _VoidInstanceNative = Void Function(Pointer<Void>);
 typedef _VoidInstanceDart = void Function(Pointer<Void>);
@@ -1017,6 +1056,26 @@ class LockScreenStatusSnapshot {
   final int lockShareSeq;
 }
 
+/// v1.36 远程解锁状态快照（纯值）。
+///
+/// `haveState` = 本会话收到过 unlock_ack；`errorCode` 见 nycdeskUnlockErr*；
+/// `pending` = 请求已登记/已发出、在等 ack。快照绝不携带口令。
+class UnlockStatusSnapshot {
+  const UnlockStatusSnapshot({
+    this.haveState = false,
+    this.ok = false,
+    this.errorCode = nycdeskUnlockErrNone,
+    this.seq = 0,
+    this.pending = false,
+  });
+
+  final bool haveState;
+  final bool ok;
+  final int errorCode;
+  final int seq;
+  final bool pending;
+}
+
 /// v1.35 解锁服务状态快照（纯值）。
 ///
 /// `running` 是 SCM 真值（服务跑没跑）；`available` 是此刻能不能真的解锁（在跑 + 有
@@ -1117,6 +1176,40 @@ int audioStartWithBindings({
     final Pointer<Utf8> id = audioId.toNativeUtf8(allocator: arena);
     return start(instance, id, kbps);
   });
+}
+
+/// 远程解锁发送的唯一实现：把口令字节拷进 native 缓冲、调用 FFI，并在 finally 里
+/// **先清零再释放**（成功/失败/异常都不留明文）。不使用 `toNativeUtf8`：它分配的缓冲
+/// 无法在释放前清零。
+///
+/// 抽成独立函数是为了让单测注入 allocate/release，观察清零确实发生在释放之前；
+/// 生产路径只传 calloc。
+({int rc, int seq}) unlockSendWithBinding({
+  required int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Uint32>) bind,
+  required Pointer<Void> instance,
+  required Uint8List bytes,
+  Pointer<Uint8> Function(int size)? allocate,
+  void Function(Pointer<Uint8>)? release,
+}) {
+  final int len = bytes.length;
+  final Pointer<Uint8> Function(int size) alloc =
+      allocate ?? (int size) => calloc<Uint8>(size);
+  final Pointer<Uint8> native = alloc(len == 0 ? 1 : len);
+  final Pointer<Uint32> outSeq = calloc<Uint32>(1);
+  try {
+    if (len > 0) {
+      native.asTypedList(len).setAll(0, bytes);
+    }
+    final int rc = bind(instance, native, len, outSeq);
+    final int seq = rc == nycdeskOk ? outSeq.value : 0;
+    return (rc: rc, seq: seq);
+  } finally {
+    if (len > 0) {
+      native.asTypedList(len).fillRange(0, len, 0);
+    }
+    (release ?? calloc.free)(native);
+    calloc.free(outSeq);
+  }
 }
 
 /// 一层 Dart 类，方法名与 C 函数一一对应（去掉 `nycdesk_` 前缀）。
@@ -1251,6 +1344,11 @@ class NycdeskFfi {
   _Int32InstanceInt32Dart? _unlockServiceSet;
   _UnlockServiceStatusDart? _unlockServiceStatus;
   _CharPtrInstanceDart? _unlockServiceMessage;
+  // v1.36 远程解锁；老 DLL 没有这组导出 → null（界面不显示入口）。
+  _Int32InstanceDart? _unlockAvailable;
+  _UnlockSendDart? _unlockSend;
+  _UnlockStatusDart? _unlockStatus;
+  _CharPtrInstanceDart? _unlockMessage;
   late final _Int32InstanceInt32Dart _inputEnable;
   late final _VoidInstanceDart _inputReleaseAll;
   // v1.7 新增；缺失时降级为 unsupported（老 DLL 没有注入统计快照）。
@@ -1597,6 +1695,31 @@ class NycdeskFfi {
       _unlockServiceSet = null;
       _unlockServiceStatus = null;
       _unlockServiceMessage = null;
+    }
+    // v1.36 远程解锁（schema_rev 14）：单独一组 try —— 缺符号只让解锁入口消失，
+    // 不牵连锁屏/解锁服务/隐私屏。
+    _unlockAvailable = null;
+    _unlockSend = null;
+    _unlockStatus = null;
+    _unlockMessage = null;
+    try {
+      final _Int32InstanceDart available = _library.lookupFunction<_Int32InstanceNative,
+          _Int32InstanceDart>('nycdesk_unlock_available');
+      final _UnlockSendDart send = _library.lookupFunction<_UnlockSendNative,
+          _UnlockSendDart>('nycdesk_unlock_send');
+      final _UnlockStatusDart status = _library.lookupFunction<_UnlockStatusNative,
+          _UnlockStatusDart>('nycdesk_unlock_status');
+      final _CharPtrInstanceDart message = _library.lookupFunction<_CharPtrInstanceNative,
+          _CharPtrInstanceDart>('nycdesk_unlock_message');
+      _unlockAvailable = available;
+      _unlockSend = send;
+      _unlockStatus = status;
+      _unlockMessage = message;
+    } on Object {
+      _unlockAvailable = null;
+      _unlockSend = null;
+      _unlockStatus = null;
+      _unlockMessage = null;
     }
     // v1.30 扬声器 loopback（PR-2，NYCD-433）：**单独一组 try**（同一条教训）。
     // _ex 缺符号 = 老 DLL：绑定只显示麦克风设备，不显示「听扬声器」入口。
@@ -2522,6 +2645,51 @@ class NycdeskFfi {
 
   String unlockServiceMessage(Pointer<Void> instance) =>
       _readString(_unlockServiceMessage, instance);
+
+  /// 本 DLL 是否有远程解锁导出（v1.36）。false = 界面不显示解锁入口。
+  bool get supportsUnlock =>
+      _unlockAvailable != null &&
+      _unlockSend != null &&
+      _unlockStatus != null &&
+      _unlockMessage != null;
+
+  int unlockAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _unlockAvailable;
+    return bind == null ? 0 : bind(instance);
+  }
+
+  /// 发送一次远程解锁请求（只入队）。口令以 UTF-8 字节 + 显式长度传入（不是 C 字符串）；
+  /// 返回 (rc, seq)，seq 只在 rc == nycdeskOk 时有意义。
+  ({int rc, int seq}) unlockSend(Pointer<Void> instance, Uint8List bytes) {
+    final _UnlockSendDart? bind = _unlockSend;
+    if (bind == null) {
+      return (rc: nycdeskErrUnsupported, seq: 0);
+    }
+    return unlockSendWithBinding(bind: bind, instance: instance, bytes: bytes);
+  }
+
+  UnlockStatusSnapshot? unlockStatus(Pointer<Void> instance) {
+    final _UnlockStatusDart? bind = _unlockStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskUnlockState> out = arena<NycdeskUnlockState>();
+      out.ref.structSize = sizeOf<NycdeskUnlockState>();
+      if (bind(instance, out) != nycdeskOk) {
+        return null;
+      }
+      return UnlockStatusSnapshot(
+        haveState: out.ref.haveState != 0,
+        ok: out.ref.ok != 0,
+        errorCode: out.ref.errorCode,
+        seq: out.ref.seq,
+        pending: out.ref.pending != 0,
+      );
+    });
+  }
+
+  String unlockMessage(Pointer<Void> instance) => _readString(_unlockMessage, instance);
 
   /// 摄像头那块**独立**纹理。成功返回正 token；老 DLL 返回 unsupported。
   int cameraTextureCreate(Pointer<Void> instance, {required int width, required int height}) {
