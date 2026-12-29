@@ -92,7 +92,7 @@ HostSettingsResult LoadHostSettings(const std::string& path) {
   }
 
   // 自定义隐私画面（schema_rev 38）：两项都是可选字符串，缺省 = 未配置。
-  // 类型不符按「文件不可用」报，不静默忽略 —— 用户以为自定义画面生效了，实际还是默认文案。
+  // 类型不符按「文件不可用」报，不静默忽略 —— 用户以为自定义画面生效了，实际还是默认纯黑画面。
   const json::Value* privacy_text = document.Find("privacy_text");
   if (privacy_text != nullptr) {
     std::string_view value_text;

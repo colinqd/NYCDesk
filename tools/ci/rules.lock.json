@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "aeda27270ccb953f",
-          "value": 31488,
-          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
+          "digest": "c06f8d737725a27c",
+          "value": 31491,
+          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）：默认画面不画文字 + 测试逐像素断言纯黑；dup baseline 刷新（dup=31139 cap=31491 headroom=352）"
         },
         "abs_headroom": {
-          "digest": "72ba187b05e705de",
-          "value": 349,
-          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
+          "digest": "9a72c24f2fd76561",
+          "value": 352,
+          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）：默认画面不画文字 + 测试逐像素断言纯黑；dup baseline 刷新（dup=31139 cap=31491 headroom=352）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "a3a26cf5a72fb72c",
-          "value": "51373d18b82f15457ffad8eae361fa6e4d81844da7dfe14736bc3a20bf93915b",
-          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
+          "digest": "441219c9233b617e",
+          "value": "4c763e159c9b306d75a282920a07c8f4d9cd42e1982412b3a79ebff0331647af",
+          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）：默认画面不画文字 + 测试逐像素断言纯黑；dup baseline 刷新（dup=31139 cap=31491 headroom=352）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "2c03a7dd431e4043",
-          "value": 2099232,
-          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
+          "digest": "cb3dd1df28a0ede8",
+          "value": 2099370,
+          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）：默认画面不画文字 + 测试逐像素断言纯黑；dup baseline 刷新（dup=31139 cap=31491 headroom=352）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

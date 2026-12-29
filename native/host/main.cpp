@@ -205,7 +205,7 @@ void PrintUsage() {
       "  --settings-file <path> 自设配对码的保存位置（默认 %%LOCALAPPDATA%%\\NYCDesk\\host-settings.json）\n"
       "  --privacy-text <text>  自定义隐私屏文本（支持多行；仅本次运行覆盖设置文件里的 privacy_text）\n"
       "  --privacy-image <path> 自定义隐私屏图片（PNG/JPG 本地路径；仅本次运行覆盖 privacy_image；\n"
-      "                         有图片时优先于文本；加载失败回退默认文案并打一行日志）\n"
+      "                         有图片时优先于文本；加载失败保持纯黑并打一行日志）\n"
       "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n"
       "  --help                 显示本帮助\n");
 }
@@ -1348,7 +1348,7 @@ int RunMain(int argc, char** argv) {
   }
 
   // 设置文件读一次：自设配对码（信令模式）与自定义隐私画面（直连/信令都要）共用。
-  // 读失败不退出：配对码退回 CLI/随机码，隐私画面退回默认文案，但必须大声告警。
+  // 读失败不退出：配对码退回 CLI/随机码，隐私画面退回默认纯黑，但必须大声告警。
   const nycdesk::host::HostSettingsResult loaded_settings =
       nycdesk::host::LoadHostSettings(settings_target);
   if (loaded_settings.status == nycdesk::host::HostSettingsLoad::kUnreadable) {

@@ -959,8 +959,8 @@ const char* nycdesk_privacy_screen_message(NycdeskInstance* instance);
   （`seq` / `pending` / `input_blocked` 是尾部追加字段，旧调用方传旧 size 时不会被写）。
 - 自定义隐私画面（schema_rev 38，被控端本地配置）：`host-settings.json` 的 `privacy_text` /
   `privacy_image`（PNG/JPG 本地路径）或宿主 CLI `--privacy-text` / `--privacy-image` 覆盖；
-  有图片优先居中按比例绘制，无图片有文本绘制多行文本，都没有回退默认文案；图片加载失败
-  回退默认文案并打一行日志。只读本地文件，不做网络拉取。
+  有图片优先居中按比例绘制，无图片有文本绘制多行文本，都没有 = 默认纯黑（无文字）；图片加载失败
+  保持纯黑并打一行日志。只读本地文件，不做网络拉取。
 
 
 ---

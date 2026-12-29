@@ -23,21 +23,21 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/win_media` | 72 | 16336 |
+| `native/win_media` | 72 | 16329 |
 | `native/linux_media` | 53 | 8315 |
 | `apps/android/app/src/main` | 126 | 18464 |
 
-平台合计：**43115** 行。
+平台合计：**43108** 行。
 
-**复用率 = 125549 / (125549 + 43115) = 74.4%** → PASS（阈值 ≥ 60%）
+**复用率 = 125549 / (125549 + 43108) = 74.4%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 43115，分母可区分。
+> 判定依据：平台层 LOC = 43108，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：31139 / 2099232，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 31488 / 余量 349，input_digest `51373d18b82f`。
+重复 token：31139 / 2099370，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 31491 / 余量 352，input_digest `4c763e159c9b`。
 
-诊断口径（额外纳入 Python 工具链）：37629 / 2236429 token，**1.68%**。
+诊断口径（额外纳入 Python 工具链）：37629 / 2236567 token，**1.68%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -69,17 +69,17 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2186 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 86 | 12121 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 4 | 332 | 共享 |
-| `native/win_media` | 72 | 16336 | 平台 |
+| `native/win_media` | 72 | 16329 | 平台 |
 | `native/linux_media` | 53 | 8315 | 平台 |
 | `apps/android/app/src/main` | 126 | 18464 | 平台 |
 | `protocol` | 11 | 4410 | 工具/文档（不计入复用率） |
 | `tools` | 129 | 26271 | 工具/文档（不计入复用率） |
-| `tests` | 242 | 44837 | 工具/文档（不计入复用率） |
+| `tests` | 242 | 44864 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 15100 行）→ PASS。
 
-- `native/win_media` 16336 / 16750（目录登记） → PASS
+- `native/win_media` 16329 / 16750（目录登记） → PASS
 - `native/linux_media` 8315 / 15100（默认） → PASS
 - `apps/android/app/src/main` 18464 / 18520（目录登记） → PASS
 
@@ -90,6 +90,6 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | 复用率 | 74.4% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.48% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.68% | — | 观测项 |
-| 平台目录 LOC | 43115 | 各目录 ≤ 其预算（默认 15100） | PASS |
+| 平台目录 LOC | 43108 | 各目录 ≤ 其预算（默认 15100） | PASS |
 
 > 数字可由以下命令复现：`python tools/ci/metrics.py`（本文件即其输出）。

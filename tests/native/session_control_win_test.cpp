@@ -77,43 +77,77 @@ HWND FindOverlay() { return FindOverlayInProcess(); }
 // 为什么需要这一条：WDA_EXCLUDEFROMCAPTURE 生效之后，**任何**屏幕截图看到的都是
 // 排除掉遮罩的桌面 —— 也就是说「截一张图证明本机黑了」在原理上不可能。能证明的只有
 // 两件事：窗口覆盖整块屏且置顶（上面的断言），以及它自己画出来是全黑（这一条）。
-double OverlayMeanLuma(HWND hwnd) {
+//
+// 为什么要连同 max_luma / nonblack 一起量：只断言「均值 <= 8」分不出「纯黑」与
+// 「黑底上一行暗色提示文字」—— 旧实现画 RGB(96,96,96) 的提示语同样满足均值 <= 8，
+// 于是「去掉提示文字」在旧断言下是绿的。逐像素扫描才能把这两件事分开。
+struct OverlayPixels {
+  double mean_luma = -1.0;
+  double max_luma = -1.0;
+  std::size_t nonblack = 0;
+};
+
+OverlayPixels ReadOverlayPixels(HWND hwnd) {
+  OverlayPixels stats{};
   RECT rect{};
-  if (GetWindowRect(hwnd, &rect) == FALSE) return -1.0;
+  if (GetWindowRect(hwnd, &rect) == FALSE) return stats;
   const int width = rect.right - rect.left;
   const int height = rect.bottom - rect.top;
-  if (width <= 0 || height <= 0) return -1.0;
+  if (width <= 0 || height <= 0) return stats;
 
   HDC window_dc = GetWindowDC(hwnd);
-  if (window_dc == nullptr) return -1.0;
+  if (window_dc == nullptr) return stats;
   HDC memory_dc = CreateCompatibleDC(window_dc);
   HBITMAP bitmap = CreateCompatibleBitmap(window_dc, width, height);
   HGDIOBJ previous = SelectObject(memory_dc, bitmap);
   const BOOL printed = PrintWindow(hwnd, memory_dc, 0);
-
-  double luma = -1.0;
   if (printed != FALSE) {
     BITMAPINFO info = nycdesk::test_support::TopDownBgraInfo(width, height);
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
     if (GetDIBits(memory_dc, bitmap, 0, static_cast<UINT>(height), pixels.data(), &info,
                   DIB_RGB_COLORS) != 0) {
       double sum = 0.0;
+      double max_luma = 0.0;
       std::size_t count = 0;
-      for (std::size_t index = 0; index + 3 < pixels.size(); index += 4 * 97) {
-        const double b = pixels[index];
-        const double g = pixels[index + 1];
-        const double r = pixels[index + 2];
-        sum += 0.114 * b + 0.587 * g + 0.299 * r;
+      std::size_t nonblack = 0;
+      for (std::size_t index = 0; index + 3 < pixels.size(); index += 4) {
+        const std::uint8_t b = pixels[index];
+        const std::uint8_t g = pixels[index + 1];
+        const std::uint8_t r = pixels[index + 2];
+        const double luma = 0.114 * b + 0.587 * g + 0.299 * r;
+        sum += luma;
+        if (luma > max_luma) {
+          max_luma = luma;
+        }
+        if (b != 0 || g != 0 || r != 0) {
+          ++nonblack;
+        }
         ++count;
       }
-      luma = count == 0 ? -1.0 : sum / static_cast<double>(count);
+      if (count != 0) {
+        stats.mean_luma = sum / static_cast<double>(count);
+        stats.max_luma = max_luma;
+        stats.nonblack = nonblack;
+      }
     }
   }
   SelectObject(memory_dc, previous);
   DeleteObject(bitmap);
   DeleteDC(memory_dc);
   ReleaseDC(hwnd, window_dc);
-  return luma;
+  return stats;
+}
+
+// 纯黑 = 每个像素 RGB 全 0（均值、最大亮度、非黑像素数三条一起判）。
+// 任一像素不是纯黑（包括旧默认文案那行 RGB(96,96,96) 的字）都会让它变红。
+void ExpectPureBlack(HWND hwnd, const char* label) {
+  const OverlayPixels pixels = ReadOverlayPixels(hwnd);
+  std::printf("overlay_content_mean_luma=%.2f max=%.2f nonblack=%zu label=%s\n",
+              pixels.mean_luma, pixels.max_luma, pixels.nonblack, label);
+  EXPECT(pixels.mean_luma >= 0.0);
+  EXPECT(pixels.mean_luma == 0.0);
+  EXPECT(pixels.max_luma == 0.0);
+  EXPECT(pixels.nonblack == 0);
 }
 
 // ---- 当前会话锁状态的**独立**观测 ----
@@ -295,13 +329,8 @@ int main() {
     EXPECT((rect.right - rect.left) >= virtual_width);
     EXPECT((rect.bottom - rect.top) >= virtual_height);
 
-    // 窗口画出来必须是黑的：遮罩的用途就是「本机看不见内容」。
-    // 阈值取 8：纯黑是 0，抗锯齿的暗色文字会把采样均值推到 1~2，8 足够区分
-    // 「黑色遮罩」与「真实桌面」（实测桌面约 240）。
-    const double overlay_luma = OverlayMeanLuma(overlay);
-    std::printf("overlay_content_mean_luma=%.2f\n", overlay_luma);
-    EXPECT(overlay_luma >= 0.0);
-    EXPECT(overlay_luma <= 8.0);
+    // 默认画面必须是纯黑、无文字（用户 2026-12-29 口径：「隐私屏，屏幕上不需要任何提示」）。
+    ExpectPureBlack(overlay, "default");
 
     // 捕获排除位：后端说 Applied 就必须真设上了；说 Degraded 就必须没设上。
     // 这一条防的是「报成功但远端一样黑」——那是本功能唯一的假绿形态。
@@ -371,8 +400,14 @@ int main() {
     EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &shown)));
     const HWND text_overlay = FindOverlay();
     if (text_overlay != nullptr) {
-      const double luma = OverlayMeanLuma(text_overlay);
-      EXPECT(luma >= 0.0 && luma <= 8.0);
+      const OverlayPixels text_pixels = ReadOverlayPixels(text_overlay);
+      std::printf("overlay_text_mean_luma=%.2f max=%.2f nonblack=%zu\n", text_pixels.mean_luma,
+                  text_pixels.max_luma, text_pixels.nonblack);
+      // 自定义文本照旧绘制：均值仍落在暗色遮罩范围，同时必须有非黑像素
+      // （正对照：证明上面的「纯黑」判据看得见画出来的字）。
+      EXPECT(text_pixels.mean_luma >= 0.0 && text_pixels.mean_luma <= 8.0);
+      EXPECT(text_pixels.max_luma > 0.0);
+      EXPECT(text_pixels.nonblack > 0);
     }
 
     const std::string png_path = WriteTinyRedPng();
@@ -383,20 +418,19 @@ int main() {
     EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &shown)));
     const HWND image_overlay = FindOverlay();
     if (image_overlay != nullptr) {
-      const double luma = OverlayMeanLuma(image_overlay);
-      std::printf("overlay_image_mean_luma=%.2f\n", luma);
-      EXPECT(luma > 40.0);
+      const OverlayPixels image_pixels = ReadOverlayPixels(image_overlay);
+      std::printf("overlay_image_mean_luma=%.2f\n", image_pixels.mean_luma);
+      EXPECT(image_pixels.mean_luma > 40.0);
     }
 
-    // 加载失败：不存在的路径 → 回退默认文案（暗色），不崩。
+    // 加载失败：不存在的路径 → 保持纯黑（无文字），不崩。
     nycdesk::session::PrivacyScreenContent bad_content;
     bad_content.image_path = png_path + ".missing";
     control->SetPrivacyScreenContent(bad_content);
     EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &shown)));
     const HWND fallback_overlay = FindOverlay();
     if (fallback_overlay != nullptr) {
-      const double luma = OverlayMeanLuma(fallback_overlay);
-      EXPECT(luma >= 0.0 && luma <= 8.0);
+      ExpectPureBlack(fallback_overlay, "image_fallback");
     }
 
     control->SetPrivacyScreenContent(nycdesk::session::PrivacyScreenContent{});

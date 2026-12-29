@@ -201,8 +201,8 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 
 自定义隐私画面（被控端本地配置）：`host-settings.json` 的 `privacy_text` / `privacy_image`
 （PNG/JPG 本地路径），或宿主 CLI `--privacy-text` / `--privacy-image` 覆盖（仅本次运行）。
-有图片 → WIC 解码居中按比例缩放绘制；无图片有文本 → 绘制多行文本；都没有 → 默认文案
-「远程会话进行中 / Remote session in progress」；图片加载失败回退默认文案并打一行日志
+有图片 → WIC 解码居中按比例缩放绘制；无图片有文本 → 绘制多行文本；都没有 → 默认纯黑、
+不画任何文字；图片加载失败保持纯黑并打一行日志
 （`privacy_screen image_fallback path=… hr=…`）。只读本地文件，不做网络拉取。
 
 ## 6. 视频画质的可观测面
