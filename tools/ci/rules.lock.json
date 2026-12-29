@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "74bec9c17544836a",
-          "value": 31470,
-          "why": "NYCD-464 冗余清理（合入 integration #241 后）：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件，重算 dup 基线（30342/31470，headroom 1128，input bbf0234fc303）"
+          "digest": "2a368407f9680c74",
+          "value": 31683,
+          "why": "NYCD-465 锁屏远端（合并 NYCD-464 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新（dup=30548 cap=31683 headroom=1135）"
         },
         "abs_headroom": {
-          "digest": "94c47d91f1bebd7b",
-          "value": 1128,
-          "why": "NYCD-464 冗余清理（合入 integration #241 后）：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件，重算 dup 基线（30342/31470，headroom 1128，input bbf0234fc303）"
+          "digest": "d7008e68b135c3c7",
+          "value": 1135,
+          "why": "NYCD-465 锁屏远端（合并 NYCD-464 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新（dup=30548 cap=31683 headroom=1135）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "d9510a77485f3429",
-          "value": 30342,
-          "why": "NYCD-464 冗余清理（合入 integration #241 后）：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件，重算 dup 基线（30342/31470，headroom 1128，input bbf0234fc303）"
+          "digest": "72f87047ae38467b",
+          "value": 30548,
+          "why": "NYCD-465 锁屏远端（合并 NYCD-464 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新（dup=30548 cap=31683 headroom=1135）"
         },
         "files": {
-          "digest": "57fb0303e4a6845c",
-          "value": 1470,
-          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
+          "digest": "33bf4329c8460199",
+          "value": 1473,
+          "why": "NYCD-465 锁屏远端（合并 NYCD-464 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新（dup=30548 cap=31683 headroom=1135）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "e17adaa43d95587b",
-          "value": "bbf0234fc303e20bb3a82d84879a4e753c7896f15acec95ece8fdd8bbbd8569c",
-          "why": "NYCD-464 冗余清理（合入 integration #241 后）：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件，重算 dup 基线（30342/31470，headroom 1128，input bbf0234fc303）"
+          "digest": "84844f9f3eb3afac",
+          "value": "cbf14804109d6684068c36918412760b0e07acfa29e9cd86c6c3d84c27452b77",
+          "why": "NYCD-465 锁屏远端（合并 NYCD-464 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新（dup=30548 cap=31683 headroom=1135）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "dd98d64cd449952b",
-          "value": 2098022,
-          "why": "NYCD-464 冗余清理（合入 integration #241 后）：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件，重算 dup 基线（30342/31470，headroom 1128，input bbf0234fc303）"
+          "digest": "14311c94b8a08819",
+          "value": 2112210,
+          "why": "NYCD-465 锁屏远端（合并 NYCD-464 后）：FFI v1.34 4 导出 + peer_session/client_runner + Dart 控制器/UI/测试；dup baseline 刷新（dup=30548 cap=31683 headroom=1135）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
