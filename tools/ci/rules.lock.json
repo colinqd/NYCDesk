@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "5609cb5bad1efc6d",
-          "value": 31386,
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "aeda27270ccb953f",
+          "value": 31488,
+          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
         },
         "abs_headroom": {
-          "digest": "396f804443825586",
-          "value": 247,
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "72ba187b05e705de",
+          "value": 349,
+          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "files": {
-          "digest": "6b6803d3f23f64d0",
-          "value": 1468,
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "57fb0303e4a6845c",
+          "value": 1470,
+          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "49f23c997026db67",
-          "value": "f28e0de2e2946afae9b58fcb13e91ac8133932aaa96e1b6ea151fe84b565ebad",
-          "why": "NYCD-462 合入 integration（NYCD-461 死代码清理）后刷新 dup 基线并重签"
+          "digest": "a3a26cf5a72fb72c",
+          "value": "51373d18b82f15457ffad8eae361fa6e4d81844da7dfe14736bc3a20bf93915b",
+          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "da3b893d5777d1ad",
-          "value": 2092378,
-          "why": "NYCD-462 合入 integration（NYCD-461 死代码清理）后刷新 dup 基线并重签"
+          "digest": "2c03a7dd431e4043",
+          "value": 2099232,
+          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -424,9 +424,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "contract.schema_rev_max": {
-          "digest": "7a61b53701befdae",
-          "value": 37,
-          "why": "NYCD-446 rebase 到 #226 后：schema_rev_max 36→37（camera_state.occluded）；FFI v1.31；dup 基线刷新"
+          "digest": "aea92132c4cbeb26",
+          "value": 38,
+          "why": "NYCD-463 schema_rev 38（privacy_screen block_input/monitors + ack input_blocked）+ dup baseline 刷新"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

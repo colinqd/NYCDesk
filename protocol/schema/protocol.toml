@@ -376,6 +376,17 @@ protocol_version = 2
 #   "未知消息"分支并回 VERSION_UNSUPPORTED，会话继续；老被控端不发 file_channel，
 #   主控端按"没有独立通道"处理，退回 rev 21 的会话内文件族（行为逐字节不变）。
 #
+# schema_rev 38（隐私屏补强，NYCD-463）：session.privacy_screen 增加可选 bool `block_input`
+#   与可选 list<u32> `monitors`（预留）；session.privacy_screen_ack 增加可选 bool `input_blocked`。
+# 为什么 block_input 缺省 false：老主控端不发 → 老行为（只遮罩不禁键鼠）；新主控端默认发 true。
+#   只吞本地物理输入（无 LLKHF_INJECTED / LLMHF_INJECTED 标志），远程 SendInput 注入照常放行。
+# 为什么 monitors 只是预留：多显示器选择本批不实现，字段先占位，当前实现恒覆盖全部显示器；
+#   缺省/空 = 全部。老宿主忽略未知键，老主控端不发，行为不变。
+# 为什么 ack 加 input_blocked：钩子可能装不上（权限/策略/平台不支持），主控端必须知道**实际**
+#   是否禁用了本地键鼠，不能拿请求回显当事实。
+# 为什么不是破坏性变更：纯新增可选字段，不新增消息/枚举；老宿主忽略未知键，老主控端忽略
+#   未知键；新端编码会多写缺省字段（block_input=false / input_blocked=false），兼容。
+#
 # schema_rev 37（摄像头遮挡，NYCD-446）：session.camera_state 增加可选 bool `occluded`。
 # 为什么放在 camera_state 而不是新消息/新事件位：遮挡是摄像头这一路的状态，与
 #   starting/streaming/stopped/denied/error 同一条状态机；主控端已经在消费 camera_state
@@ -406,7 +417,7 @@ protocol_version = 2
 #   兼容性口径（443 ⑧）：**解码方向**逐字节不变（老对端发出的 audio_start/audio_list
 #   不带新键，新端按 Mic/Capture 解释）；**编码方向**新端会多写一个缺省字段
 #   （source=Mic / endpoint=Capture），老对端忽略未知键——兼容，但不是"逐字节不变"。
-schema_rev = "37"
+schema_rev = "38"
 generator_version = "1"
 
 [constants]
@@ -1129,6 +1140,12 @@ doc = "PRIVACY_SCREEN：显示/撤掉被控端的隐私遮罩（本机屏幕全�
 action = { type = "enum:ControlAction", required = true, doc = "恒为 PrivacyScreen：本消息的判别键" }
 seq = { type = "u32", required = true, doc = "请求序号（客户端单调递增；ack 原样回显）" }
 enabled = { type = "bool", required = true, doc = "true = 显示遮罩（本机屏幕变黑），false = 撤掉；同值重发必须幂等" }
+# schema_rev 38（NYCD-463）：true = 同时禁用被控端本地键鼠（只吞本地物理输入，远程注入照常）；
+# 缺省 false = 老行为（只遮罩）。与 enabled 同一条状态机：enabled=false 时一律撤钩子。
+block_input = { type = "bool", doc = "true = 同时禁用被控端本地键鼠（只吞本地物理输入，远程注入照常）；缺省 false = 老行为" }
+# schema_rev 38（NYCD-463）：预留字段——只遮这些显示器 id；缺省/空 = 全部。当前实现恒为全部
+# （多显示器选择本批只留接口不实现），字段为后续扩展预留。
+monitors = { type = "list<u32>", doc = "预留：只遮这些显示器 id；缺省/空 = 全部；当前实现恒为全部，字段为后续扩展预留" }
 
 [session.privacy_screen_ack]
 id = 18
@@ -1147,6 +1164,9 @@ enabled = { type = "bool", doc = "遮罩实际状态（失败时可能仍是原�
 # 不可用时，遮罩同样会盖住**我们的捕获**——远端看到的也是一片黑，功能等于没用。
 # 主控端据此显示「隐私屏（降级：远端也会黑）」，而不是假装成功。
 capture_excluded = { type = "bool", doc = "遮罩是否已从本进程捕获中排除；false = 降级（远端也会看到黑屏）" }
+# schema_rev 38（NYCD-463）：本地键鼠是否已被禁用（**实际**状态，钩子装没装上）。
+# 与 enabled 同一条纪律：回实际状态而不是回显请求。
+input_blocked = { type = "bool", doc = "本地键鼠是否已被禁用（实际状态；钩子装没装上）" }
 error_code = { type = "string", doc = "失败错误码（ErrorCode 名）；成功时缺省" }
 message = { type = "string", doc = "人类可读补充说明" }
 

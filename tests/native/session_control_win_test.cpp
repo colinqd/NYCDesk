@@ -36,6 +36,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "nycdesk/session/session_control.hpp"
@@ -162,17 +163,36 @@ bool ObserveAmbientLock(AmbientLock* ambient, const char** reason) {
   return false;
 }
 
-}  // namespace
-
-int main() {
-  auto* control = nycdesk::platform::WindowSessionControl();
-  EXPECT(control != nullptr);
-  // 前置守卫：拿到 nullptr 还继续往下走，第一次解引用就把用例崩成「崩溃」而不是
-  // 「哪条契约坏了」，整段锁状态断言也会被跳过 —— 那正是它此前一直假绿的原因。
-  if (control == nullptr) {
-    return win_test::Finish("session_control_win");
+// 16x9 纯红 PNG（77 字节）：WIC 解码后按比例铺满 16:9 屏幕，采样亮度应明显高于黑色遮罩。
+// 用例结束即删，不在用户机器上留文件。
+std::string WriteTinyRedPng() {
+  static const unsigned char kPng[] = {
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x09, 0x08, 0x02, 0x00, 0x00, 0x00, 0xb4,
+      0x48, 0x3b, 0x65, 0x00, 0x00, 0x00, 0x14, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8,
+      0xcf, 0xc0, 0x40, 0x12, 0x62, 0x18, 0xd5, 0x30, 0x28, 0x34, 0x00, 0x00, 0x24, 0x65, 0x8f,
+      0x71, 0x5b, 0x43, 0x47, 0xcf, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+      0x60, 0x82};
+  char temp[MAX_PATH] = {0};
+  const DWORD length = GetTempPathA(MAX_PATH, temp);
+  if (length == 0) {
+    return std::string();
   }
+  const std::string path = std::string(temp) + "nycdesk-privacy-test-" +
+                           std::to_string(static_cast<unsigned long>(GetCurrentProcessId())) +
+                           ".png";
+  FILE* file = nullptr;
+  if (fopen_s(&file, path.c_str(), "wb") != 0 || file == nullptr) {
+    return std::string();
+  }
+  const std::size_t written = fwrite(kPng, 1, sizeof(kPng), file);
+  fclose(file);
+  return written == sizeof(kPng) ? path : std::string();
+}
 
+// 会话锁状态观察（schema_rev 13）：返回 0 = 已对账，kSkipExitCode = 本机无法独立观测。
+// 单独抽出来是为了「锁状态判不出来」只跳过这一块，不连带跳过隐私屏断言。
+int CheckLockState(nycdesk::session::SessionControlBackend* control) {
   // ---- 会话锁状态观察（schema_rev 13） ----
   //
   // 这里同样**不调用 LockScreen()**（理由见文件头）：锁住跑用例的机器，用例自己就收不了尾。
@@ -235,9 +255,23 @@ int main() {
     EXPECT(reports.load() == before);
   }
 
+  return 0;
+}
+
+}  // namespace
+
+int main() {
+  auto* control = nycdesk::platform::WindowSessionControl();
+  EXPECT(control != nullptr);
+  // 前置守卫：拿到 nullptr 还继续往下走，第一次解引用就把用例崩成「崩溃」而不是
+  // 「哪条契约坏了」，整段锁状态断言也会被跳过 —— 那正是它此前一直假绿的原因。
+  if (control == nullptr) {
+    return win_test::Finish("session_control_win");
+  }
+
   // ---- 开启 ----
   nycdesk::session::PrivacyScreenResult result{};
-  const nycdesk::Status enabled = control->SetPrivacyScreen(true, &result);
+  const nycdesk::Status enabled = control->SetPrivacyScreen(true, false, &result);
   EXPECT(nycdesk::IsOk(enabled));
 
   const HWND overlay = FindOverlay();
@@ -281,14 +315,39 @@ int main() {
     }
   }
 
+  // ---- schema_rev 38：禁用本地键鼠（钩子装/撤） ----
+  // 装钩子会吞掉本机物理键鼠，所以装完立刻撤（只撤钩子，遮罩保留），不让测试进程
+  // 长时间挡住跑用例的人。钩子装没装上以 result.input_blocked 为准。
+  {
+    nycdesk::session::PrivacyScreenResult blocked{};
+    EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, true, &blocked)));
+    EXPECT(blocked.input_blocked);
+    nycdesk::session::PrivacyScreenResult unblocked{};
+    EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &unblocked)));
+    EXPECT(!unblocked.input_blocked);
+    if (overlay != nullptr) {
+      EXPECT(IsWindowVisible(overlay) != FALSE);
+    }
+    // 再装一次，然后 enabled=false（即使请求里还带 block_input=true）必须把钩子一起撤掉。
+    nycdesk::session::PrivacyScreenResult blocked_again{};
+    EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, true, &blocked_again)));
+    EXPECT(blocked_again.input_blocked);
+    nycdesk::session::PrivacyScreenResult off{};
+    EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(false, true, &off)));
+    EXPECT(!off.input_blocked);
+    if (overlay != nullptr) {
+      EXPECT(IsWindowVisible(overlay) == FALSE);
+    }
+  }
+
   // ---- 幂等：再开一次不该叠出第二个窗口，也不该失败 ----
   nycdesk::session::PrivacyScreenResult again{};
-  EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, &again)));
+  EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &again)));
   EXPECT(FindOverlayInProcess(overlay) == nullptr);
 
   // ---- 关闭 ----
   nycdesk::session::PrivacyScreenResult hidden{};
-  EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(false, &hidden)));
+  EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(false, false, &hidden)));
   const HWND after = FindOverlay();
   if (after != nullptr) {
     EXPECT(IsWindowVisible(after) == FALSE);
@@ -296,18 +355,68 @@ int main() {
 
   // ---- 关闭后再开一次：窗口复用，不重建（重建会让本机屏幕闪一下） ----
   nycdesk::session::PrivacyScreenResult reopened{};
-  EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, &reopened)));
+  EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &reopened)));
   const HWND same_window = FindOverlay();
   EXPECT(same_window == overlay);
   if (same_window != nullptr) {
     EXPECT(IsWindowVisible(same_window) != FALSE);
   }
+
+  // ---- schema_rev 38：自定义隐私画面（文本 / 图片 / 加载失败回退） ----
+  {
+    nycdesk::session::PrivacyScreenContent text_content;
+    text_content.text = "自定义隐私屏\nCustom privacy";
+    control->SetPrivacyScreenContent(text_content);
+    nycdesk::session::PrivacyScreenResult shown{};
+    EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &shown)));
+    const HWND text_overlay = FindOverlay();
+    if (text_overlay != nullptr) {
+      const double luma = OverlayMeanLuma(text_overlay);
+      EXPECT(luma >= 0.0 && luma <= 8.0);
+    }
+
+    const std::string png_path = WriteTinyRedPng();
+    EXPECT(!png_path.empty());
+    nycdesk::session::PrivacyScreenContent image_content;
+    image_content.image_path = png_path;
+    control->SetPrivacyScreenContent(image_content);
+    EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &shown)));
+    const HWND image_overlay = FindOverlay();
+    if (image_overlay != nullptr) {
+      const double luma = OverlayMeanLuma(image_overlay);
+      std::printf("overlay_image_mean_luma=%.2f\n", luma);
+      EXPECT(luma > 40.0);
+    }
+
+    // 加载失败：不存在的路径 → 回退默认文案（暗色），不崩。
+    nycdesk::session::PrivacyScreenContent bad_content;
+    bad_content.image_path = png_path + ".missing";
+    control->SetPrivacyScreenContent(bad_content);
+    EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(true, false, &shown)));
+    const HWND fallback_overlay = FindOverlay();
+    if (fallback_overlay != nullptr) {
+      const double luma = OverlayMeanLuma(fallback_overlay);
+      EXPECT(luma >= 0.0 && luma <= 8.0);
+    }
+
+    control->SetPrivacyScreenContent(nycdesk::session::PrivacyScreenContent{});
+    nycdesk::session::PrivacyScreenResult cleanup{};
+    EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(false, false, &cleanup)));
+    if (!png_path.empty()) {
+      DeleteFileA(png_path.c_str());
+    }
+  }
+
   // 用例收尾必须把遮罩撤掉：留在屏幕上的黑窗会盖住跑用例的人的工作站。
   nycdesk::session::PrivacyScreenResult cleanup{};
-  EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(false, &cleanup)));
+  EXPECT(nycdesk::IsOk(control->SetPrivacyScreen(false, false, &cleanup)));
   if (same_window != nullptr) {
     EXPECT(IsWindowVisible(same_window) == FALSE);
   }
 
-  return win_test::Finish("session_control_win");
+  const int lock_state = CheckLockState(control);
+  if (win_test::Failures() != 0) {
+    return win_test::Finish("session_control_win");
+  }
+  return lock_state == 0 ? win_test::Finish("session_control_win") : lock_state;
 }

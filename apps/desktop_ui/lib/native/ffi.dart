@@ -483,6 +483,10 @@ final class NycdeskPrivacyScreenStatus extends Struct {
 
   @Int32()
   external int pending;
+
+  /// v1.33：本地键鼠是否实际被禁用（以 ack 为准；钩子可能装不上）。
+  @Int32()
+  external int inputBlocked;
 }
 
 typedef _DisplaysNative = Int32 Function(
@@ -654,6 +658,8 @@ typedef _HostAudioStatusDart = int Function(Pointer<Void>, Pointer<NycdeskHostAu
 
 typedef _PrivacyScreenSetNative = Int32 Function(Pointer<Void>, Int32);
 typedef _PrivacyScreenSetDart = int Function(Pointer<Void>, int);
+typedef _PrivacyScreenSetExNative = Int32 Function(Pointer<Void>, Int32, Int32);
+typedef _PrivacyScreenSetExDart = int Function(Pointer<Void>, int, int);
 typedef _PrivacyScreenStatusNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskPrivacyScreenStatus>);
 typedef _PrivacyScreenStatusDart = int Function(
@@ -829,6 +835,7 @@ class PrivacyScreenStatusSnapshot {
     this.ok = false,
     this.enabled = false,
     this.captureExcluded = false,
+    this.inputBlocked = false,
     this.errorCode = nycdeskPrivacyErrNone,
     this.seq = 0,
     this.pending = false,
@@ -838,6 +845,9 @@ class PrivacyScreenStatusSnapshot {
   final bool ok;
   final bool enabled;
   final bool captureExcluded;
+
+  /// v1.33：本地键鼠是否实际被禁用（以 ack 为准，不是回显请求）。
+  final bool inputBlocked;
   final int errorCode;
   final int seq;
   final bool pending;
@@ -1028,6 +1038,8 @@ class NycdeskFfi {
   // v1.32 隐私屏；老 DLL 没有这组导出 → null（界面不显示入口）。
   _Int32InstanceDart? _privacyScreenAvailable;
   _PrivacyScreenSetDart? _privacyScreenSet;
+  // v1.33：带 block_input 的新导出；老 DLL 缺符号时退回老 set（block_input=false）。
+  _PrivacyScreenSetExDart? _privacyScreenSetEx;
   _PrivacyScreenStatusDart? _privacyScreenStatus;
   _CharPtrInstanceDart? _privacyScreenMessage;
   late final _Int32InstanceInt32Dart _inputEnable;
@@ -1291,6 +1303,7 @@ class NycdeskFfi {
     // 不牵连声音/静音/画面开关。
     _privacyScreenAvailable = null;
     _privacyScreenSet = null;
+    _privacyScreenSetEx = null;
     _privacyScreenStatus = null;
     _privacyScreenMessage = null;
     try {
@@ -1311,6 +1324,15 @@ class NycdeskFfi {
       _privacyScreenSet = null;
       _privacyScreenStatus = null;
       _privacyScreenMessage = null;
+    }
+    // v1.33：_ex 单独一组 try —— 老 DLL 缺符号只让「禁用本地键鼠」不可用，
+    // 隐私屏本身（老 set）照常工作。
+    _privacyScreenSetEx = null;
+    try {
+      _privacyScreenSetEx = _library.lookupFunction<_PrivacyScreenSetExNative,
+          _PrivacyScreenSetExDart>('nycdesk_privacy_screen_set_ex');
+    } on Object {
+      _privacyScreenSetEx = null;
     }
     // v1.30 扬声器 loopback（PR-2，NYCD-433）：**单独一组 try**（同一条教训）。
     // _ex 缺符号 = 老 DLL：绑定只显示麦克风设备，不显示「听扬声器」入口。
@@ -2074,13 +2096,27 @@ class NycdeskFfi {
       _privacyScreenStatus != null &&
       _privacyScreenMessage != null;
 
+  /// 本 DLL 是否支持「禁用本地键鼠」开关（v1.33 的 set_ex）。false = 老 DLL，
+  /// 界面应隐藏该开关或只发 blockInput=false。
+  bool get supportsPrivacyScreenInputBlock => _privacyScreenSetEx != null;
+
   int privacyScreenAvailable(Pointer<Void> instance) {
     final _Int32InstanceDart? bind = _privacyScreenAvailable;
     return bind == null ? 0 : bind(instance);
   }
 
   /// 请求开启/关闭被控端隐私屏（只入队）。返回 nycdeskOk = 已入队。
-  int privacyScreenSet(Pointer<Void> instance, {required bool enabled}) {
+  /// blockInput=true 需要 v1.33 的 set_ex；老 DLL 缺符号时返回 unsupported（不静默降级成
+  /// 不禁用键鼠 —— 用户要求了禁用，静默不执行比失败更糟）。
+  int privacyScreenSet(Pointer<Void> instance,
+      {required bool enabled, bool blockInput = false}) {
+    final _PrivacyScreenSetExDart? bindEx = _privacyScreenSetEx;
+    if (bindEx != null) {
+      return bindEx(instance, enabled ? 1 : 0, blockInput ? 1 : 0);
+    }
+    if (blockInput) {
+      return nycdeskErrUnsupported;
+    }
     final _PrivacyScreenSetDart? bind = _privacyScreenSet;
     if (bind == null) {
       return nycdeskErrUnsupported;
@@ -2104,6 +2140,7 @@ class NycdeskFfi {
         ok: out.ref.ok != 0,
         enabled: out.ref.enabled != 0,
         captureExcluded: out.ref.captureExcluded != 0,
+        inputBlocked: out.ref.inputBlocked != 0,
         errorCode: out.ref.errorCode,
         seq: out.ref.seq,
         pending: out.ref.pending != 0,

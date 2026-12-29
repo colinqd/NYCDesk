@@ -68,31 +68,59 @@ HostSettingsResult LoadHostSettings(const std::string& path) {
     }
   }
 
+  bool has_any_field = false;
   const json::Value* code = document.Find("pair_code");
-  if (code == nullptr) {
-    // 文件在、但没有这一项：等价于"没设过"。这不是损坏，也不该告警。
-    return result;
+  if (code != nullptr) {
+    std::string_view code_text;
+    if (!code->AsString(&code_text)) {
+      result.status = HostSettingsLoad::kUnreadable;
+      result.error = "设置文件里的 pair_code 不是字符串";
+      return result;
+    }
+    // 读进来就换成规范形式：文件是用户手写的（也可能被别的版本写过），保存一份
+    // "ABCD-1234" 与保存一份 "ABCD1234" 必须是同一件事，否则下一次比较要再规范化一次，
+    // 而漏掉的某一处就是"设上了、连不上"。
+    const PairCodeCheck check = ParsePairCode(code_text);
+    if (!check.ok()) {
+      result.status = HostSettingsLoad::kUnreadable;
+      // 带上具体原因（哪一位/哪个字符）：文件是用户手写的，只说"不是合法码"没法修。
+      result.error = "设置文件里的 pair_code 不合法：" + check.error;
+      return result;
+    }
+    result.settings.pair_code.assign(check.normalized);
+    has_any_field = true;
   }
-  std::string_view code_text;
-  if (!code->AsString(&code_text)) {
-    result.status = HostSettingsLoad::kUnreadable;
-    result.error = "设置文件里的 pair_code 不是字符串";
-    return result;
-  }
-  // 读进来就换成规范形式：文件是用户手写的（也可能被别的版本写过），保存一份
-  // "ABCD-1234" 与保存一份 "ABCD1234" 必须是同一件事，否则下一次比较要再规范化一次，
-  // 而漏掉的某一处就是"设上了、连不上"。
-  const PairCodeCheck check = ParsePairCode(code_text);
-  if (!check.ok()) {
-    result.status = HostSettingsLoad::kUnreadable;
-    // 带上具体原因（哪一位/哪个字符）：文件是用户手写的，只说"不是合法码"没法修。
-    result.error = "设置文件里的 pair_code 不合法：" + check.error;
-    return result;
-  }
-  const std::string& normalized = check.normalized;
 
+  // 自定义隐私画面（schema_rev 38）：两项都是可选字符串，缺省 = 未配置。
+  // 类型不符按「文件不可用」报，不静默忽略 —— 用户以为自定义画面生效了，实际还是默认文案。
+  const json::Value* privacy_text = document.Find("privacy_text");
+  if (privacy_text != nullptr) {
+    std::string_view value_text;
+    if (!privacy_text->AsString(&value_text)) {
+      result.status = HostSettingsLoad::kUnreadable;
+      result.error = "设置文件里的 privacy_text 不是字符串";
+      return result;
+    }
+    result.settings.privacy_text.assign(value_text);
+    has_any_field = true;
+  }
+  const json::Value* privacy_image = document.Find("privacy_image");
+  if (privacy_image != nullptr) {
+    std::string_view value_text;
+    if (!privacy_image->AsString(&value_text)) {
+      result.status = HostSettingsLoad::kUnreadable;
+      result.error = "设置文件里的 privacy_image 不是字符串";
+      return result;
+    }
+    result.settings.privacy_image.assign(value_text);
+    has_any_field = true;
+  }
+
+  // 文件在但一个字段都没有：等价于"没设过"。这不是损坏，也不该告警。
+  if (!has_any_field) {
+    return result;
+  }
   result.status = HostSettingsLoad::kLoaded;
-  result.settings.pair_code.assign(normalized);
   return result;
 }
 
@@ -102,11 +130,12 @@ Status SaveHostSettings(const std::string& path, const HostSettings& settings) {
   }
   // 空码不是"保存了一个空设置"，而是"没有自设码"；那种状态用 ClearHostSettings 表达。
   // 允许写空会让"文件在但没有码"与"用户清掉了码"变成两种难以区分的状态。
+  // 但自定义隐私画面（schema_rev 38）可以单独存在：只有三项全空才拒绝。
   //
   // 落盘一律用规范形式：调用方给的是 CLI 原样（可能带连字符/小写），文件里只存一份口径，
   // 下一次 LoadHostSettings 读到的就与上 wire 的值逐字节相同。
   const std::string code = NormalizePairCode(settings.pair_code);
-  if (code.empty()) {
+  if (code.empty() && settings.privacy_text.empty() && settings.privacy_image.empty()) {
     return Status::InvalidArgument;
   }
 
@@ -121,7 +150,15 @@ Status SaveHostSettings(const std::string& path, const HostSettings& settings) {
 
   json::Value document = json::Value::MakeObject();
   document.Set("version", json::Value::MakeU64(kSettingsVersion));
-  document.Set("pair_code", json::Value::MakeString(code));
+  if (!code.empty()) {
+    document.Set("pair_code", json::Value::MakeString(code));
+  }
+  if (!settings.privacy_text.empty()) {
+    document.Set("privacy_text", json::Value::MakeString(settings.privacy_text));
+  }
+  if (!settings.privacy_image.empty()) {
+    document.Set("privacy_image", json::Value::MakeString(settings.privacy_image));
+  }
   const std::string text = json::Write(document) + "\n";
   return crypto::WriteFileAtomically(path, text);
 }
@@ -129,6 +166,16 @@ Status SaveHostSettings(const std::string& path, const HostSettings& settings) {
 Status ClearHostSettings(const std::string& path) {
   if (path.empty()) {
     return Status::InvalidArgument;
+  }
+  // 只清自设配对码，不顺手删掉自定义隐私画面（schema_rev 38）：用户重置配对码时
+  // 不该把本地配好的遮罩文本/图片一起弄丢。文件里没有隐私画面时才整张删掉。
+  const HostSettingsResult loaded = LoadHostSettings(path);
+  if (loaded.status == HostSettingsLoad::kLoaded &&
+      (!loaded.settings.privacy_text.empty() || !loaded.settings.privacy_image.empty())) {
+    HostSettings kept;
+    kept.privacy_text = loaded.settings.privacy_text;
+    kept.privacy_image = loaded.settings.privacy_image;
+    return SaveHostSettings(path, kept);
   }
   std::error_code error;
   std::filesystem::remove(path, error);
