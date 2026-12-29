@@ -128,8 +128,10 @@ class ReconnectPairingGateway extends FakePairingGateway {
         ReconnectStep.live(SessionLiveState(sessionRunning: true)),
       ]);
 
-  /// 连上后断开、重连拨号挂起：第一次连接成功并置 live 为运行中，第二次返回 [pending]。
-  factory ReconnectPairingGateway.pendingReconnect(Completer<PairingResult> pending) {
+  /// 连上后断开、重连结果由 [second] 决定：第一次连接成功并置 live 为运行中。
+  factory ReconnectPairingGateway.connectThen(
+    Future<PairingResult> Function() second,
+  ) {
     final ReconnectPairingGateway gateway =
         ReconnectPairingGateway(<Future<PairingResult> Function()>[]);
     gateway.responses.addAll(<Future<PairingResult> Function()>[
@@ -137,10 +139,14 @@ class ReconnectPairingGateway extends FakePairingGateway {
         gateway.live.value = const SessionLiveState(sessionRunning: true);
         return PairingSuccess(sessionSummaryForTests());
       },
-      () => pending.future,
+      second,
     ]);
     return gateway;
   }
+
+  /// 连上后断开、重连拨号挂起：第二次返回 [pending]。
+  factory ReconnectPairingGateway.pendingReconnect(Completer<PairingResult> pending) =>
+      ReconnectPairingGateway.connectThen(() => pending.future);
 
   final ValueNotifier<SessionLiveState> live =
       ValueNotifier<SessionLiveState>(const SessionLiveState());

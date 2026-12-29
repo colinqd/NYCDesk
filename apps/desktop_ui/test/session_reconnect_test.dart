@@ -234,14 +234,7 @@ void main() {
 
   testWidgets('重连同步抛错：归 INTERNAL 不可重试，停止自动重连', (WidgetTester tester) async {
     final ReconnectPairingGateway gateway =
-        ReconnectPairingGateway(<Future<PairingResult> Function()>[]);
-    gateway.responses.addAll(<Future<PairingResult> Function()>[
-      () async {
-        gateway.live.value = const SessionLiveState(sessionRunning: true);
-        return PairingSuccess(sessionSummaryForTests());
-      },
-      () => throw StateError('通道错误'),
-    ]);
+        ReconnectPairingGateway.connectThen(() => throw StateError('通道错误'));
     final PairingController controller = _controller(gateway);
     addTearDown(controller.dispose);
 
