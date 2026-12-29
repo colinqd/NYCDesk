@@ -76,7 +76,7 @@
 
 ## PR
 
-- **PR**：见 GitHub `colinqd/nycdesk`（base **`integration`**，分支 `feat/nycd-463-privacy-screen-native`；本报告随分支提交，PR 号由线程汇报给 Captain）。
+- **PR #241**：https://github.com/colinqd/NYCDesk/pull/241（base **`integration`**，分支 `feat/nycd-463-privacy-screen-native`，代码提交 `096472c17d23656f747e09430fa3039c642f9f20`；本报告回填 PR 号后追加一次提交）。
 - 改动 49 个文件（含本报告、`reports/stage-b-metrics.md`、`tools/ci/dup_baseline.json`、`tools/ci/rules.lock.json`）。
 
 ## Needs
