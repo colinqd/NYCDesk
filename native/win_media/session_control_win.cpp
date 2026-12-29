@@ -58,9 +58,8 @@ std::mutex g_unlock_gate;
 
 constexpr wchar_t kOverlayClass[] = L"NYCDeskPrivacyOverlayWindow";
 constexpr wchar_t kOverlayTitle[] = L"NYCDesk 隐私屏";
-// 提示语写两行、字小、颜色暗：遮罩的用途是「不让旁人看见」，不是「摆一块提示牌」。
-// 这行字只是为了让机主回来时知道屏幕没坏。
-constexpr wchar_t kOverlayHint[] = L"远程会话进行中\nRemote session in progress";
+// 自定义文本的颜色：遮罩的用途是「不让旁人看见」，文字只在用户主动配置时出现，
+// 默认画面不画任何文字（用户口径：隐私屏屏幕上不需要任何提示）。
 constexpr COLORREF kOverlayText = RGB(96, 96, 96);
 // 遮罩线程上的自定义消息：低级钩子必须装在带消息循环的线程上（见 input_block_win.hpp）。
 constexpr UINT kMsgInstallInputBlock = WM_APP + 0x101;
@@ -110,7 +109,7 @@ void DrawOverlayText(HDC dc, const RECT& client, const std::wstring& text) {
   SelectObject(dc, previous);
 }
 
-// 图片加载失败：打一行日志（不静默），由调用方回退默认文案。
+// 图片加载失败：打一行日志（不静默），画面保持纯黑。
 void LogImageFailure(const std::wstring& path, HRESULT hr) {
   if (g_overlay.image_failure_logged.exchange(true)) {
     return;
@@ -122,7 +121,7 @@ void LogImageFailure(const std::wstring& path, HRESULT hr) {
 }
 
 // WIC 解码本地图片（PNG/JPG）并居中按比例缩放绘制。返回 false = 加载/解码失败
-// （调用方回退默认文案）。只读本地文件，不做网络拉取。
+// （画面保持纯黑）。只读本地文件，不做网络拉取。
 bool DrawPrivacyImage(HDC dc, const RECT& client, const std::wstring& path) {
   using Microsoft::WRL::ComPtr;
   ComPtr<IWICImagingFactory> factory;
@@ -214,17 +213,12 @@ void PaintOverlay(HWND hwnd) {
     image_path = g_overlay.content_image;
   }
   // 内容优先级：有图片 → WIC 解码居中按比例绘制；无图片有文本 → 绘制文本（支持多行）；
-  // 都没有 → 默认文案。图片加载失败回退默认文案（不是自定义文本），并打一行日志。
+  // 都没有 → 保持纯黑、不画任何文字（默认画面不是提示牌）。
+  // 图片加载失败保持纯黑（不是回退到自定义文本），失败日志由 DrawPrivacyImage 打。
   if (!image_path.empty()) {
-    if (DrawPrivacyImage(dc, client, image_path)) {
-      EndPaint(hwnd, &paint);
-      return;
-    }
-    DrawOverlayText(dc, client, kOverlayHint);
+    (void)DrawPrivacyImage(dc, client, image_path);
   } else if (!text.empty()) {
     DrawOverlayText(dc, client, text);
-  } else {
-    DrawOverlayText(dc, client, kOverlayHint);
   }
   EndPaint(hwnd, &paint);
 }

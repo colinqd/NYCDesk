@@ -233,7 +233,7 @@ class SessionControlBackend {
   virtual Status SetPrivacyScreen(bool enabled, bool block_input, PrivacyScreenResult* result) = 0;
 
   // 自定义隐私画面（被控端本地配置，schema_rev 38 的体验补强）：文本与图片路径（UTF-8）。
-  // 默认空实现 = 不支持自定义画面的平台继续用默认文案。只读本地文件，不做网络拉取。
+  // 默认空实现 = 不支持自定义画面的平台继续用默认纯黑画面。只读本地文件，不做网络拉取。
   virtual void SetPrivacyScreenContent(const PrivacyScreenContent& /*content*/) {}
 
   // 「本机会话被锁/被解锁」的观察通道（schema_rev 13）。

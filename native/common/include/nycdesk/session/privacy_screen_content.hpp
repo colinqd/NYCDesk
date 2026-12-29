@@ -3,7 +3,7 @@
 // 为什么这些判定在 common 而不是平台层：
 //   * 平台层（native/win_media）只允许 OS API 调用，坐标数学与「有图/有文本/默认」的
 //     选择属于业务判据；
-//   * 图片加载失败必须回退默认文案（不能静默留黑屏或留半张图），这条回退口径要能被
+//   * 图片加载失败必须回退默认画面（纯黑，不能留半张图），这条回退口径要能被
 //     单测钉住 —— 真机 WIC 失败路径不好造，纯函数可以。
 //
 // 内容来源（被控端本地配置，可信）：host-settings.json 的 privacy_text / privacy_image，
@@ -18,14 +18,14 @@
 namespace nycdesk {
 namespace session {
 
-// 被控端本地配置的隐私画面内容（UTF-8）。两者都空 = 默认文案。
+// 被控端本地配置的隐私画面内容（UTF-8）。两者都空 = 默认画面（纯黑、无文字）。
 struct PrivacyScreenContent {
   std::string text;
   std::string image_path;
 };
 
 enum class PrivacyScreenContentMode : std::uint8_t {
-  Default = 0,  // 现有默认文案「远程会话进行中 / Remote session in progress」
+  Default = 0,  // 默认纯黑画面（不画任何文字）
   Text = 1,     // 自定义文本（支持多行）
   Image = 2,    // 本地图片（PNG/JPG，WIC 解码居中按比例缩放）
 };
@@ -43,7 +43,7 @@ inline PrivacyScreenContentMode SelectPrivacyScreenContentMode(
   return PrivacyScreenContentMode::Default;
 }
 
-// 图片加载失败后的回退：默认文案（不是自定义文本）—— 任务口径「加载失败回退默认文案」。
+// 图片加载失败后的回退：默认画面（纯黑，不是自定义文本）。
 // 单独一个函数是为了让平台层与单测引用同一条口径，不各自写死 Default。
 inline PrivacyScreenContentMode FallbackPrivacyScreenContentMode() noexcept {
   return PrivacyScreenContentMode::Default;
