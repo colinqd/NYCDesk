@@ -24,6 +24,7 @@ import 'package:flutter/material.dart';
 import '../../native/ffi.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
+import 'privacy_screen_controller.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
 import '../theme/desktop_theme.dart';
@@ -189,6 +190,7 @@ class ControlPanel extends StatefulWidget {
     this.clipboard,
     this.audio,
     this.hostAudio,
+    this.privacyScreen,
     this.media,
     this.onToggleLane,
     this.mediaEnabled = false,
@@ -243,6 +245,9 @@ class ControlPanel extends StatefulWidget {
 
   /// 被控端外放静音（远端静音，不是关本端播放）。null = 本版本没有静音通道。
   final HostAudioController? hostAudio;
+
+  /// 隐私屏（v1.32，schema_rev 12）。null = 本版本没有这条通道，整块不显示。
+  final PrivacyScreenController? privacyScreen;
 
   /// 五条通道的本地状态（远程桌面 / 声音 / 摄像头 / 静音）：Android 会话控制页那一张
   /// 「通道」卡在桌面上的对应物。null = 这个网关没有媒体通道（测试/模拟会话）。
@@ -362,6 +367,10 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildTextSection(theme),
                               const SizedBox(height: 10),
                               _buildChannels(theme),
+                              if (widget.privacyScreen != null) ...<Widget>[
+                                const SizedBox(height: 10),
+                                _buildRemoteControl(theme),
+                              ],
                               if (widget.transfer != null) ...<Widget>[
                                 const SizedBox(height: 10),
                                 _buildTransfer(),
@@ -837,6 +846,61 @@ class _ControlPanelState extends State<ControlPanel> {
             },
           ),
       ],
+    );
+  }
+
+  /// 远程控制：隐私屏（v1.32）。动作入口在常驻工具条（与声音/静音同一条 D2 纪律），
+  /// 面板这里只放读数与失败原因 —— 同一件事在界面上只有一个按钮。
+  Widget _buildRemoteControl(ThemeData theme) {
+    final PrivacyScreenController? privacy = widget.privacyScreen;
+    if (privacy == null) {
+      return const SizedBox.shrink();
+    }
+    return ListenableBuilder(
+      listenable: privacy,
+      builder: (BuildContext context, Widget? _) {
+        final String? message = privacy.message;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              '远程控制',
+              key: const Key('controlPanelRemoteControl'),
+              style: theme.textTheme.labelLarge,
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: <Widget>[
+                Icon(
+                  privacy.degraded ? Icons.visibility_off : Icons.privacy_tip_outlined,
+                  size: 16,
+                  color: privacy.on
+                      ? (privacy.degraded ? const Color(0xFFF59E0B) : kSuccess)
+                      : privacy.available
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.outline,
+                ),
+                const SizedBox(width: 6),
+                const Text('隐私屏'),
+              ],
+            ),
+            Text(
+              privacy.statusText,
+              key: const Key('controlPanelPrivacyStatus'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 11,
+                color: privacy.on ? kOkText : theme.colorScheme.outline,
+              ),
+            ),
+            if (message != null && message.isNotEmpty)
+              Text(
+                message,
+                key: const Key('controlPanelPrivacyMessage'),
+                style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
+              ),
+          ],
+        );
+      },
     );
   }
 

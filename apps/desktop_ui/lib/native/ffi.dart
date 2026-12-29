@@ -69,6 +69,14 @@ const int nycdeskEventHostAudioState = 14;
 /// payload = 4 字节小端 remote_seq；真实值一律取快照。
 const int nycdeskEventClipboardState = 16;
 
+/// v1.32 隐私屏状态变化（privacy_screen_ack 到达）。payload = 12 字节小端
+/// （int32 ok / enabled / capture_excluded）；真实值一律取快照。
+const int nycdeskEventPrivacyScreenState = 17;
+
+const int nycdeskPrivacyErrNone = 0;
+const int nycdeskPrivacyErrUnsupported = 1;
+const int nycdeskPrivacyErrFailed = 2;
+
 const int nycdeskAudioStateOff = 0;
 const int nycdeskAudioStateStarting = 1;
 const int nycdeskAudioStateStreaming = 2;
@@ -450,6 +458,33 @@ final class NycdeskHostAudioStatus extends Struct {
   external int errorCode;
 }
 
+/// v1.32 隐私屏状态快照（`nycdesk_privacy_screen_status` 的 out 参数）。
+final class NycdeskPrivacyScreenStatus extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int haveState;
+
+  @Int32()
+  external int ok;
+
+  @Int32()
+  external int enabled;
+
+  @Int32()
+  external int captureExcluded;
+
+  @Int32()
+  external int errorCode;
+
+  @Uint32()
+  external int seq;
+
+  @Int32()
+  external int pending;
+}
+
 typedef _DisplaysNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskDisplayInfo>, Uint32, Pointer<Uint32>);
 typedef _DisplaysDart = int Function(
@@ -619,6 +654,13 @@ typedef _HostAudioSetMuteDart = int Function(Pointer<Void>, int);
 typedef _HostAudioStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskHostAudioStatus>);
 typedef _HostAudioStatusDart = int Function(Pointer<Void>, Pointer<NycdeskHostAudioStatus>);
 
+typedef _PrivacyScreenSetNative = Int32 Function(Pointer<Void>, Int32);
+typedef _PrivacyScreenSetDart = int Function(Pointer<Void>, int);
+typedef _PrivacyScreenStatusNative = Int32 Function(
+    Pointer<Void>, Pointer<NycdeskPrivacyScreenStatus>);
+typedef _PrivacyScreenStatusDart = int Function(
+    Pointer<Void>, Pointer<NycdeskPrivacyScreenStatus>);
+
 typedef _VoidInstanceNative = Void Function(Pointer<Void>);
 typedef _VoidInstanceDart = void Function(Pointer<Void>);
 
@@ -780,6 +822,27 @@ class HostAudioStatusSnapshot {
   final bool ok;
   final bool muted;
   final int errorCode;
+}
+
+/// v1.32 隐私屏状态快照（纯值）。`enabled && !captureExcluded` = 降级（远端也会黑）。
+class PrivacyScreenStatusSnapshot {
+  const PrivacyScreenStatusSnapshot({
+    this.haveState = false,
+    this.ok = false,
+    this.enabled = false,
+    this.captureExcluded = false,
+    this.errorCode = nycdeskPrivacyErrNone,
+    this.seq = 0,
+    this.pending = false,
+  });
+
+  final bool haveState;
+  final bool ok;
+  final bool enabled;
+  final bool captureExcluded;
+  final int errorCode;
+  final int seq;
+  final bool pending;
 }
 
 /// 注入统计（Q1）：被控端 `session.input_stats` 的快照。
@@ -964,6 +1027,11 @@ class NycdeskFfi {
   _HostAudioSetMuteDart? _hostAudioSetMute;
   _HostAudioStatusDart? _hostAudioStatus;
   _CharPtrInstanceDart? _hostAudioMessage;
+  // v1.32 隐私屏；老 DLL 没有这组导出 → null（界面不显示入口）。
+  _Int32InstanceDart? _privacyScreenAvailable;
+  _PrivacyScreenSetDart? _privacyScreenSet;
+  _PrivacyScreenStatusDart? _privacyScreenStatus;
+  _CharPtrInstanceDart? _privacyScreenMessage;
   late final _Int32InstanceInt32Dart _inputEnable;
   late final _VoidInstanceDart _inputReleaseAll;
   // v1.7 新增；缺失时降级为 unsupported（老 DLL 没有注入统计快照）。
@@ -1220,6 +1288,31 @@ class NycdeskFfi {
       _hostAudioSetMute = null;
       _hostAudioStatus = null;
       _hostAudioMessage = null;
+    }
+    // v1.32 隐私屏（schema_rev 12）：**单独一组 try** —— 缺符号只让隐私屏入口消失，
+    // 不牵连声音/静音/画面开关。
+    _privacyScreenAvailable = null;
+    _privacyScreenSet = null;
+    _privacyScreenStatus = null;
+    _privacyScreenMessage = null;
+    try {
+      final _Int32InstanceDart available = _library.lookupFunction<_Int32InstanceNative,
+          _Int32InstanceDart>('nycdesk_privacy_screen_available');
+      final _PrivacyScreenSetDart set = _library.lookupFunction<_PrivacyScreenSetNative,
+          _PrivacyScreenSetDart>('nycdesk_privacy_screen_set');
+      final _PrivacyScreenStatusDart status = _library.lookupFunction<
+          _PrivacyScreenStatusNative, _PrivacyScreenStatusDart>('nycdesk_privacy_screen_status');
+      final _CharPtrInstanceDart message = _library.lookupFunction<_CharPtrInstanceNative,
+          _CharPtrInstanceDart>('nycdesk_privacy_screen_message');
+      _privacyScreenAvailable = available;
+      _privacyScreenSet = set;
+      _privacyScreenStatus = status;
+      _privacyScreenMessage = message;
+    } on Object {
+      _privacyScreenAvailable = null;
+      _privacyScreenSet = null;
+      _privacyScreenStatus = null;
+      _privacyScreenMessage = null;
     }
     // v1.30 扬声器 loopback（PR-2，NYCD-433）：**单独一组 try**（同一条教训）。
     // _ex 缺符号 = 老 DLL：绑定只显示麦克风设备，不显示「听扬声器」入口。
@@ -1975,6 +2068,53 @@ class NycdeskFfi {
   }
 
   String hostAudioMessage(Pointer<Void> instance) => _readString(_hostAudioMessage, instance);
+
+  /// 本 DLL 是否有隐私屏导出（v1.32）。false = 界面不显示隐私屏入口。
+  bool get supportsPrivacyScreen =>
+      _privacyScreenAvailable != null &&
+      _privacyScreenSet != null &&
+      _privacyScreenStatus != null &&
+      _privacyScreenMessage != null;
+
+  int privacyScreenAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _privacyScreenAvailable;
+    return bind == null ? 0 : bind(instance);
+  }
+
+  /// 请求开启/关闭被控端隐私屏（只入队）。返回 nycdeskOk = 已入队。
+  int privacyScreenSet(Pointer<Void> instance, {required bool enabled}) {
+    final _PrivacyScreenSetDart? bind = _privacyScreenSet;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, enabled ? 1 : 0);
+  }
+
+  PrivacyScreenStatusSnapshot? privacyScreenStatus(Pointer<Void> instance) {
+    final _PrivacyScreenStatusDart? bind = _privacyScreenStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskPrivacyScreenStatus> out = arena<NycdeskPrivacyScreenStatus>();
+      out.ref.structSize = sizeOf<NycdeskPrivacyScreenStatus>();
+      if (bind(instance, out) != nycdeskOk) {
+        return null;
+      }
+      return PrivacyScreenStatusSnapshot(
+        haveState: out.ref.haveState != 0,
+        ok: out.ref.ok != 0,
+        enabled: out.ref.enabled != 0,
+        captureExcluded: out.ref.captureExcluded != 0,
+        errorCode: out.ref.errorCode,
+        seq: out.ref.seq,
+        pending: out.ref.pending != 0,
+      );
+    });
+  }
+
+  String privacyScreenMessage(Pointer<Void> instance) =>
+      _readString(_privacyScreenMessage, instance);
 
   /// 摄像头那块**独立**纹理。成功返回正 token；老 DLL 返回 unsupported。
   int cameraTextureCreate(Pointer<Void> instance, {required int width, required int height}) {

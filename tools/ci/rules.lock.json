@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "80366355751796cf",
-          "value": 31263,
-          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
+          "digest": "5609cb5bad1efc6d",
+          "value": 31386,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "abs_headroom": {
-          "digest": "8ede6b26343305e0",
-          "value": 337,
-          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
+          "digest": "396f804443825586",
+          "value": 247,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "e3dd5e597aeba3db",
-          "value": 30926,
-          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
+          "digest": "d1ca3d0c12d3cd7f",
+          "value": 31139,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "files": {
-          "digest": "4a12e183a11f0e64",
-          "value": 1465,
-          "why": "批3-键盘（NYCD-457）二轮：直连 IME 加固/缓冲⌫⏎本地编辑/配对码留存（DirectCodeStore），dup_baseline 随代码重签"
+          "digest": "6b6803d3f23f64d0",
+          "value": 1468,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "8d4210105863981f",
-          "value": "6ae9f9686a7bc9ea1a7a4bf2bfb135cdea412a7b58de167190e45e804d5dcac2",
-          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
+          "digest": "b80ddd54264963c1",
+          "value": "5224b7e806bc4c24c6290c106607a780aa75c60f33ddd669f05a5cecaec9cfeb",
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "13ae518ebcfa994e",
-          "value": 2084176,
-          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
+          "digest": "cfb5fe3aece494b0",
+          "value": 2092397,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

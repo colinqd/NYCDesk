@@ -63,7 +63,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.31.0";
+constexpr char kVersionString[] = "1.32.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -127,6 +127,13 @@ int32_t FfiHostAudioError(const std::string& code) {
     return NYCDESK_HOST_AUDIO_ERR_FAILED;
   }
   return code.empty() ? NYCDESK_HOST_AUDIO_ERR_NONE : NYCDESK_HOST_AUDIO_ERR_FAILED;
+}
+
+int32_t FfiPrivacyError(const std::string& code) {
+  if (code == "CAPABILITY_UNSUPPORTED" || code == "VERSION_UNSUPPORTED") {
+    return NYCDESK_PRIVACY_ERR_UNSUPPORTED;
+  }
+  return code.empty() ? NYCDESK_PRIVACY_ERR_NONE : NYCDESK_PRIVACY_ERR_FAILED;
 }
 
 }  // namespace
@@ -254,6 +261,18 @@ struct State {
   std::string host_audio_message;
   std::array<std::uint8_t, 8> audio_state_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
   std::array<std::uint8_t, 8> host_audio_state_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
+
+  // v1.32 隐私屏（schema_rev 12）：请求通道 + 最近一次 ack 快照。
+  std::shared_ptr<nycdesk::session::PrivacyScreenClient> privacy_screen{nullptr};
+  int32_t privacy_have_state{0};
+  int32_t privacy_ok{0};
+  int32_t privacy_enabled{0};
+  int32_t privacy_capture_excluded{0};
+  int32_t privacy_error{NYCDESK_PRIVACY_ERR_NONE};
+  std::uint32_t privacy_seq{0};
+  int32_t privacy_pending{0};
+  std::string privacy_message;
+  std::array<std::uint8_t, 12> privacy_state_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 
   // v1.21 信令诊断（NYCD-178）：这次会话经没经服务器、服务端 pin 校验过没有、
   // lookup 用了多久、最终走的通道。写方是会话线程（解析完一次写一次），读方是 UI 线程。
@@ -651,6 +670,10 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
         std::make_shared<nycdesk::session::HostAudioControl>();
     config.audio_control = audio_control;
     config.host_audio_control = host_audio_control;
+    // v1.32 隐私屏：请求通道挂在常驻会话上。初始没有待发请求 —— 遮罩是用户按按钮才发生的事。
+    std::shared_ptr<nycdesk::session::PrivacyScreenClient> privacy_screen =
+        std::make_shared<nycdesk::session::PrivacyScreenClient>();
+    config.privacy_screen_control = privacy_screen;
     {
       std::lock_guard<std::mutex> lock(state->mutex);
       if (state->audio_playback == nullptr) {
@@ -692,6 +715,16 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->host_audio_muted = 0;
     state->host_audio_error = NYCDESK_HOST_AUDIO_ERR_NONE;
     state->host_audio_message.clear();
+    state->privacy_screen = std::move(privacy_screen);
+    // 新一轮会话：上一轮的隐私屏状态不能残留（宿主在会话结束时已经撤掉遮罩）。
+    state->privacy_have_state = 0;
+    state->privacy_ok = 0;
+    state->privacy_enabled = 0;
+    state->privacy_capture_excluded = 0;
+    state->privacy_error = NYCDESK_PRIVACY_ERR_NONE;
+    state->privacy_seq = 0;
+    state->privacy_pending = 0;
+    state->privacy_message.clear();
   } else {
     // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -701,6 +734,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->audio_control.reset();
     state->host_audio_control.reset();
     state->video_enable_control.reset();
+    state->privacy_screen.reset();
     state->selected_display = 0;
   }
   if (code != nullptr) {
@@ -836,6 +870,41 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     EmitEvent(owner, NYCDESK_EVENT_HOST_AUDIO_STATE, owner->host_audio_state_payload.data(),
               static_cast<std::uint32_t>(owner->host_audio_state_payload.size()));
+  };
+
+  // 隐私屏的实际状态（v1.32）：以 PrivacyScreenClient 的快照为唯一真相。降级
+  // （enabled=1, capture_excluded=0）必须原样交给界面，不能折叠成成功或失败。
+  config.on_privacy_screen_ack = [weak_state](const nycdesk::protocol::PrivacyScreenAck&) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t ok = 0;
+    int32_t enabled = 0;
+    int32_t capture_excluded = 0;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      const nycdesk::session::PrivacyScreenClient::Snapshot snapshot =
+          owner->privacy_screen != nullptr ? owner->privacy_screen->snapshot()
+                                           : nycdesk::session::PrivacyScreenClient::Snapshot{};
+      owner->privacy_have_state = snapshot.have_state ? 1 : 0;
+      owner->privacy_ok = snapshot.ok ? 1 : 0;
+      owner->privacy_enabled = snapshot.enabled ? 1 : 0;
+      owner->privacy_capture_excluded = snapshot.capture_excluded ? 1 : 0;
+      owner->privacy_error = FfiPrivacyError(snapshot.error_code);
+      owner->privacy_seq = snapshot.seq;
+      owner->privacy_pending = snapshot.pending ? 1 : 0;
+      owner->privacy_message = snapshot.message;
+      ok = owner->privacy_ok;
+      enabled = owner->privacy_enabled;
+      capture_excluded = owner->privacy_capture_excluded;
+      std::memcpy(owner->privacy_state_payload.data(), &ok, sizeof(ok));
+      std::memcpy(owner->privacy_state_payload.data() + sizeof(ok), &enabled, sizeof(enabled));
+      std::memcpy(owner->privacy_state_payload.data() + sizeof(ok) + sizeof(enabled),
+                  &capture_excluded, sizeof(capture_excluded));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_PRIVACY_SCREEN_STATE, owner->privacy_state_payload.data(),
+              static_cast<std::uint32_t>(owner->privacy_state_payload.size()));
   };
 
   // 摄像头帧：走**摄像头那块**纹理。没有纹理（界面还没建）就只计数 —— 这与桌面帧
@@ -3070,6 +3139,92 @@ const char* nycdesk_host_audio_message(NycdeskInstance* instance) {
     std::lock_guard<std::mutex> lock(state->mutex);
     thread_local std::string buffer;
     buffer = state->host_audio_message;
+    return buffer.c_str();
+  } catch (...) {
+    return "";
+  }
+}
+
+int32_t nycdesk_privacy_screen_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return (state->privacy_screen != nullptr && state->session_running.load()) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_privacy_screen_set(NycdeskInstance* instance, int32_t enabled) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::PrivacyScreenClient> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->privacy_screen;
+      if (control == nullptr) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有隐私屏通道（需要常驻会话）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      // ★ 这里**不**改 enabled/ok 字段：真实状态只能由 privacy_screen_ack 回来。
+    }
+    control->Request(enabled != 0);
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_privacy_screen_status(NycdeskInstance* instance,
+                                      NycdeskPrivacyScreenStatus* out) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskPrivacyScreenStatus, error_code) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    out->have_state = state->privacy_have_state;
+    out->ok = state->privacy_ok;
+    out->enabled = state->privacy_enabled;
+    out->capture_excluded = state->privacy_capture_excluded;
+    out->error_code = state->privacy_error;
+    if (reported >= offsetof(NycdeskPrivacyScreenStatus, seq) + sizeof(std::uint32_t)) {
+      out->seq = state->privacy_seq;
+    }
+    if (reported >= offsetof(NycdeskPrivacyScreenStatus, pending) + sizeof(std::int32_t)) {
+      out->pending = state->privacy_pending;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+const char* nycdesk_privacy_screen_message(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    thread_local std::string buffer;
+    buffer = state->privacy_message;
     return buffer.c_str();
   } catch (...) {
     return "";

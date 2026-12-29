@@ -28,6 +28,7 @@
 #include "nycdesk/session/cursor_client.hpp"
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/session_budget.hpp"
+#include "nycdesk/session/session_control.hpp"
 #include "nycdesk/session/video_enable_control.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -519,6 +520,10 @@ struct ClientConfig {
   media::AudioPlaybackBackend* audio_playback{nullptr};
   std::shared_ptr<AudioControl> audio_control;
   std::shared_ptr<HostAudioControl> host_audio_control;
+  // 隐私屏（schema_rev 12，v1.32）：主控端请求通道 + ack 回调。留空时 CLI/一次性会话
+  // 行为逐字节不变。
+  std::shared_ptr<PrivacyScreenClient> privacy_screen_control;
+  std::function<void(const protocol::PrivacyScreenAck&)> on_privacy_screen_ack;
   // 画面开关（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关。
   // 留空时（CLI/一次性会话）行为逐字节不变 —— 画面跟着会话走，没有独立开关。
   std::shared_ptr<VideoEnableControl> video_enable_control;
