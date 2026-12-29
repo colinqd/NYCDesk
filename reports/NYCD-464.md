@@ -80,7 +80,7 @@
 
 ## PR
 
-- https://github.com/colinqd/NYCDesk/pull/（待填，base=`integration`；分支 `chore/nycd-464-redundant-cleanup`，基于 `origin/main` `735b9bf85`）
+- https://github.com/colinqd/NYCDesk/pull/242 （base=`integration`；分支 `chore/nycd-464-redundant-cleanup`，基于 `origin/main` `735b9bf85`；代码/基线提交 `13786c733`，报告提交 `ebcee6cb2` 之后追加本行）
 
 ## Needs
 
