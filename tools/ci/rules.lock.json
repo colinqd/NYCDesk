@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "5609cb5bad1efc6d",
-          "value": 31386,
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "336359ac5677c6d0",
+          "value": 31368,
+          "why": "NYCD-464 冗余清理：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件后刷新 dup 基线（30342/31368，headroom 1026，input 8d7d68b19748）"
         },
         "abs_headroom": {
-          "digest": "396f804443825586",
-          "value": 247,
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "582c0168ba17eac4",
+          "value": 1026,
+          "why": "NYCD-464 冗余清理：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件后刷新 dup 基线（30342/31368，headroom 1026，input 8d7d68b19748）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "d1ca3d0c12d3cd7f",
-          "value": 31139,
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "d9510a77485f3429",
+          "value": 30342,
+          "why": "NYCD-464 冗余清理：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件后刷新 dup 基线（30342/31368，headroom 1026，input 8d7d68b19748）"
         },
         "files": {
           "digest": "6b6803d3f23f64d0",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "49f23c997026db67",
-          "value": "f28e0de2e2946afae9b58fcb13e91ac8133932aaa96e1b6ea151fe84b565ebad",
-          "why": "NYCD-462 合入 integration（NYCD-461 死代码清理）后刷新 dup 基线并重签"
+          "digest": "d20ae63fb9776565",
+          "value": "8d7d68b197481beb40871f7de9e8a0bad8e6d61026f0a22079e4cfefaad3deb8",
+          "why": "NYCD-464 冗余清理：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件后刷新 dup 基线（30342/31368，headroom 1026，input 8d7d68b19748）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "da3b893d5777d1ad",
-          "value": 2092378,
-          "why": "NYCD-462 合入 integration（NYCD-461 死代码清理）后刷新 dup 基线并重签"
+          "digest": "25d948d23edca16f",
+          "value": 2091168,
+          "why": "NYCD-464 冗余清理：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件后刷新 dup 基线（30342/31368，headroom 1026，input 8d7d68b19748）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
