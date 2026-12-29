@@ -1506,3 +1506,64 @@ TEST(protocol_codec_session_control_roundtrip) {
     CHECK(!DecodeLockState(R"({"action":"LockState","seq":1,"state":"Sleeping"})", &bad_state));
   }
 }
+
+// schema_rev 38：privacy_screen 的 block_input / monitors 与 ack 的 input_blocked。
+// 老对端（不带新键）必须按默认值解码；新端编码必须写出 bool 字段（判别/兼容口径）。
+TEST(protocol_codec_privacy_screen_rev38_fields) {
+  using namespace nycdesk::protocol;
+  PrivacyScreen request;
+  request.action = ControlAction::PrivacyScreen;
+  request.seq = 9;
+  request.enabled = true;
+  request.block_input = true;
+  request.monitors = {1, 3};
+  const std::string wire = EncodePrivacyScreen(request);
+  CHECK(wire.find("\"block_input\":true") != std::string::npos);
+  CHECK(wire.find("\"monitors\":[1,3]") != std::string::npos);
+  PrivacyScreen decoded{};
+  CHECK(DecodePrivacyScreen(wire, &decoded));
+  CHECK(decoded.block_input);
+  CHECK_EQ(decoded.monitors.size(), std::size_t{2});
+  CHECK_EQ(decoded.monitors[0], 1U);
+  CHECK_EQ(decoded.monitors[1], 3U);
+
+  // 老主控端（rev ≤ 37）的线上形态：没有 block_input / monitors 键 → 默认 false / 空。
+  PrivacyScreen legacy{};
+  CHECK(DecodePrivacyScreen(R"({"action":"PrivacyScreen","seq":1,"enabled":true})", &legacy));
+  CHECK(!legacy.block_input);
+  CHECK(legacy.monitors.empty());
+
+  // 新端编码缺省值：block_input=false 仍落键（bool 不省略），monitors 空表落 []。
+  PrivacyScreen defaults;
+  defaults.action = ControlAction::PrivacyScreen;
+  defaults.seq = 2;
+  defaults.enabled = false;
+  const std::string default_wire = EncodePrivacyScreen(defaults);
+  CHECK(default_wire.find("\"block_input\":false") != std::string::npos);
+  CHECK(default_wire.find("\"monitors\":[]") != std::string::npos);
+
+  // ack 的 input_blocked：往返 + 老形态缺键按 false。
+  PrivacyScreenAck ack;
+  ack.action = ControlAction::PrivacyScreen;
+  ack.seq = 9;
+  ack.ok = true;
+  ack.enabled = true;
+  ack.capture_excluded = true;
+  ack.input_blocked = true;
+  const std::string ack_wire = EncodePrivacyScreenAck(ack);
+  CHECK(ack_wire.find("\"input_blocked\":true") != std::string::npos);
+  PrivacyScreenAck ack_decoded{};
+  CHECK(DecodePrivacyScreenAck(ack_wire, &ack_decoded));
+  CHECK(ack_decoded.input_blocked);
+  PrivacyScreenAck legacy_ack{};
+  CHECK(DecodePrivacyScreenAck(
+      R"({"action":"PrivacyScreen","seq":1,"ok":true,"enabled":true,"capture_excluded":true})",
+      &legacy_ack));
+  CHECK(!legacy_ack.input_blocked);
+
+  // 未知键忽略（向前兼容）：带未来字段的 JSON 仍能解码。
+  PrivacyScreen future{};
+  CHECK(DecodePrivacyScreen(
+      R"({"action":"PrivacyScreen","seq":1,"enabled":true,"future_field":123})", &future));
+  CHECK(future.enabled);
+}

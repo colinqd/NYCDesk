@@ -1987,10 +1987,12 @@ Status RunHost(const HostConfig& config) {
   session.SetPrivacyScreenHandler(
       [&config, &privacy_control](const protocol::PrivacyScreen& request,
                                   protocol::PrivacyScreenAck* ack) {
-        const PrivacyScreenControl::Update update = privacy_control.Set(request.enabled);
+        const PrivacyScreenControl::Update update =
+            privacy_control.Set(request.enabled, request.block_input);
         ack->ok = update.ok;
         ack->enabled = update.enabled;
         ack->capture_excluded = update.capture_excluded;
+        ack->input_blocked = update.input_blocked;
         if (!update.ok) {
           ack->error_code = config.session_control == nullptr
                                 ? std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported))
@@ -1999,11 +2001,14 @@ Status RunHost(const HostConfig& config) {
                              ? "this host has no session-control backend"
                              : "privacy screen could not be applied";
         }
+        // 审计行（schema_rev 38）：block_input=请求值、input_blocked=实际钩子状态。
+        // 两者分开才能事后分清「没要求禁键鼠」与「要求了但钩子没装上」。
         std::printf(
-            "privacy_screen requested enabled=%d ok=%d applied=%d capture_excluded=%d outcome=%s err=%u\n",
+            "privacy_screen requested enabled=%d ok=%d applied=%d capture_excluded=%d outcome=%s err=%u block_input=%d input_blocked=%d\n",
             request.enabled ? 1 : 0, update.ok ? 1 : 0, update.enabled ? 1 : 0,
             update.capture_excluded ? 1 : 0, PrivacyScreenOutcomeName(update.outcome),
-            static_cast<unsigned>(update.os_error));
+            static_cast<unsigned>(update.os_error), update.block_input ? 1 : 0,
+            update.input_blocked ? 1 : 0);
         std::fflush(stdout);
       });
 
@@ -2145,9 +2150,11 @@ Status RunHost(const HostConfig& config) {
   struct PrivacyRevertOnExit {
     PrivacyScreenControl* control{nullptr};
     ~PrivacyRevertOnExit() {
-      if (control != nullptr && control->active()) {
+      // 遮罩与本地键鼠钩子同一 RAII：任一还在就必须收掉（只撤遮罩不撤钩子会把用户
+      // 锁在键鼠禁用态里）。Shutdown 内部一次 SetPrivacyScreen(false, false) 收两者。
+      if (control != nullptr && (control->active() || control->input_blocked())) {
         control->Shutdown();
-        std::printf("privacy_screen session_end reverted=1\n");
+        std::printf("privacy_screen session_end reverted=1 input_blocked=0\n");
         std::fflush(stdout);
       }
     }

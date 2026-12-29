@@ -590,6 +590,23 @@ def _emit_decode_value(field_type: str, node: str, target: str, out: list[str], 
             out.append(_fail(inner + "  ", "数组元素必须是字符串"))
             out.append(f"{inner}}}")
             out.append(f"{inner}{target}.push_back(std::string({text}));")
+        elif elem_kind == "scalar" and elem_arg in _CODEC_GETTER:
+            # 数值/布尔标量列表（schema_rev 38 的 privacy_screen.monitors 是 list<u32>）：
+            # 与单个标量同一条取值口径，类型不符/越界一律失败，不静默取 0。
+            if elem_arg == "f32":
+                number = namer.next("number")
+                out.append(f"{inner}double {number} = 0.0;")
+                out.append(f"{inner}if (!{element}->AsDouble(&{number})) {{")
+                out.append(_fail(inner + "  ", "数组元素 f32 取值失败（类型不符 / 越界）"))
+                out.append(f"{inner}}}")
+                out.append(f"{inner}{target}.push_back(static_cast<float>({number}));")
+            else:
+                item = namer.next("item")
+                out.append(f"{inner}{model.cpp_type(elem_arg)} {item}{{}};")
+                out.append(f"{inner}if (!{element}->{_CODEC_GETTER[elem_arg]}(&{item})) {{")
+                out.append(_fail(inner + "  ", f"数组元素 {elem_arg} 取值失败（类型不符 / 越界）"))
+                out.append(f"{inner}}}")
+                out.append(f"{inner}{target}.push_back({item});")
         elif elem_kind == "enum":
             text = namer.next("text")
             item = namer.next("item")
