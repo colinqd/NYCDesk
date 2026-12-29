@@ -225,6 +225,30 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 不画任何文字；图片加载失败保持纯黑并打一行日志
 （`privacy_screen image_fallback path=… hr=…`）。只读本地文件，不做网络拉取。
 
+## 5.8 解锁服务（schema_rev 14，NYCD-469）
+
+`session.unlock_service_get`(22) / `session.unlock_service_set`(23) / `session.unlock_service_state`(24)
+是主控端查询 / 启停被控端远程解锁服务（Windows SYSTEM 服务 `NYCDeskInput`）的协议族，
+schema_rev 14 起就有，宿主（`host_runner.cpp` 的 `SetUnlockServiceHandler` →
+`session_control_win.cpp` 的 `QueryUnlockService` / `SetUnlockServiceEnabled`）与 Android 主控端
+早已实现；NYCD-469 补的是桌面主控端入口（FFI v1.35 + `peer_session` + `client_runner` + Dart）。
+
+* `unlock_service_state` 的 `running` 是 SCM 真值（服务跑没跑），`available` 是此刻能不能真的
+  解锁（在跑 + 有交互会话），两者必须分开：服务在跑但无交互会话时下一步是「去被控端登录」，
+  服务停了下一步是「去启动服务」。`reason` 是 SCM 的人类可读说明，**绝不含口令/密钥/管道名**。
+* `get` 与 `set` 共用同一条回包（`seq` 原样回显，主控端在会话内单调分配）；同一时刻只允许
+  一个在途请求。**set 失败时回包仍是 SCM 真值**（例如权限不足时 `running` 保持原状态、`reason`
+  写明需要管理员权限）—— 界面不得乐观置位，也不得回滚成请求前的旧值。
+* `set` 会启停被控端 SYSTEM 服务，属于高影响操作：桌面主控端在面板「被控端解锁服务」开关上
+  二次确认后才发请求，文案写明「被控端（对方机器）…不是本机设置」，与设置页本机的
+  `UnlockServiceControl`（「接受远程解锁请求」，走本机 ctl 子进程）区分开，两者不共用状态。
+* 桌面主控端在打开控制面板时发 `get` 查真值（可点刷新按钮重查）；按 `seq` 丢弃迟到/重复状态
+  （新会话的 FFI 重置事件把水位清零）。`set` 失败按 `reason` 分类提示（权限不足 /
+  AccessDenied、未安装、超时、版本不支持）。
+* 协议里没有 `ok` / `error_code`：FFI 快照的 `error_code` 只区分
+  `NONE` / `UNSUPPORTED`（老被控端 `VERSION_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED`）/
+  `FAILED`（请求目标与回包 `running` 不一致，即 set 未达到目标）。
+
 ## 6. 视频画质的可观测面
 
 从 `schema_rev 21`（历史引入）起 `session.stats` 追加了脏块指标（`dirty_block_count`、`dirty_area_ratio`、

@@ -10,6 +10,7 @@ import 'package:nycdesk_desktop_ui/native/ffi.dart'
     show
         LockScreenStatusSnapshot,
         NycdeskFfi,
+        UnlockServiceStatusSnapshot,
         audioStartWithBindings,
         clampedOutputLength,
         nycdeskErrUnsupported,
@@ -20,9 +21,11 @@ import 'package:nycdesk_desktop_ui/native/ffi.dart'
         nycdeskEventFrameReady,
         nycdeskEventLockScreenState,
         nycdeskEventLockState,
+        nycdeskEventUnlockServiceState,
         nycdeskLockShareFailed,
         nycdeskLockShareReasonServiceBusy,
-        nycdeskOk;
+        nycdeskOk,
+        nycdeskUnlockServiceErrFailed;
 
 /// 只记录调用的假 [NycdeskFfi]：不加载 DLL，验证 dispose 顺序与事件守卫。
 class _FakeFfi implements NycdeskFfi {
@@ -31,6 +34,8 @@ class _FakeFfi implements NycdeskFfi {
   int destroyCalls = 0;
   LockScreenStatusSnapshot? lockScreenSnapshot;
   String lockScreenText = '';
+  UnlockServiceStatusSnapshot? unlockServiceSnapshot;
+  String unlockServiceText = '';
   @override
   bool supportsManifestVerify = false;
 
@@ -54,6 +59,12 @@ class _FakeFfi implements NycdeskFfi {
     }
     if (name == #lockScreenMessage) {
       return lockScreenText;
+    }
+    if (name == #unlockServiceStatus) {
+      return unlockServiceSnapshot;
+    }
+    if (name == #unlockServiceMessage) {
+      return unlockServiceText;
     }
     if (name == #destroy) {
       destroyCalls++;
@@ -164,6 +175,38 @@ void main() {
     expect(nycdeskEventFrameFailed, defines['NYCDESK_EVENT_FRAME_FAILED']);
     expect(nycdeskEventLockScreenState, defines['NYCDESK_EVENT_LOCK_SCREEN_STATE']);
     expect(nycdeskEventLockState, defines['NYCDESK_EVENT_LOCK_STATE']);
+    expect(nycdeskEventUnlockServiceState, defines['NYCDESK_EVENT_UNLOCK_SERVICE_STATE']);
+  });
+
+  test('解锁服务事件 20：真实值取快照，进 unlockServiceStateEvents', () async {
+    final _FakeFfi ffi = _FakeFfi();
+    final FfiDesktopNative native = FfiDesktopNative.forTesting(ffi);
+    final List<UnlockServiceStateEvent> events = <UnlockServiceStateEvent>[];
+    final StreamSubscription<UnlockServiceStateEvent> sub =
+        native.unlockServiceStateEvents.listen(events.add);
+    ffi.unlockServiceSnapshot = const UnlockServiceStatusSnapshot(
+      haveState: true,
+      running: true,
+      available: false,
+      errorCode: nycdeskUnlockServiceErrFailed,
+      seq: 4,
+      pending: false,
+    );
+    ffi.unlockServiceText = '远程解锁服务在运行，但当前没有交互会话（无人登录）';
+
+    native.debugOnNativeEvent(nycdeskEventUnlockServiceState);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(events, hasLength(1));
+    expect(events.single.snapshot.haveState, isTrue);
+    expect(events.single.snapshot.running, isTrue);
+    expect(events.single.snapshot.available, isFalse);
+    expect(events.single.snapshot.errorCode, nycdeskUnlockServiceErrFailed);
+    expect(events.single.snapshot.seq, 4);
+    expect(events.single.message, contains('没有交互会话'));
+
+    await sub.cancel();
+    native.dispose();
   });
 
   test('锁屏事件 18/19：真实值取快照，分别进 lockScreenStateEvents 与 lockStateEvents', () async {
@@ -307,6 +350,7 @@ void main() {
       native.hostAudioStateEvents.listen(null, onDone: () => done.add('hostAudio')),
       native.lockScreenStateEvents.listen(null, onDone: () => done.add('lockScreen')),
       native.lockStateEvents.listen(null, onDone: () => done.add('lockState')),
+      native.unlockServiceStateEvents.listen(null, onDone: () => done.add('unlockService')),
     ];
 
     native.dispose();
@@ -326,6 +370,7 @@ void main() {
       'hostAudio',
       'lockScreen',
       'lockState',
+      'unlockService',
     });
     expect(native.isAvailable, isFalse);
     expect(ffi.destroyCalls, 1);

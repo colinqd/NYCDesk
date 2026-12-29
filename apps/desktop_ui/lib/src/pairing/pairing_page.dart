@@ -136,6 +136,7 @@ class PairingPage extends StatefulWidget {
     this.hostAudioChannel,
     this.privacyScreenChannel,
     this.lockScreenChannel,
+    this.unlockServiceChannel,
     this.fullscreen,
   });
 
@@ -163,6 +164,9 @@ class PairingPage extends StatefulWidget {
 
   /// 锁屏远端通道（v1.34，schema_rev 12/13/32），透传给会话页。
   final LockScreenChannel? lockScreenChannel;
+
+  /// 被控端解锁服务通道（v1.35，schema_rev 14），透传给会话页。
+  final UnlockServiceChannel? unlockServiceChannel;
 
   /// D3（NYCD-450）：会话页全屏/窗口切换能力；null = 不提供入口（测试/旧环境）。
   final SessionFullscreen? fullscreen;
@@ -1063,6 +1067,7 @@ class _PairingPageState extends State<PairingPage> {
             hostAudioChannel: widget.hostAudioChannel,
             privacyScreenChannel: widget.privacyScreenChannel,
             lockScreenChannel: widget.lockScreenChannel,
+            unlockServiceChannel: widget.unlockServiceChannel,
             live: _controller.live,
             onDisconnect: _controller.disconnect,
             reconnecting: _controller.reconnecting,

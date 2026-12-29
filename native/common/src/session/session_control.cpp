@@ -378,5 +378,114 @@ LockScreenClient::Snapshot LockScreenClient::snapshot() const {
   return copy;
 }
 
+bool UnlockServiceClient::RequestGet() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (pending_ || awaiting_reply_) {
+    return false;
+  }
+  pending_ = true;
+  pending_set_ = false;
+  pending_enabled_ = false;
+  return true;
+}
+
+bool UnlockServiceClient::RequestSet(bool enabled) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (pending_ || awaiting_reply_) {
+    return false;
+  }
+  pending_ = true;
+  pending_set_ = true;
+  pending_enabled_ = enabled;
+  return true;
+}
+
+bool UnlockServiceClient::TakePending(protocol::UnlockServiceGet* get_out,
+                                      protocol::UnlockServiceSet* set_out, bool* is_set) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!pending_) {
+    return false;
+  }
+  pending_ = false;
+  awaiting_reply_ = true;
+  pending_seq_ = next_seq_++;
+  if (is_set != nullptr) {
+    *is_set = pending_set_;
+  }
+  if (pending_set_) {
+    if (set_out != nullptr) {
+      set_out->action = protocol::ControlAction::UnlockServiceSet;
+      set_out->seq = pending_seq_;
+      set_out->enabled = pending_enabled_;
+    }
+  } else if (get_out != nullptr) {
+    get_out->action = protocol::ControlAction::UnlockServiceGet;
+    get_out->seq = pending_seq_;
+  }
+  return true;
+}
+
+void UnlockServiceClient::MarkPending() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_ = true;
+  // 没发出去就不算「在等回包」：否则一条无关的 VERSION_UNSUPPORTED 会被记到这次请求上。
+  awaiting_reply_ = false;
+}
+
+void UnlockServiceClient::OnState(const protocol::UnlockServiceState& state) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_ || state.seq != pending_seq_) {
+    return;
+  }
+  awaiting_reply_ = false;
+  state_.have_state = true;
+  state_.running = state.running;
+  state_.available = state.available;
+  state_.message = state.reason;
+  state_.seq = state.seq;
+  state_.pending = false;
+  // 回包永远是 SCM 真值；set 没达到目标状态时只标一个错，running / available 照回包
+  // 显示 —— 既不乐观置位，也不回滚成请求前的旧值。
+  if (pending_set_ && state.running != pending_enabled_) {
+    state_.error_code = "SET_FAILED";
+  } else {
+    state_.error_code.clear();
+  }
+}
+
+bool UnlockServiceClient::FailUnsupported(const std::string& message,
+                                          protocol::UnlockServiceState* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_) {
+    return false;
+  }
+  awaiting_reply_ = false;
+  state_.have_state = true;
+  state_.error_code = "CAPABILITY_UNSUPPORTED";
+  state_.message = message;
+  state_.seq = pending_seq_;
+  state_.pending = false;
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::UnlockServiceState;
+    out->seq = pending_seq_;
+    out->running = state_.running;
+    out->available = state_.available;
+    out->reason = message;
+  }
+  return true;
+}
+
+bool UnlockServiceClient::HasAwaitingReply() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return awaiting_reply_;
+}
+
+UnlockServiceClient::Snapshot UnlockServiceClient::snapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Snapshot copy = state_;
+  copy.pending = awaiting_reply_ || pending_;
+  return copy;
+}
+
 }  // namespace session
 }  // namespace nycdesk
