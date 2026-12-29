@@ -1411,6 +1411,112 @@ TEST(peer_session_privacy_screen_client_round_trip_reports_effective_state) {
   CHECK_EQ(client.unsupported_messages(), static_cast<std::uint64_t>(0));
 }
 
+// 锁屏主控端入口（v1.34）：client.SendLockScreen → host handler → ack → client handler。
+// 判据用「请求 seq=7，ack 回 ok=true 且带 lock_error=0」：证明回包走的是 ack 分支，
+// 而不是被当成未知消息回 VERSION_UNSUPPORTED。
+TEST(peer_session_lock_screen_client_round_trip_reports_ack) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  int handled = 0;
+  host.SetLockScreenHandler([&handled](const protocol::LockScreen& request,
+                                       protocol::LockScreenAck* ack) {
+    ++handled;
+    ack->action = protocol::ControlAction::LockScreen;
+    ack->seq = request.seq;
+    ack->ok = true;
+  });
+
+  bool got = false;
+  protocol::LockScreenAck seen{};
+  client.SetLockScreenAckHandler([&got, &seen](const protocol::LockScreenAck& ack) {
+    got = true;
+    seen = ack;
+  });
+
+  protocol::LockScreen request{};
+  request.action = protocol::ControlAction::LockScreen;
+  request.seq = 7;
+  CHECK_EQ(client.SendLockScreen(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK_EQ(handled, 1);
+  CHECK(got);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(7));
+  CHECK(seen.ok);
+  CHECK_EQ(seen.lock_error, std::uint32_t{0});
+  CHECK_EQ(client.control_acks_received(), static_cast<std::uint64_t>(1));
+  CHECK_EQ(client.unsupported_messages(), static_cast<std::uint64_t>(0));
+}
+
+// 锁状态与锁屏画面共享推送（schema_rev 13 / 32）：主控端必须收到解码后的完整消息
+// （含失败原因），而不是只计数。
+TEST(peer_session_lock_state_and_lock_share_state_reach_client_handlers) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  bool got_lock = false;
+  protocol::LockState lock_state{};
+  client.SetLockStateHandler([&got_lock, &lock_state](const protocol::LockState& state) {
+    got_lock = true;
+    lock_state = state;
+  });
+  bool got_share = false;
+  protocol::LockShareState share_state{};
+  client.SetLockShareStateHandler(
+      [&got_share, &share_state](const protocol::LockShareState& state) {
+        got_share = true;
+        share_state = state;
+      });
+
+  protocol::LockState locked{};
+  locked.action = protocol::ControlAction::LockState;
+  locked.seq = 3;
+  locked.state = protocol::SessionLockState::Locked;
+  CHECK_EQ(host.SendLockState(locked), Status::Ok);
+  protocol::LockShareState failed{};
+  failed.action = protocol::ControlAction::LockShareState;
+  failed.seq = 4;
+  failed.state = protocol::LockSharePhase::Failed;
+  failed.reason = protocol::LockShareReason::ServiceBusy;
+  failed.message = "unlock service busy";
+  CHECK_EQ(host.SendLockShareState(failed), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK(got_lock);
+  CHECK_EQ(lock_state.seq, static_cast<std::uint32_t>(3));
+  CHECK(lock_state.state == protocol::SessionLockState::Locked);
+  CHECK(got_share);
+  CHECK_EQ(share_state.seq, static_cast<std::uint32_t>(4));
+  CHECK(share_state.state == protocol::LockSharePhase::Failed);
+  CHECK(share_state.reason == protocol::LockShareReason::ServiceBusy);
+  CHECK_EQ(share_state.message, std::string("unlock service busy"));
+  CHECK_EQ(client.unsupported_messages(), static_cast<std::uint64_t>(0));
+  CHECK_EQ(client.dropped_messages(), static_cast<std::uint64_t>(0));
+}
+
 // 认不出的消息必须**明确回错**（schema_rev 12）：客户端据此显示「远端版本不支持」，
 // 而不是让用户以为按钮坏了 / 断线了。
 TEST(peer_session_unknown_message_gets_explicit_error) {

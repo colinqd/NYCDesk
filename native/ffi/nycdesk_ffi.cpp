@@ -63,7 +63,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.33.0";
+constexpr char kVersionString[] = "1.34.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -134,6 +134,42 @@ int32_t FfiPrivacyError(const std::string& code) {
     return NYCDESK_PRIVACY_ERR_UNSUPPORTED;
   }
   return code.empty() ? NYCDESK_PRIVACY_ERR_NONE : NYCDESK_PRIVACY_ERR_FAILED;
+}
+
+int32_t FfiLockError(const std::string& code) {
+  if (code == "CAPABILITY_UNSUPPORTED" || code == "VERSION_UNSUPPORTED") {
+    return NYCDESK_LOCK_ERR_UNSUPPORTED;
+  }
+  return code.empty() ? NYCDESK_LOCK_ERR_NONE : NYCDESK_LOCK_ERR_FAILED;
+}
+
+// 协议枚举 → FFI 常量：显式 switch 而不是 static_cast，协议侧加值时编译器会提醒这里。
+int32_t FfiLockShareState(nycdesk::protocol::LockSharePhase phase) {
+  switch (phase) {
+    case nycdesk::protocol::LockSharePhase::Stopped:
+      return NYCDESK_LOCK_SHARE_STOPPED;
+    case nycdesk::protocol::LockSharePhase::Sharing:
+      return NYCDESK_LOCK_SHARE_SHARING;
+    case nycdesk::protocol::LockSharePhase::Failed:
+      return NYCDESK_LOCK_SHARE_FAILED;
+  }
+  return NYCDESK_LOCK_SHARE_STOPPED;
+}
+
+int32_t FfiLockShareReason(nycdesk::protocol::LockShareReason reason) {
+  switch (reason) {
+    case nycdesk::protocol::LockShareReason::Ok:
+      return NYCDESK_LOCK_SHARE_REASON_OK;
+    case nycdesk::protocol::LockShareReason::ServiceUnavailable:
+      return NYCDESK_LOCK_SHARE_REASON_SERVICE_UNAVAILABLE;
+    case nycdesk::protocol::LockShareReason::ServiceBusy:
+      return NYCDESK_LOCK_SHARE_REASON_SERVICE_BUSY;
+    case nycdesk::protocol::LockShareReason::ServiceTooOld:
+      return NYCDESK_LOCK_SHARE_REASON_SERVICE_TOO_OLD;
+    case nycdesk::protocol::LockShareReason::Local:
+      return NYCDESK_LOCK_SHARE_REASON_LOCAL;
+  }
+  return NYCDESK_LOCK_SHARE_REASON_OK;
 }
 
 }  // namespace
@@ -275,6 +311,26 @@ struct State {
   std::string privacy_message;
   std::array<std::uint8_t, 12> privacy_state_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 
+  // v1.34 锁屏远端（schema_rev 12/13/32）：请求通道 + 最近一次 ack / lock_state /
+  // lock_share_state 快照。lock_message 取「最近一次 ack 或 lock_share_state 的说明」——
+  // 界面只有一条 message 出口，失败时它要能说出是锁屏失败还是画面共享没起来。
+  std::shared_ptr<nycdesk::session::LockScreenClient> lock_screen{nullptr};
+  int32_t lock_have_state{0};
+  int32_t lock_ok{0};
+  int32_t lock_locked{0};
+  int32_t lock_error{0};
+  int32_t lock_error_code{NYCDESK_LOCK_ERR_NONE};
+  std::uint32_t lock_seq{0};
+  int32_t lock_pending{0};
+  int32_t lock_have_lock_state{0};
+  std::uint32_t lock_state_seq{0};
+  int32_t lock_share_state{NYCDESK_LOCK_SHARE_STOPPED};
+  int32_t lock_share_reason{NYCDESK_LOCK_SHARE_REASON_OK};
+  std::uint32_t lock_share_seq{0};
+  std::string lock_message;
+  std::array<std::uint8_t, 12> lock_ack_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+  std::array<std::uint8_t, 12> lock_state_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+
   // v1.21 信令诊断（NYCD-178）：这次会话经没经服务器、服务端 pin 校验过没有、
   // lookup 用了多久、最终走的通道。写方是会话线程（解析完一次写一次），读方是 UI 线程。
   NycdeskSignalingInfo signaling_info{};
@@ -305,6 +361,27 @@ struct State {
   std::string file_op_json;
   int32_t file_op_kind{-1};
 };
+
+// 新一轮会话的锁屏状态清零（持 state->mutex 调用）。宿主在会话结束时已经撤掉锁屏画面
+// 共享，上一场的 locked/seq/失败原因不能带进新会话；payload 也一起清零，随后 StartClientSession
+// 在锁外用这条全零 payload 发一条 LOCK_STATE 事件，让界面清掉自己的去重水位。
+void ResetLockScreenStateLocked(State* state) {
+  state->lock_have_state = 0;
+  state->lock_ok = 0;
+  state->lock_locked = 0;
+  state->lock_error = 0;
+  state->lock_error_code = NYCDESK_LOCK_ERR_NONE;
+  state->lock_seq = 0;
+  state->lock_pending = 0;
+  state->lock_have_lock_state = 0;
+  state->lock_state_seq = 0;
+  state->lock_share_state = NYCDESK_LOCK_SHARE_STOPPED;
+  state->lock_share_reason = NYCDESK_LOCK_SHARE_REASON_OK;
+  state->lock_share_seq = 0;
+  state->lock_message.clear();
+  state->lock_ack_payload.fill(0);
+  state->lock_state_payload.fill(0);
+}
 
 std::atomic<std::int64_t> g_next_texture_token{1};
 
@@ -675,6 +752,10 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     std::shared_ptr<nycdesk::session::PrivacyScreenClient> privacy_screen =
         std::make_shared<nycdesk::session::PrivacyScreenClient>();
     config.privacy_screen_control = privacy_screen;
+    // v1.34 锁屏远端：请求通道挂在常驻会话上。初始没有待发请求 —— 锁屏要用户二次确认后才发。
+    std::shared_ptr<nycdesk::session::LockScreenClient> lock_screen =
+        std::make_shared<nycdesk::session::LockScreenClient>();
+    config.lock_screen_control = lock_screen;
     {
       std::lock_guard<std::mutex> lock(state->mutex);
       if (state->audio_playback == nullptr) {
@@ -727,6 +808,9 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->privacy_seq = 0;
     state->privacy_pending = 0;
     state->privacy_message.clear();
+    state->lock_screen = std::move(lock_screen);
+    // 新一轮会话：上一轮的锁屏状态不能残留（宿主在会话结束时已经撤掉锁屏画面共享）。
+    ResetLockScreenStateLocked(state.get());
   } else {
     // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -737,7 +821,16 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->host_audio_control.reset();
     state->video_enable_control.reset();
     state->privacy_screen.reset();
+    state->lock_screen.reset();
+    ResetLockScreenStateLocked(state.get());
     state->selected_display = 0;
+  }
+  if (persistent) {
+    // 新会话的锁相关水位已清零：发一条全零 LOCK_STATE 事件让界面清掉自己的去重水位
+    // （宿主重启后 seq 从 1 重新开始，界面按「不重复」去重会把新实例的第一条当成重复丢掉）。
+    // 必须在锁外发：EmitEvent 自己要拿 state->mutex。
+    EmitEvent(state, NYCDESK_EVENT_LOCK_STATE, state->lock_state_payload.data(),
+              static_cast<std::uint32_t>(state->lock_state_payload.size()));
   }
   if (code != nullptr) {
     config.srp_code = code;
@@ -908,6 +1001,95 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     EmitEvent(owner, NYCDESK_EVENT_PRIVACY_SCREEN_STATE, owner->privacy_state_payload.data(),
               static_cast<std::uint32_t>(owner->privacy_state_payload.size()));
+  };
+
+  // 锁屏远端（v1.34）：以 LockScreenClient 的快照为唯一真相。ack 与 lock_state /
+  // lock_share_state 分开两条事件：界面要分开知道「锁屏成没成」和「画面共享为什么没起来」。
+  config.on_lock_screen_ack = [weak_state](const nycdesk::protocol::LockScreenAck&) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t ok = 0;
+    int32_t lock_error = 0;
+    std::uint32_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      const nycdesk::session::LockScreenClient::Snapshot snapshot =
+          owner->lock_screen != nullptr ? owner->lock_screen->snapshot()
+                                        : nycdesk::session::LockScreenClient::Snapshot{};
+      owner->lock_have_state = snapshot.have_state ? 1 : 0;
+      owner->lock_ok = snapshot.ok ? 1 : 0;
+      owner->lock_locked = snapshot.locked ? 1 : 0;
+      owner->lock_error = static_cast<int32_t>(snapshot.lock_error);
+      owner->lock_error_code = FfiLockError(snapshot.error_code);
+      owner->lock_seq = snapshot.seq;
+      owner->lock_pending = snapshot.pending ? 1 : 0;
+      owner->lock_message = snapshot.message;
+      ok = owner->lock_ok;
+      lock_error = owner->lock_error;
+      seq = owner->lock_seq;
+      std::memcpy(owner->lock_ack_payload.data(), &ok, sizeof(ok));
+      std::memcpy(owner->lock_ack_payload.data() + sizeof(ok), &lock_error, sizeof(lock_error));
+      std::memcpy(owner->lock_ack_payload.data() + sizeof(ok) + sizeof(lock_error), &seq,
+                  sizeof(seq));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_LOCK_SCREEN_STATE, owner->lock_ack_payload.data(),
+              static_cast<std::uint32_t>(owner->lock_ack_payload.size()));
+  };
+  config.on_lock_state = [weak_state](const nycdesk::protocol::LockState&) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t locked = 0;
+    std::uint32_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      const nycdesk::session::LockScreenClient::Snapshot snapshot =
+          owner->lock_screen != nullptr ? owner->lock_screen->snapshot()
+                                        : nycdesk::session::LockScreenClient::Snapshot{};
+      owner->lock_locked = snapshot.locked ? 1 : 0;
+      owner->lock_have_lock_state = snapshot.have_lock_state ? 1 : 0;
+      owner->lock_state_seq = snapshot.lock_state_seq;
+      locked = owner->lock_locked;
+      seq = owner->lock_state_seq;
+      const int32_t kind = 0;
+      std::memcpy(owner->lock_state_payload.data(), &kind, sizeof(kind));
+      std::memcpy(owner->lock_state_payload.data() + sizeof(kind), &locked, sizeof(locked));
+      std::memcpy(owner->lock_state_payload.data() + sizeof(kind) + sizeof(locked), &seq,
+                  sizeof(seq));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_LOCK_STATE, owner->lock_state_payload.data(),
+              static_cast<std::uint32_t>(owner->lock_state_payload.size()));
+  };
+  config.on_lock_share_state = [weak_state](const nycdesk::protocol::LockShareState&) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t share_state = NYCDESK_LOCK_SHARE_STOPPED;
+    std::uint32_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      const nycdesk::session::LockScreenClient::Snapshot snapshot =
+          owner->lock_screen != nullptr ? owner->lock_screen->snapshot()
+                                        : nycdesk::session::LockScreenClient::Snapshot{};
+      owner->lock_share_state = FfiLockShareState(snapshot.lock_share_state);
+      owner->lock_share_reason = FfiLockShareReason(snapshot.lock_share_reason);
+      owner->lock_share_seq = snapshot.lock_share_seq;
+      owner->lock_message = snapshot.lock_share_message;
+      share_state = owner->lock_share_state;
+      seq = owner->lock_share_seq;
+      const int32_t kind = 1;
+      std::memcpy(owner->lock_state_payload.data(), &kind, sizeof(kind));
+      std::memcpy(owner->lock_state_payload.data() + sizeof(kind), &share_state,
+                  sizeof(share_state));
+      std::memcpy(owner->lock_state_payload.data() + sizeof(kind) + sizeof(share_state), &seq,
+                  sizeof(seq));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_LOCK_STATE, owner->lock_state_payload.data(),
+              static_cast<std::uint32_t>(owner->lock_state_payload.size()));
   };
 
   // 摄像头帧：走**摄像头那块**纹理。没有纹理（界面还没建）就只计数 —— 这与桌面帧
@@ -3236,6 +3418,110 @@ const char* nycdesk_privacy_screen_message(NycdeskInstance* instance) {
     std::lock_guard<std::mutex> lock(state->mutex);
     thread_local std::string buffer;
     buffer = state->privacy_message;
+    return buffer.c_str();
+  } catch (...) {
+    return "";
+  }
+}
+
+int32_t nycdesk_lock_screen_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return (state->lock_screen != nullptr && state->session_running.load()) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_lock_screen_set(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::LockScreenClient> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->lock_screen;
+      if (control == nullptr || !state->session_running.load()) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有锁屏远端通道（需要常驻会话在运行）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      // ★ 这里**不**改 locked/ok 字段：真实状态只能由 lock_screen_ack 回来。
+    }
+    if (!control->Request()) {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->last_error_code = NYCDESK_ERR_BUSY;
+      state->last_error = "远端已锁屏或锁屏请求在途";
+      return NYCDESK_ERR_BUSY;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_lock_screen_status(NycdeskInstance* instance, NycdeskLockState* out) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize = offsetof(NycdeskLockState, error_code) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    out->have_state = state->lock_have_state;
+    out->ok = state->lock_ok;
+    out->locked = state->lock_locked;
+    out->lock_error = state->lock_error;
+    out->error_code = state->lock_error_code;
+    if (reported >= offsetof(NycdeskLockState, seq) + sizeof(std::uint32_t)) {
+      out->seq = state->lock_seq;
+    }
+    if (reported >= offsetof(NycdeskLockState, pending) + sizeof(std::int32_t)) {
+      out->pending = state->lock_pending;
+    }
+    if (reported >= offsetof(NycdeskLockState, have_lock_state) + sizeof(std::int32_t)) {
+      out->have_lock_state = state->lock_have_lock_state;
+    }
+    if (reported >= offsetof(NycdeskLockState, lock_state_seq) + sizeof(std::uint32_t)) {
+      out->lock_state_seq = state->lock_state_seq;
+    }
+    if (reported >= offsetof(NycdeskLockState, lock_share_state) + sizeof(std::int32_t)) {
+      out->lock_share_state = state->lock_share_state;
+    }
+    if (reported >= offsetof(NycdeskLockState, lock_share_reason) + sizeof(std::int32_t)) {
+      out->lock_share_reason = state->lock_share_reason;
+    }
+    if (reported >= offsetof(NycdeskLockState, lock_share_seq) + sizeof(std::uint32_t)) {
+      out->lock_share_seq = state->lock_share_seq;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+const char* nycdesk_lock_screen_message(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    thread_local std::string buffer;
+    buffer = state->lock_message;
     return buffer.c_str();
   } catch (...) {
     return "";

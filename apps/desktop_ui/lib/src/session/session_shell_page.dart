@@ -31,6 +31,7 @@ import 'ime_text_forwarder.dart';
 import 'shared_modifier_state.dart';
 import 'key_repeat.dart';
 import 'letterbox_fit.dart';
+import 'lock_screen_controller.dart';
 import 'media_lanes.dart';
 import 'mouse_lock.dart';
 import 'privacy_screen_controller.dart';
@@ -111,6 +112,7 @@ class SessionShellPage extends StatefulWidget {
     this.audioChannel,
     this.hostAudioChannel,
     this.privacyScreenChannel,
+    this.lockScreenChannel,
     this.videoChannel,
     this.visible = true,
     this.reconnecting = false,
@@ -164,6 +166,9 @@ class SessionShellPage extends StatefulWidget {
 
   /// 隐私屏通道（v1.32，schema_rev 12）。null = 老 DLL 没有这组导出，界面不显示入口。
   final PrivacyScreenChannel? privacyScreenChannel;
+
+  /// 锁屏远端通道（v1.34，schema_rev 12/13/32）。null = 老 DLL 没有这组导出，界面不显示入口。
+  final LockScreenChannel? lockScreenChannel;
 
   /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）。「远程桌面」lane 的开/关走到
   /// 被控端：关 = 停采停编停发（键鼠不受影响）；开 = 恢复。null = 老 DLL
@@ -308,6 +313,10 @@ class _SessionShellPageState extends State<SessionShellPage>
   late final PrivacyScreenController? _privacyScreen = widget.privacyScreenChannel == null
       ? null
       : PrivacyScreenController(channel: widget.privacyScreenChannel!);
+  /// 锁屏远端：生命周期跟着会话页（断开即销毁）。
+  late final LockScreenController? _lockScreen = widget.lockScreenChannel == null
+      ? null
+      : LockScreenController(channel: widget.lockScreenChannel!);
   StreamSubscription<IncomingFileRequest>? _incoming;
 
   /// 对端发来的文件：先问人再收。收文件是往用户磁盘上写东西，不问就收等于让远端决定本机存什么。
@@ -620,6 +629,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     _audio?.dispose();
     _hostAudio?.dispose();
     _privacyScreen?.dispose();
+    _lockScreen?.dispose();
     // 销毁路径也要清：捕获态下页面被销毁（断开/切页）时，远端会留着按下的键；
     // 锁定态同理，夹取会留在进程里。
     if (_capturing) {
@@ -812,6 +822,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     final AudioController? audio = _audio;
     final HostAudioController? hostAudio = _hostAudio;
     final PrivacyScreenController? privacy = _privacyScreen;
+    final LockScreenController? lock = _lockScreen;
     return <Widget>[
       if (audio != null)
         ListenableBuilder(
@@ -867,6 +878,37 @@ class _SessionShellPageState extends State<SessionShellPage>
             onPressed: () => unawaited(privacy.toggle()),
           ),
         ),
+      // 锁屏远端（v1.34）：单程动作，点一下先弹二次确认，确认后才发请求；已锁屏 = 绿
+      // 且旁边常驻一行「已锁屏（不是断线）」—— 面板收起时用户也能看懂画面为什么变了。
+      if (lock != null)
+        ListenableBuilder(
+          listenable: lock,
+          builder: (BuildContext context, Widget? _) => _toolbarIcon(
+            key: const Key('sessionToolbarLock'),
+            tooltip: lock.actionLabel,
+            icon: lock.lockRequested ? Icons.lock : Icons.lock_outline,
+            color: lock.lockRequested
+                ? kSuccess
+                : lock.available
+                    ? Colors.white70
+                    : Colors.white38,
+            onPressed: lock.canRequest ? () => unawaited(_confirmLockScreen(lock)) : null,
+          ),
+        ),
+      if (lock != null)
+        ListenableBuilder(
+          listenable: lock,
+          builder: (BuildContext context, Widget? _) => lock.lockRequested
+              ? const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '已锁屏（不是断线）',
+                    key: Key('sessionToolbarLockLabel'),
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
       // 输入法开关（D5）：默认关（原始按键是默认态）。开 = 绿（正在生效）。
       _toolbarIcon(
         key: const Key('sessionToolbarIme'),
@@ -897,6 +939,42 @@ class _SessionShellPageState extends State<SessionShellPage>
         onPressed: _togglePanel,
       ),
     ];
+  }
+
+  /// 锁屏远端二次确认：锁屏是单程动作（锁上之后本端输入全部失效，直到有人在被控端
+  /// 本机解锁），必须让人先看清后果再发请求 —— 误触一下就把对面正在用的机器锁了。
+  Future<void> _confirmLockScreen(LockScreenController lock) async {
+    if (!lock.canRequest) {
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        key: const Key('lockScreenConfirmDialog'),
+        title: const Text('锁屏远端？'),
+        content: const Text(
+          '远端会立刻锁屏：画面切到 Windows 锁屏桌面，输入失效直到有人在本机解锁。\n\n'
+          '锁屏后仍可在被控端本机键盘解锁（或在画面里直接输入密码）；这不是断线。\n'
+          '确认对方机器就在手边，再继续。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('lockScreenConfirmCancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('lockScreenConfirmOk'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('锁屏'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    await lock.confirmLock();
   }
 
   /// D4 状态胶囊（NYCD-433 批 1）：会话状态一行说清——连接中 / 已连接
@@ -1784,6 +1862,7 @@ class _SessionShellPageState extends State<SessionShellPage>
               audio: _audio,
               hostAudio: _hostAudio,
               privacyScreen: _privacyScreen,
+              lockScreen: _lockScreen,
               // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
               // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
               media: _lanes,

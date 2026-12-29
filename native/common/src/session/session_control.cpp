@@ -263,5 +263,120 @@ PrivacyScreenClient::Snapshot PrivacyScreenClient::snapshot() const {
   return copy;
 }
 
+bool LockScreenClient::Request() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (pending_ || awaiting_reply_ || state_.locked) {
+    return false;
+  }
+  pending_ = true;
+  return true;
+}
+
+bool LockScreenClient::TakePending(protocol::LockScreen* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!pending_) {
+    return false;
+  }
+  pending_ = false;
+  awaiting_reply_ = true;
+  pending_seq_ = next_seq_++;
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::LockScreen;
+    out->seq = pending_seq_;
+  }
+  return true;
+}
+
+void LockScreenClient::MarkPending() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_ = true;
+  // 没发出去就不算「在等回包」：否则一条无关的 VERSION_UNSUPPORTED 会被记到这次请求上。
+  awaiting_reply_ = false;
+}
+
+void LockScreenClient::OnAck(const protocol::LockScreenAck& ack) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_ || ack.seq != pending_seq_) {
+    return;
+  }
+  awaiting_reply_ = false;
+  state_.have_state = true;
+  state_.ok = ack.ok;
+  state_.lock_error = ack.lock_error;
+  state_.error_code = ack.error_code;
+  state_.message = ack.message;
+  state_.seq = ack.seq;
+  state_.pending = false;
+  if (ack.ok) {
+    // 失败时保持原状态：界面显示的必须是远端**实际**的状态，不是我们想要的。
+    state_.locked = true;
+  }
+}
+
+bool LockScreenClient::FailUnsupported(const std::string& message,
+                                        protocol::LockScreenAck* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_) {
+    return false;
+  }
+  awaiting_reply_ = false;
+  state_.have_state = true;
+  state_.ok = false;
+  state_.error_code = "CAPABILITY_UNSUPPORTED";
+  state_.message = message;
+  state_.seq = pending_seq_;
+  state_.pending = false;
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::LockScreen;
+    out->seq = pending_seq_;
+    out->ok = false;
+    out->error_code = state_.error_code;
+    out->message = message;
+  }
+  return true;
+}
+
+bool LockScreenClient::HasAwaitingReply() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return awaiting_reply_;
+}
+
+bool LockScreenClient::OnLockState(const protocol::LockState& state) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  // 按「不重复」去重而不是「更大」：seq 只在宿主实例内单调，宿主重启会归零，
+  // 按「更大」判会把新实例的第一条状态丢掉（NYCD-322 实测）。
+  if (state.seq == last_lock_state_seq_) {
+    return false;
+  }
+  last_lock_state_seq_ = state.seq;
+  const bool locked = state.state == protocol::SessionLockState::Locked;
+  const bool changed = !have_lock_state_ || state_.locked != locked;
+  have_lock_state_ = true;
+  state_.have_lock_state = true;
+  state_.lock_state_seq = state.seq;
+  state_.locked = locked;
+  return changed;
+}
+
+bool LockScreenClient::OnLockShareState(const protocol::LockShareState& state) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state.seq <= last_lock_share_seq_) {
+    return false;
+  }
+  last_lock_share_seq_ = state.seq;
+  state_.lock_share_seq = state.seq;
+  state_.lock_share_state = state.state;
+  state_.lock_share_reason = state.reason;
+  state_.lock_share_message = state.message;
+  return true;
+}
+
+LockScreenClient::Snapshot LockScreenClient::snapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Snapshot copy = state_;
+  copy.pending = awaiting_reply_ || pending_;
+  return copy;
+}
+
 }  // namespace session
 }  // namespace nycdesk

@@ -73,6 +73,31 @@ const int nycdeskEventClipboardState = 16;
 /// （int32 ok / enabled / capture_excluded）；真实值一律取快照。
 const int nycdeskEventPrivacyScreenState = 17;
 
+/// v1.34 锁屏结果（lock_screen_ack 到达）。payload = 12 字节小端
+/// （int32 ok / int32 lock_error / uint32 seq）；真实值一律取快照。
+const int nycdeskEventLockScreenState = 18;
+
+/// v1.34 宿主推送的锁状态（lock_state / lock_share_state 到达；新会话重置也走这条）。
+/// payload = 12 字节小端（int32 kind 0=lock_state 1=lock_share_state / int32 value /
+/// uint32 seq）；真实值一律取快照。
+const int nycdeskEventLockState = 19;
+
+const int nycdeskLockErrNone = 0;
+const int nycdeskLockErrUnsupported = 1;
+const int nycdeskLockErrFailed = 2;
+
+/// 锁屏画面共享状态（与协议 LockSharePhase 同值）。
+const int nycdeskLockShareStopped = 0;
+const int nycdeskLockShareSharing = 1;
+const int nycdeskLockShareFailed = 2;
+
+/// 锁屏画面共享失败原因（与协议 LockShareReason 同值）。
+const int nycdeskLockShareReasonOk = 0;
+const int nycdeskLockShareReasonServiceUnavailable = 1;
+const int nycdeskLockShareReasonServiceBusy = 2;
+const int nycdeskLockShareReasonServiceTooOld = 3;
+const int nycdeskLockShareReasonLocal = 4;
+
 const int nycdeskPrivacyErrNone = 0;
 const int nycdeskPrivacyErrUnsupported = 1;
 const int nycdeskPrivacyErrFailed = 2;
@@ -489,6 +514,48 @@ final class NycdeskPrivacyScreenStatus extends Struct {
   external int inputBlocked;
 }
 
+/// v1.34 锁屏远端状态快照（`nycdesk_lock_screen_status` 的 out 参数）。
+final class NycdeskLockState extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int haveState;
+
+  @Int32()
+  external int ok;
+
+  @Int32()
+  external int locked;
+
+  @Int32()
+  external int lockError;
+
+  @Int32()
+  external int errorCode;
+
+  @Uint32()
+  external int seq;
+
+  @Int32()
+  external int pending;
+
+  @Int32()
+  external int haveLockState;
+
+  @Uint32()
+  external int lockStateSeq;
+
+  @Int32()
+  external int lockShareState;
+
+  @Int32()
+  external int lockShareReason;
+
+  @Uint32()
+  external int lockShareSeq;
+}
+
 typedef _DisplaysNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskDisplayInfo>, Uint32, Pointer<Uint32>);
 typedef _DisplaysDart = int Function(
@@ -664,6 +731,8 @@ typedef _PrivacyScreenStatusNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskPrivacyScreenStatus>);
 typedef _PrivacyScreenStatusDart = int Function(
     Pointer<Void>, Pointer<NycdeskPrivacyScreenStatus>);
+typedef _LockScreenStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskLockState>);
+typedef _LockScreenStatusDart = int Function(Pointer<Void>, Pointer<NycdeskLockState>);
 
 typedef _VoidInstanceNative = Void Function(Pointer<Void>);
 typedef _VoidInstanceDart = void Function(Pointer<Void>);
@@ -851,6 +920,64 @@ class PrivacyScreenStatusSnapshot {
   final int errorCode;
   final int seq;
   final bool pending;
+}
+
+/// v1.34 锁屏远端状态快照（纯值）。
+///
+/// `locked` 是远端此刻锁着（ack ok 或 lock_state=Locked）；`lockShareState` /
+/// `lockShareReason` 是宿主推来的锁屏画面共享状态与失败原因（失败时界面必须说清
+/// 「画面黑不是断线」以及下一步去哪）。
+class LockScreenStatusSnapshot {
+  const LockScreenStatusSnapshot({
+    this.haveState = false,
+    this.ok = false,
+    this.locked = false,
+    this.lockError = 0,
+    this.errorCode = nycdeskLockErrNone,
+    this.seq = 0,
+    this.pending = false,
+    this.haveLockState = false,
+    this.lockStateSeq = 0,
+    this.lockShareState = nycdeskLockShareStopped,
+    this.lockShareReason = nycdeskLockShareReasonOk,
+    this.lockShareSeq = 0,
+  });
+
+  /// 1 = 收到过 `lock_screen_ack`。
+  final bool haveState;
+
+  /// 最近一次 ack 是否成功。
+  final bool ok;
+
+  /// 远端此刻锁着（ack ok 或 `lock_state=Locked`）。
+  final bool locked;
+
+  /// `LockWorkStation` 失败时的 `GetLastError`；0 = 无。
+  final int lockError;
+
+  /// `nycdeskLockErr*`。
+  final int errorCode;
+
+  /// 最近一次 ack 回显的请求序号。
+  final int seq;
+
+  /// 请求已登记 / 已发出、在等 ack。
+  final bool pending;
+
+  /// 1 = 收到过 `lock_state` 推送。
+  final bool haveLockState;
+
+  /// 最近一次 `lock_state` 的 seq（宿主实例内单调，宿主重启归零）。
+  final int lockStateSeq;
+
+  /// `nycdeskLockShare*`。
+  final int lockShareState;
+
+  /// `nycdeskLockShareReason*`。
+  final int lockShareReason;
+
+  /// 最近一次 `lock_share_state` 的 seq。
+  final int lockShareSeq;
 }
 
 /// 注入统计（Q1）：被控端 `session.input_stats` 的快照。
@@ -1042,6 +1169,11 @@ class NycdeskFfi {
   _PrivacyScreenSetExDart? _privacyScreenSetEx;
   _PrivacyScreenStatusDart? _privacyScreenStatus;
   _CharPtrInstanceDart? _privacyScreenMessage;
+  // v1.34 锁屏远端；老 DLL 没有这组导出 → null（界面不显示入口）。
+  _Int32InstanceDart? _lockScreenAvailable;
+  _Int32InstanceDart? _lockScreenSet;
+  _LockScreenStatusDart? _lockScreenStatus;
+  _CharPtrInstanceDart? _lockScreenMessage;
   late final _Int32InstanceInt32Dart _inputEnable;
   late final _VoidInstanceDart _inputReleaseAll;
   // v1.7 新增；缺失时降级为 unsupported（老 DLL 没有注入统计快照）。
@@ -1333,6 +1465,31 @@ class NycdeskFfi {
           _PrivacyScreenSetExDart>('nycdesk_privacy_screen_set_ex');
     } on Object {
       _privacyScreenSetEx = null;
+    }
+    // v1.34 锁屏远端（schema_rev 12/13/32）：单独一组 try —— 缺符号只让锁屏入口消失，
+    // 不牵连隐私屏/声音/静音。
+    _lockScreenAvailable = null;
+    _lockScreenSet = null;
+    _lockScreenStatus = null;
+    _lockScreenMessage = null;
+    try {
+      final _Int32InstanceDart available = _library.lookupFunction<_Int32InstanceNative,
+          _Int32InstanceDart>('nycdesk_lock_screen_available');
+      final _Int32InstanceDart set = _library
+          .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>('nycdesk_lock_screen_set');
+      final _LockScreenStatusDart status = _library.lookupFunction<_LockScreenStatusNative,
+          _LockScreenStatusDart>('nycdesk_lock_screen_status');
+      final _CharPtrInstanceDart message = _library.lookupFunction<_CharPtrInstanceNative,
+          _CharPtrInstanceDart>('nycdesk_lock_screen_message');
+      _lockScreenAvailable = available;
+      _lockScreenSet = set;
+      _lockScreenStatus = status;
+      _lockScreenMessage = message;
+    } on Object {
+      _lockScreenAvailable = null;
+      _lockScreenSet = null;
+      _lockScreenStatus = null;
+      _lockScreenMessage = null;
     }
     // v1.30 扬声器 loopback（PR-2，NYCD-433）：**单独一组 try**（同一条教训）。
     // _ex 缺符号 = 老 DLL：绑定只显示麦克风设备，不显示「听扬声器」入口。
@@ -2150,6 +2307,58 @@ class NycdeskFfi {
 
   String privacyScreenMessage(Pointer<Void> instance) =>
       _readString(_privacyScreenMessage, instance);
+
+  /// 本 DLL 是否有锁屏远端导出（v1.34）。false = 界面不显示锁屏入口。
+  bool get supportsLockScreen =>
+      _lockScreenAvailable != null &&
+      _lockScreenSet != null &&
+      _lockScreenStatus != null &&
+      _lockScreenMessage != null;
+
+  int lockScreenAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _lockScreenAvailable;
+    return bind == null ? 0 : bind(instance);
+  }
+
+  /// 请求锁屏被控端（只入队）。返回 nycdeskOk = 已入队；在途/已锁屏时 DLL 回 BUSY。
+  int lockScreenSet(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _lockScreenSet;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance);
+  }
+
+  LockScreenStatusSnapshot? lockScreenStatus(Pointer<Void> instance) {
+    final _LockScreenStatusDart? bind = _lockScreenStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskLockState> out = arena<NycdeskLockState>();
+      out.ref.structSize = sizeOf<NycdeskLockState>();
+      if (bind(instance, out) != nycdeskOk) {
+        return null;
+      }
+      return LockScreenStatusSnapshot(
+        haveState: out.ref.haveState != 0,
+        ok: out.ref.ok != 0,
+        locked: out.ref.locked != 0,
+        lockError: out.ref.lockError,
+        errorCode: out.ref.errorCode,
+        seq: out.ref.seq,
+        pending: out.ref.pending != 0,
+        haveLockState: out.ref.haveLockState != 0,
+        lockStateSeq: out.ref.lockStateSeq,
+        lockShareState: out.ref.lockShareState,
+        lockShareReason: out.ref.lockShareReason,
+        lockShareSeq: out.ref.lockShareSeq,
+      );
+    });
+  }
+
+  String lockScreenMessage(Pointer<Void> instance) =>
+      _readString(_lockScreenMessage, instance);
 
   /// 摄像头那块**独立**纹理。成功返回正 token；老 DLL 返回 unsupported。
   int cameraTextureCreate(Pointer<Void> instance, {required int width, required int height}) {

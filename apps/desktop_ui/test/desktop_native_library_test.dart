@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart'
     show
+        LockScreenStatusSnapshot,
         NycdeskFfi,
         audioStartWithBindings,
         clampedOutputLength,
@@ -17,6 +18,10 @@ import 'package:nycdesk_desktop_ui/native/ffi.dart'
         nycdeskEventFailed,
         nycdeskEventFrameFailed,
         nycdeskEventFrameReady,
+        nycdeskEventLockScreenState,
+        nycdeskEventLockState,
+        nycdeskLockShareFailed,
+        nycdeskLockShareReasonServiceBusy,
         nycdeskOk;
 
 /// 只记录调用的假 [NycdeskFfi]：不加载 DLL，验证 dispose 顺序与事件守卫。
@@ -24,6 +29,8 @@ class _FakeFfi implements NycdeskFfi {
   final List<Symbol> calls = <Symbol>[];
   int frameStatusCalls = 0;
   int destroyCalls = 0;
+  LockScreenStatusSnapshot? lockScreenSnapshot;
+  String lockScreenText = '';
   @override
   bool supportsManifestVerify = false;
 
@@ -41,6 +48,12 @@ class _FakeFfi implements NycdeskFfi {
     if (name == #frameStatus) {
       frameStatusCalls++;
       return null;
+    }
+    if (name == #lockScreenStatus) {
+      return lockScreenSnapshot;
+    }
+    if (name == #lockScreenMessage) {
+      return lockScreenText;
     }
     if (name == #destroy) {
       destroyCalls++;
@@ -149,6 +162,50 @@ void main() {
     expect(nycdeskEventFailed, defines['NYCDESK_EVENT_FAILED']);
     expect(nycdeskEventFrameReady, defines['NYCDESK_EVENT_FRAME_READY']);
     expect(nycdeskEventFrameFailed, defines['NYCDESK_EVENT_FRAME_FAILED']);
+    expect(nycdeskEventLockScreenState, defines['NYCDESK_EVENT_LOCK_SCREEN_STATE']);
+    expect(nycdeskEventLockState, defines['NYCDESK_EVENT_LOCK_STATE']);
+  });
+
+  test('锁屏事件 18/19：真实值取快照，分别进 lockScreenStateEvents 与 lockStateEvents', () async {
+    final _FakeFfi ffi = _FakeFfi();
+    final FfiDesktopNative native = FfiDesktopNative.forTesting(ffi);
+    final List<LockScreenStateEvent> acks = <LockScreenStateEvent>[];
+    final List<LockScreenStateEvent> pushes = <LockScreenStateEvent>[];
+    final StreamSubscription<LockScreenStateEvent> subAck =
+        native.lockScreenStateEvents.listen(acks.add);
+    final StreamSubscription<LockScreenStateEvent> subPush =
+        native.lockStateEvents.listen(pushes.add);
+    ffi.lockScreenSnapshot = const LockScreenStatusSnapshot(
+      haveState: true,
+      ok: true,
+      locked: true,
+      seq: 1,
+      haveLockState: true,
+      lockStateSeq: 2,
+      lockShareState: nycdeskLockShareFailed,
+      lockShareReason: nycdeskLockShareReasonServiceBusy,
+      lockShareSeq: 3,
+    );
+    ffi.lockScreenText = 'LockWorkStation failed';
+
+    native.debugOnNativeEvent(nycdeskEventLockScreenState);
+    native.debugOnNativeEvent(nycdeskEventLockState);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(acks, hasLength(1));
+    expect(acks.single.snapshot.locked, isTrue);
+    expect(acks.single.snapshot.seq, 1);
+    expect(acks.single.message, 'LockWorkStation failed');
+    expect(pushes, hasLength(1));
+    expect(pushes.single.snapshot.haveLockState, isTrue);
+    expect(pushes.single.snapshot.lockStateSeq, 2);
+    expect(pushes.single.snapshot.lockShareState, nycdeskLockShareFailed);
+    expect(pushes.single.snapshot.lockShareReason, nycdeskLockShareReasonServiceBusy);
+    expect(pushes.single.snapshot.lockShareSeq, 3);
+
+    await subAck.cancel();
+    await subPush.cancel();
+    native.dispose();
   });
 
   group('原生回写的输出长度夹紧（D-21）', () {
@@ -248,6 +305,8 @@ void main() {
       native.cameraFrameEvents.listen(null, onDone: () => done.add('cameraFrame')),
       native.audioStateEvents.listen(null, onDone: () => done.add('audio')),
       native.hostAudioStateEvents.listen(null, onDone: () => done.add('hostAudio')),
+      native.lockScreenStateEvents.listen(null, onDone: () => done.add('lockScreen')),
+      native.lockStateEvents.listen(null, onDone: () => done.add('lockState')),
     ];
 
     native.dispose();
@@ -265,6 +324,8 @@ void main() {
       'cameraFrame',
       'audio',
       'hostAudio',
+      'lockScreen',
+      'lockState',
     });
     expect(native.isAvailable, isFalse);
     expect(ffi.destroyCalls, 1);

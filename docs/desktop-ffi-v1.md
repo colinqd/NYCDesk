@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 33`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；v1.21 经信令服务器连接 `nycdesk_connect_via_signaling` + `nycdesk_signaling_info` / `nycdesk_signaling_server` / `nycdesk_signaling_endpoint`（NYCD-178）；v1.22 光标状态快照 `nycdesk_cursor_state` / `nycdesk_cursor_pixels` + 声音与静音 `nycdesk_audio_*` / `nycdesk_host_audio_*` 一组导出 + `AUDIO_STATE` / `HOST_AUDIO_STATE` 两个事件（schema_rev 29，COL-255）；次版本 ←→ schema 变更的对照表写在 `tests/native/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改；v1.23 `nycdesk_probe_signaling_pin`：信令服务器身份探测（COL-277），供 TOFU 用，不建会话；v1.24 `nycdesk_file_*` 一组导出 + `NYCDESK_EVENT_FILE_OP`：文件管理写操作（建目录/删除/移动/改名/批量 stat/复制进度），消息以生成 codec 的 JSON 交出；v1.25 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`（中继拒票自成一码，映射到协议里早就有的 `RELAY_REJECTED` / wire 26；NYCD-252 B5 的后续）；v1.26 独立文件通道（schema_rev 33，NYCD-328）：新增 `nycdesk_transfer_pause` / `nycdesk_transfer_resume` 两个导出，`NycdeskTransferInfo` 末尾追加 `rate_bps` / `paused` 两个字段（`struct_size` 校验会拒绝旧布局，不会越界写）；v1.27 剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）：新增 `nycdesk_clipboard_*` 一组导出、`NycdeskClipboardStatus` 快照与 `NYCDESK_EVENT_CLIPBOARD_STATE` 事件；v1.28 跨机复制双向补齐（schema_rev 30 的 `file_offer.target_dir` / `file_get` 接上 FFI）：新增 `nycdesk_transfer_send_to`（上传到被控端指定目录 + 落盘名）与 `nycdesk_file_get`（请求被控端把远端文件推给本端），老导出与老事件一个都没动；v1.29 画面开关 `nycdesk_video_enable(instance, enabled, detail)`（schema_rev 36，NYCD-433 任务 B，§3.13）：只入队，被控端全链路停采/恢复补关键帧；绑定侧 lookup 单独一组 try，缺符号只影响画面开关，声音/静音不受牵连；v1.30 新增 `nycdesk_audio_start_ex(instance, audio_id, kbps, source)`（§3.11）：source=1 采被控端正在播放的声音（扬声器 loopback）转发给主控端；不给 `nycdesk_audio_start` 加参数——老 DLL 有同名导出，没法用符号缺失探测能力，缺符号时绑定只显示麦克风设备；v1.31 摄像头遮挡（schema_rev 37，NYCD-446）：NycdeskCameraStatus 末尾追加 occluded（0/1），struct_size 校验拒绝旧布局，老 DLL 缺该字段时按未遮挡解释；v1.32 隐私屏（schema_rev 12，NYCD-462）：`nycdesk_privacy_screen_*` 一组导出 + `NycdeskPrivacyScreenStatus` 快照 + `NYCDESK_EVENT_PRIVACY_SCREEN_STATE` 事件，协议与宿主侧早就有，补的是桌面主控端入口，见 §3.14；v1.33 隐私屏补强（schema_rev 38，NYCD-463）：新增 `nycdesk_privacy_screen_set_ex(instance, enabled, block_input)`（新增导出而非改旧签名——老 DLL 有同名导出没法用符号缺失探测，`_ex` 缺符号时绑定退回老 set），`NycdeskPrivacyScreenStatus` 末尾追加 `input_blocked`（struct_size 校验拒绝旧布局，老 DLL 缺该字段时按未禁用解释），见 §3.14） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010021`（v1.33） |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 34`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；v1.21 经信令服务器连接 `nycdesk_connect_via_signaling` + `nycdesk_signaling_info` / `nycdesk_signaling_server` / `nycdesk_signaling_endpoint`（NYCD-178）；v1.22 光标状态快照 `nycdesk_cursor_state` / `nycdesk_cursor_pixels` + 声音与静音 `nycdesk_audio_*` / `nycdesk_host_audio_*` 一组导出 + `AUDIO_STATE` / `HOST_AUDIO_STATE` 两个事件（schema_rev 29，COL-255）；次版本 ←→ schema 变更的对照表写在 `tests/native/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改；v1.23 `nycdesk_probe_signaling_pin`：信令服务器身份探测（COL-277），供 TOFU 用，不建会话；v1.24 `nycdesk_file_*` 一组导出 + `NYCDESK_EVENT_FILE_OP`：文件管理写操作（建目录/删除/移动/改名/批量 stat/复制进度），消息以生成 codec 的 JSON 交出；v1.25 新增错误码 `NYCDESK_ERR_RELAY_REJECTED`（中继拒票自成一码，映射到协议里早就有的 `RELAY_REJECTED` / wire 26；NYCD-252 B5 的后续）；v1.26 独立文件通道（schema_rev 33，NYCD-328）：新增 `nycdesk_transfer_pause` / `nycdesk_transfer_resume` 两个导出，`NycdeskTransferInfo` 末尾追加 `rate_bps` / `paused` 两个字段（`struct_size` 校验会拒绝旧布局，不会越界写）；v1.27 剪贴板延迟渲染（schema_rev 34，NYCD-328 阶段二）：新增 `nycdesk_clipboard_*` 一组导出、`NycdeskClipboardStatus` 快照与 `NYCDESK_EVENT_CLIPBOARD_STATE` 事件；v1.28 跨机复制双向补齐（schema_rev 30 的 `file_offer.target_dir` / `file_get` 接上 FFI）：新增 `nycdesk_transfer_send_to`（上传到被控端指定目录 + 落盘名）与 `nycdesk_file_get`（请求被控端把远端文件推给本端），老导出与老事件一个都没动；v1.29 画面开关 `nycdesk_video_enable(instance, enabled, detail)`（schema_rev 36，NYCD-433 任务 B，§3.13）：只入队，被控端全链路停采/恢复补关键帧；绑定侧 lookup 单独一组 try，缺符号只影响画面开关，声音/静音不受牵连；v1.30 新增 `nycdesk_audio_start_ex(instance, audio_id, kbps, source)`（§3.11）：source=1 采被控端正在播放的声音（扬声器 loopback）转发给主控端；不给 `nycdesk_audio_start` 加参数——老 DLL 有同名导出，没法用符号缺失探测能力，缺符号时绑定只显示麦克风设备；v1.31 摄像头遮挡（schema_rev 37，NYCD-446）：NycdeskCameraStatus 末尾追加 occluded（0/1），struct_size 校验拒绝旧布局，老 DLL 缺该字段时按未遮挡解释；v1.32 隐私屏（schema_rev 12，NYCD-462）：`nycdesk_privacy_screen_*` 一组导出 + `NycdeskPrivacyScreenStatus` 快照 + `NYCDESK_EVENT_PRIVACY_SCREEN_STATE` 事件，协议与宿主侧早就有，补的是桌面主控端入口，见 §3.14；v1.33 隐私屏补强（schema_rev 38，NYCD-463）：新增 `nycdesk_privacy_screen_set_ex(instance, enabled, block_input)`（新增导出而非改旧签名——老 DLL 有同名导出没法用符号缺失探测，`_ex` 缺符号时绑定退回老 set），`NycdeskPrivacyScreenStatus` 末尾追加 `input_blocked`（struct_size 校验拒绝旧布局，老 DLL 缺该字段时按未禁用解释），见 §3.14；v1.34 锁屏远端（schema_rev 12/13/32，NYCD-465）：`nycdesk_lock_screen_*` 一组导出 + `NycdeskLockState` 快照 + `NYCDESK_EVENT_LOCK_SCREEN_STATE` / `NYCDESK_EVENT_LOCK_STATE` 两个事件，协议与宿主侧早就有，补的是桌面主控端入口，见 §3.15） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010022`（v1.34） |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -70,6 +70,8 @@ typedef void (*NycdeskInputCallback)(void* ctx, const NycdeskInputEvent* event);
 | 15 | `NYCDESK_EVENT_FILE_OP` | 4 字节小端事件类型（`NYCDESK_FILE_OP_*`）（v1.24） | 文件管理应答/进度/结束；消息原文从 `nycdesk_file_op_json` 取 |
 | 16 | `NYCDESK_EVENT_CLIPBOARD_STATE` | 4 字节小端 `remote_seq`（v1.27） | 剪贴板状态变化（对端通知到达、内容拉完、写本机完成/失败） |
 | 17 | `NYCDESK_EVENT_PRIVACY_SCREEN_STATE` | 12 字节小端：`int32` ok、`int32` enabled、`int32` capture_excluded（v1.32；v1.33 的 `input_blocked` 从快照取） | 隐私屏状态变化（`privacy_screen_ack` 到达）；真实值从 `nycdesk_privacy_screen_status` 取 |
+| 18 | `NYCDESK_EVENT_LOCK_SCREEN_STATE` | 12 字节小端：`int32` ok、`int32` lock_error、`uint32` seq（v1.34） | 锁屏结果（`lock_screen_ack` 到达）；真实值从 `nycdesk_lock_screen_status` 取 |
+| 19 | `NYCDESK_EVENT_LOCK_STATE` | 12 字节小端：`int32` kind（0 = `lock_state`，1 = `lock_share_state`）、`int32` value、`uint32` seq（v1.34） | 宿主推送的锁状态 / 锁屏画面共享状态；新会话重置（全零）也走这条；真实值从快照取 |
 
 帧级失败原因码（`NYCDESK_FRAME_REASON_*`）：
 
@@ -91,7 +93,8 @@ typedef void (*NycdeskInputCallback)(void* ctx, const NycdeskInputEvent* event);
 > v1.16 起的 `FILE_*` / `CAMERA_*` / `AUDIO_*` / `FILE_OP` / `CLIPBOARD_STATE` payload 同样只在
 > 回调执行期间有效（Dart 侧是异步派发）；需要值的地方走对应快照：`nycdesk_transfer_snapshot` /
 > `nycdesk_camera_status` / `nycdesk_audio_status` / `nycdesk_host_audio_status` /
-> `nycdesk_file_op_json` / `nycdesk_clipboard_status` / `nycdesk_privacy_screen_status`。
+> `nycdesk_file_op_json` / `nycdesk_clipboard_status` / `nycdesk_privacy_screen_status` /
+> `nycdesk_lock_screen_status`。
 
 输入事件**只**经 `NycdeskInputCallback` 传递，不进通用事件通道（避免同一事件两条路径）。
 
@@ -963,6 +966,78 @@ const char* nycdesk_privacy_screen_message(NycdeskInstance* instance);
   保持纯黑并打一行日志。只读本地文件，不做网络拉取。
 
 
+### 3.15 锁屏远端（v1.34，schema_rev 12/13/32）
+
+```c
+#define NYCDESK_EVENT_LOCK_SCREEN_STATE 18
+#define NYCDESK_EVENT_LOCK_STATE 19
+
+#define NYCDESK_LOCK_ERR_NONE 0
+#define NYCDESK_LOCK_ERR_UNSUPPORTED 1 /* CAPABILITY_UNSUPPORTED / VERSION_UNSUPPORTED */
+#define NYCDESK_LOCK_ERR_FAILED 2      /* INTERNAL / 其它：看 message 与 lock_error */
+
+#define NYCDESK_LOCK_SHARE_STOPPED 0
+#define NYCDESK_LOCK_SHARE_SHARING 1
+#define NYCDESK_LOCK_SHARE_FAILED 2
+
+#define NYCDESK_LOCK_SHARE_REASON_OK 0
+#define NYCDESK_LOCK_SHARE_REASON_SERVICE_UNAVAILABLE 1
+#define NYCDESK_LOCK_SHARE_REASON_SERVICE_BUSY 2
+#define NYCDESK_LOCK_SHARE_REASON_SERVICE_TOO_OLD 3
+#define NYCDESK_LOCK_SHARE_REASON_LOCAL 4
+
+typedef struct NycdeskLockState {
+  uint32_t struct_size;
+  int32_t  have_state;        /* 1 = 收到过 lock_screen_ack */
+  int32_t  ok;                /* 最近一次 ack 是否成功 */
+  int32_t  locked;            /* 1 = 远端此刻锁着（ack ok 或 lock_state=Locked） */
+  int32_t  lock_error;        /* LockWorkStation 失败时的 GetLastError；0 = 无 */
+  int32_t  error_code;        /* NYCDESK_LOCK_ERR_* */
+  uint32_t seq;               /* 最近一次 ack 回显的请求序号 */
+  int32_t  pending;           /* 1 = 请求已登记/已发出、在等 ack */
+  int32_t  have_lock_state;   /* 1 = 收到过 lock_state 推送 */
+  uint32_t lock_state_seq;    /* 最近一次 lock_state 的 seq（宿主实例内单调，宿主重启归零） */
+  int32_t  lock_share_state;  /* NYCDESK_LOCK_SHARE_* */
+  int32_t  lock_share_reason; /* NYCDESK_LOCK_SHARE_REASON_* */
+  uint32_t lock_share_seq;    /* 最近一次 lock_share_state 的 seq */
+} NycdeskLockState;
+
+int32_t nycdesk_lock_screen_available(NycdeskInstance* instance);
+int32_t nycdesk_lock_screen_set(NycdeskInstance* instance);
+int32_t nycdesk_lock_screen_status(NycdeskInstance* instance, NycdeskLockState* out);
+const char* nycdesk_lock_screen_message(NycdeskInstance* instance);
+```
+
+- 锁屏是**单程动作**：锁上之后被控端输入失效、画面切到 Windows 锁屏桌面，直到有人在被控端
+  本机解锁（或在锁屏画面里直接输入密码）。协议（`lock_screen` / `lock_screen_ack` /
+  `lock_state` / `lock_share_state`）与宿主侧早就有，这一组导出补的是桌面主控端入口。
+- `nycdesk_lock_screen_available` = 常驻会话在跑 + 本构建有这条通道；0 = 界面不显示入口
+  （宁可没有入口，也不要一个按下去永远失败的按钮）。
+- `nycdesk_lock_screen_set` **只入队**；界面**不得**乐观置位：真实结果经 `LOCK_SCREEN_STATE`
+  事件（`lock_screen_ack`）回来。已在途或已锁屏时返回 `NYCDESK_ERR_BUSY`（不重复发第二条）；
+  没有会话 / 会话未在运行时返回 `NYCDESK_ERR_UNSUPPORTED`。
+- `LOCK_SCREEN_STATE` payload = 12 字节小端：`int32 ok`、`int32 lock_error`、`uint32 seq`；
+  `LOCK_STATE` payload = 12 字节小端：`int32 kind`（0 = `lock_state`，1 = `lock_share_state`）、
+  `int32 value`（`lock_state`：1 = 锁着、0 = 解锁；`lock_share_state`：`NYCDESK_LOCK_SHARE_*`）、
+  `uint32 seq`。真实值一律取快照。
+- `lock_state` 的 `seq` 只在宿主实例内单调（宿主重启归零），消费方按「不重复」去重而不是
+  「更大」；`lock_share_state` 的 `seq` 同一实例内单调，旧值丢弃。
+- 失败时保持原状态（`locked` 仍是远端实际状态），原因在 `error_code` / `lock_error` /
+  `message`：`lock_error` 是 `LockWorkStation` 的 `GetLastError`（优先于协议错误码，用户
+  排查方向只有它给得出来）。`nycdesk_lock_screen_message` 是最近一次 ack 或
+  `lock_share_state` 的说明（空串 = 没有说明），线程私有副本，下次同线程调用或 `destroy`
+  后失效。
+- 锁屏画面共享失败原因（`lock_share_state=Failed`）：`ServiceUnavailable` = 被控端远程解锁
+  服务没运行；`ServiceBusy` = 正忙；`ServiceTooOld` = 组件过旧；`Local` = 被控端本侧起不来。
+  四条对应四个不同的下一步，界面必须把原因与下一步送到用户，并说清「画面黑不是断线」。
+- 新会话（`StartClientSession`）清零快照并先推一条**全零** `LOCK_STATE` 重置事件，界面据此
+  清掉自己的去重水位（否则新宿主实例的 `seq=1` 会被当成重复丢掉，NYCD-322 同款）。
+- 状态快照：没有会话时返回全零，不返回错误；`struct_size` 校验只写调用方声明的那部分
+  （基础前缀到 `error_code`；`seq` / `pending` / `have_lock_state` / `lock_state_seq` /
+  `lock_share_state` / `lock_share_reason` / `lock_share_seq` 为尾部字段，旧调用方传旧 size
+  时不会被写）。
+
+
 ---
 
 ## 4. 错误码 ↔ `Status` 映射
@@ -1123,11 +1198,12 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.12 | `nycdesk_clipboard_available` / `nycdesk_clipboard_status` / `nycdesk_clipboard_fetch` / `nycdesk_clipboard_apply` / `nycdesk_clipboard_push` / `nycdesk_clipboard_hint` / `nycdesk_clipboard_detail` |
 | §3.13 | `nycdesk_video_enable`（v1.29） |
 | §3.14 | `nycdesk_privacy_screen_available` / `nycdesk_privacy_screen_set` / `nycdesk_privacy_screen_set_ex` / `nycdesk_privacy_screen_status` / `nycdesk_privacy_screen_message`（v1.32；`_set_ex` 为 v1.33） |
+| §3.15 | `nycdesk_lock_screen_available` / `nycdesk_lock_screen_set` / `nycdesk_lock_screen_status` / `nycdesk_lock_screen_message`（v1.34） |
 
-共 **107** 个导出函数（v1.33 实测；v1.16 文件互传 12 个、v1.17 监听认证 2 个、v1.20 摄像头 8 个、
+共 **111** 个导出函数（v1.34 实测；v1.16 文件互传 12 个、v1.17 监听认证 2 个、v1.20 摄像头 8 个、
 v1.21 经信令连接 4 个、v1.22 光标 2 个 + 声音与静音 9 个、v1.23 信令探测 1 个、v1.24 文件管理
 10 个、v1.26 传输暂停/继续 2 个、v1.27 剪贴板 7 个、v1.28 跨机复制 2 个、v1.29 画面开关 1 个、
-v1.30 指定源 1 个；v1.31 摄像头遮挡字段无新增导出；v1.32 隐私屏 4 个；v1.33 隐私屏 `_set_ex` 1 个）；
+v1.30 指定源 1 个；v1.31 摄像头遮挡字段无新增导出；v1.32 隐私屏 4 个；v1.33 隐私屏 `_set_ex` 1 个；v1.34 锁屏远端 4 个）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /

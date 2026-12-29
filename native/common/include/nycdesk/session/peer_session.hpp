@@ -242,6 +242,12 @@ class PeerSession {
   // 同一条纪律：ack 是唯一真相，界面不做乐观置位；降级（capture_excluded=false）与
   // 失败必须能分开，所以这里交的是完整 ack 而不是一个 bool。
   using PrivacyScreenAckHandler = std::function<void(const protocol::PrivacyScreenAck&)>;
+  // 主控端收到 lock_screen_ack / lock_state / lock_share_state 时回调（v1.33 桌面主控端
+  // 入口）。与 privacy_screen_ack 同一条纪律：ack 是唯一真相，界面不做乐观置位；
+  // lock_state 的 seq 只在宿主实例内单调（宿主重启归零），由消费者按「不重复」去重。
+  using LockScreenAckHandler = std::function<void(const protocol::LockScreenAck&)>;
+  using LockStateHandler = std::function<void(const protocol::LockState&)>;
+  using LockShareStateHandler = std::function<void(const protocol::LockShareState&)>;
 
   // 远程解锁（schema_rev 14）。与 lock_screen 同一形态：处理器直接填好 ack 再返回。
   // 为什么 unlock 不返回 Status：它的四种失败（口令被拒/非锁屏态/执行端不可用/被用户关闭）
@@ -374,6 +380,8 @@ class PeerSession {
   Status SendVideoEnable(const protocol::VideoEnable& request);
   // 隐私屏请求（schema_rev 12）：主控端 → 被控端，被控端回 privacy_screen_ack。
   Status SendPrivacyScreen(const protocol::PrivacyScreen& request);
+  // 锁屏请求（schema_rev 12）：主控端 → 被控端，被控端回 lock_screen_ack。
+  Status SendLockScreen(const protocol::LockScreen& request);
 
   // 回一条控制应答（schema_rev 12）。为什么单独两个方法而不是 AcceptMessage：
   // 两条 ack 的结构不同，合成一个「万能 ack」就得在会话层做字段裁剪，而裁剪规则
@@ -611,6 +619,13 @@ class PeerSession {
   void SetPrivacyScreenAckHandler(PrivacyScreenAckHandler handler) {
     privacy_screen_ack_handler_ = std::move(handler);
   }
+  void SetLockScreenAckHandler(LockScreenAckHandler handler) {
+    lock_screen_ack_handler_ = std::move(handler);
+  }
+  void SetLockStateHandler(LockStateHandler handler) { lock_state_handler_ = std::move(handler); }
+  void SetLockShareStateHandler(LockShareStateHandler handler) {
+    lock_share_state_handler_ = std::move(handler);
+  }
   // 仅测试用：生产走 SetAsyncUnlockHandler（同步 handler 会占住会话循环，见下）。
   void SetUnlockHandler(UnlockHandler handler) { unlock_handler_ = std::move(handler); }
 
@@ -695,6 +710,9 @@ class PeerSession {
   LockScreenHandler lock_screen_handler_;
   PrivacyScreenHandler privacy_screen_handler_;
   PrivacyScreenAckHandler privacy_screen_ack_handler_;
+  LockScreenAckHandler lock_screen_ack_handler_;
+  LockStateHandler lock_state_handler_;
+  LockShareStateHandler lock_share_state_handler_;
   UnlockHandler unlock_handler_;
   AsyncUnlockHandler async_unlock_handler_;
   // 工作线程与会话循环之间唯一的交接点：worker 把 ack 放进队列，Pump 取走并发送。
