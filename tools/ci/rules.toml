@@ -203,7 +203,12 @@ platform_max_loc = 15100
 # （build.gradle.kts 只有 testImplementation），为一个剪贴板图片把整个 AndroidX Core 拉进来
 # 不值得；而 file:// URI 在 API 24+ 塞进剪贴板会抛 FileUriExposedException，所以自建一个
 # 只读、只服务缓存目录 clipboard-*.png 的 ContentProvider（约 60 行）。
-"apps/android/app/src/main" = 18400
+# 2026-12-28 批3-键盘（NYCD-457）抬到 18520：键盘直连输入（C 融合第二步，用户拍板）+ COL-281 规避
+# + 配对码按端点留存，三件都是用户点名的需求。①逻辑可下沉的已下沉：差分（DirectImeBridge）、规避顺序
+# （DialogImeGuard）、码留存（DirectCodeStore）都是纯逻辑独立单测；余下是 view/IME/Activity 平台胶水，
+# 不可下沉。②公共段已抽（prefs() 收 17 处多行调用，−26 行），dup_tokens 持平 30926 证明增量是新功能
+# 非重复。评审：Captain 2026-12-28（同意 18400→18520）。
+"apps/android/app/src/main" = 18520
 
 [contract]
 # 生成物第一行必须以此开头（前面加 "// "）

@@ -229,4 +229,35 @@ class KeyboardComposerTest {
         }
         assertEquals("分帧不许丢字", draft, remote.texts.joinToString(""))
     }
+
+    // ---------- ⌫/⏎ 本地编辑（457 一轮反馈：缓冲非空时绝不单独漏到远端） ----------
+
+    @Test
+    fun `退格按码点回退草稿不拆代理对`() {
+        val composer = composer()
+        val astral = String(Character.toChars(0x10000))
+        composer.edit("a" + astral + "b")
+        assertTrue(composer.editKey("backspace"))
+        assertEquals("a" + astral, composer.draft)
+        composer.editKey("backspace")
+        assertEquals("退格一次回退一整个码点（代理对成对消失）", "a", composer.draft)
+    }
+
+    @Test
+    fun `回车键把换行追加进草稿`() {
+        val composer = composer()
+        composer.edit("ab")
+        assertTrue(composer.editKey("enter"))
+        assertEquals("ab\n", composer.draft)
+    }
+
+    @Test
+    fun `空草稿或其它键返回false走远端`() {
+        val composer = composer()
+        assertFalse("空草稿 = 裸键是合法远端键", composer.editKey("backspace"))
+        assertFalse("空草稿 = 裸键是合法远端键", composer.editKey("enter"))
+        composer.edit("abc")
+        assertFalse("别的键（Home 等）不是本地编辑", composer.editKey("home"))
+        assertEquals("其它键不许碰草稿", "abc", composer.draft)
+    }
 }

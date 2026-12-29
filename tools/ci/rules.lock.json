@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "18fcf8cf588cf50e",
-          "value": 31193,
-          "why": "NYCD-455: IME composing fix + text framing + modifier logs change measured window; dup baseline re-signed at 30926/31193 digest 7e620291bbfa"
+          "digest": "80366355751796cf",
+          "value": 31263,
+          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
         },
         "abs_headroom": {
-          "digest": "8acc23987b8960d8",
-          "value": 267,
-          "why": "NYCD-455: IME composing fix + text framing + modifier logs change measured window; dup baseline re-signed at 30926/31193 digest 7e620291bbfa"
+          "digest": "8ede6b26343305e0",
+          "value": 337,
+          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -37,9 +37,9 @@
           "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
         },
         "files": {
-          "digest": "8b8b2039da03dec4",
-          "value": 1459,
-          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
+          "digest": "4a12e183a11f0e64",
+          "value": 1465,
+          "why": "批3-键盘（NYCD-457）二轮：直连 IME 加固/缓冲⌫⏎本地编辑/配对码留存（DirectCodeStore），dup_baseline 随代码重签"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "6b9c5a6a80c10d84",
-          "value": "7e620291bbfafb0482213503d865b7dfec0109917cb7a94abe0fddff329c5fb1",
-          "why": "NYCD-455: IME composing fix + text framing + modifier logs change measured window; dup baseline re-signed at 30926/31193 digest 7e620291bbfa"
+          "digest": "8d4210105863981f",
+          "value": "6ae9f9686a7bc9ea1a7a4bf2bfb135cdea412a7b58de167190e45e804d5dcac2",
+          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "398efb35c96516a1",
-          "value": 2079554,
-          "why": "NYCD-455: IME composing fix + text framing + modifier logs change measured window; dup baseline re-signed at 30926/31193 digest 7e620291bbfa"
+          "digest": "13ae518ebcfa994e",
+          "value": 2084176,
+          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -341,9 +341,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "boundary.platform_loc_budget.apps/android/app/src/main": {
-          "digest": "a752a3a1701d494f",
-          "value": 18400,
-          "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
+          "digest": "8f19d2e6436096c8",
+          "value": 18520,
+          "why": "批3-键盘（NYCD-457）：Captain 拍板 android 平台层预算 18400→18520（rules.toml 同批注释），工作区 token 随二轮修复正常增长"
         },
         "boundary.platform_loc_budget.native/win_media": {
           "digest": "bec29f1e78200107",

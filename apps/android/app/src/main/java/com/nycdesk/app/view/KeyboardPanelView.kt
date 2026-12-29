@@ -1,3 +1,5 @@
+@file:Suppress("TooManyFunctions") // 面板 + 键位区 + 直连修饰键条三块控件按内聚同居一个文件，超过单文件 11 个函数的上限。
+
 package com.nycdesk.app.view
 
 import android.content.Context
@@ -49,6 +51,9 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
 
         /** 用户按了粘滞修饰键（Ctrl/Alt/Shift）：锁存状态由宿主维护。 */
         fun onToggleKey(key: KeyboardPad.Key)
+
+        /** 用户点了「直连」开关：true 进直连（系统键盘直发），false 回缓冲面板。 */
+        fun onDirectMode(enabled: Boolean)
 
         fun onClose()
 
@@ -110,7 +115,12 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
             onKey = { key ->
                 val h = host
                 if (h != null) {
-                    if (key.toggle) h.onToggleKey(key) else h.onActionKey(key)
+                    when {
+                        key.toggle -> h.onToggleKey(key)
+                        // ⌫/⏎ 草稿非空 = 只编辑本地草稿（KeyboardComposer.editKey），不发包。
+                        composer.editKey(key.id) -> applyComposerState()
+                        else -> h.onActionKey(key)
+                    }
                 }
             }
         }
@@ -119,6 +129,7 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
             headerRow(
                 context,
                 onReset = { host?.onResetPosition() },
+                onDirect = { host?.onDirectMode(true) },
                 onClose = { host?.onClose() },
             ),
         )
@@ -359,20 +370,7 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         }
 
     private fun keyButton(key: KeyboardPad.Key, gapPx: Int): TextView =
-        FittingLabel(context, key.label, dp(context, KeyboardPad.LABEL_PAD_DP)).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, KeyboardPad.LABEL_SP)
-            gravity = Gravity.CENTER
-            setTextColor(UiPalette.INK_ARGB)
-            background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
-            isClickable = true
-            isFocusable = true
-            contentDescription = key.description
-            tag = key.id
-            layoutParams = LinearLayout.LayoutParams(
-                0, dp(context, UiPalette.CONTROL_DP), key.span.toFloat(),
-            ).apply { marginEnd = gapPx }
-            setOnClickListener { onKey?.invoke(key) }
-        }
+        padKeyButton(context, key, gapPx) { onKey?.invoke(it) }
 
     /**
      * 一个分页开关（字母页与功能键区共用同一套外观）。
@@ -453,9 +451,7 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         for (key in KeyboardPad.SPECIAL_KEYS) {
             if (!key.toggle) continue
             val button = keyButtons[key.id] ?: continue
-            val latched = key.scanCode in locked
-            button.background = keyTile(latched, dp(context, UiPalette.RADIUS_TILE_DP))
-            button.setTextColor(if (latched) UiPalette.ON_ACCENT_INK_ARGB else UiPalette.INK_ARGB)
+            paintLatch(button, key.scanCode in locked, dp(context, UiPalette.RADIUS_TILE_DP))
         }
     }
 
@@ -531,6 +527,36 @@ private fun rounded(color: Int, radiusPx: Int): Drawable = GradientDrawable().ap
     cornerRadius = radiusPx.toFloat()
 }
 
+/**
+ * 一颗键位按钮的公共外观（键位区 [KeyboardPadView] 与直连修饰键条 [ModifierBarView] 共用）：
+ * 标签、两态底、读屏文案与点击都从这一份出。
+ */
+internal fun padKeyButton(
+    context: Context,
+    key: KeyboardPad.Key,
+    gapPx: Int,
+    onClick: (KeyboardPad.Key) -> Unit,
+): TextView = FittingLabel(context, key.label, dp(context, KeyboardPad.LABEL_PAD_DP)).apply {
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, KeyboardPad.LABEL_SP)
+    gravity = Gravity.CENTER
+    setTextColor(UiPalette.INK_ARGB)
+    background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
+    isClickable = true
+    isFocusable = true
+    contentDescription = key.description
+    tag = key.id
+    layoutParams = LinearLayout.LayoutParams(
+        0, dp(context, UiPalette.CONTROL_DP), key.span.toFloat(),
+    ).apply { marginEnd = gapPx }
+    setOnClickListener { onClick(key) }
+}
+
+/** 锁存高亮：锁存的修饰键填充强调色，其余常态底（面板与直连条读同一份投影）。 */
+internal fun paintLatch(button: TextView, latched: Boolean, radiusPx: Int) {
+    button.background = keyTile(latched, radiusPx)
+    button.setTextColor(if (latched) UiPalette.ON_ACCENT_INK_ARGB else UiPalette.INK_ARGB)
+}
+
 /** 顶部拖动条：一根 32×4dp 的横线，看得见「这里能拖」。 */
 private fun handleStrip(context: Context): View = FrameLayout(context).apply {
     contentDescription = "拖动手柄：按住面板任意处可把键盘面板拖到屏幕上任意位置"
@@ -545,7 +571,12 @@ private fun handleStrip(context: Context): View = FrameLayout(context).apply {
     )
 }
 
-private fun headerRow(context: Context, onReset: () -> Unit, onClose: () -> Unit): View =
+private fun headerRow(
+    context: Context,
+    onReset: () -> Unit,
+    onDirect: () -> Unit,
+    onClose: () -> Unit,
+): View =
     LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -561,6 +592,8 @@ private fun headerRow(context: Context, onReset: () -> Unit, onClose: () -> Unit
             },
         )
         addView(smallButton(context, "复位", "复位键盘面板位置：回到屏幕底部居中", onReset))
+        // 模式开关的一头：面板 → 直连。另一头在底栏「键盘」槽（直连开着时点它回面板）。
+        addView(smallButton(context, "直连", "切换直连输入：点远端画面弹系统键盘，上屏一个字发一个字", onDirect))
         addView(smallButton(context, "✕", "收起键盘面板", onClose))
     }
 
@@ -632,8 +665,6 @@ private fun entryRow(
         setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 4))
         // 多行 + 禁止 IME 把回车当 action：这才是「回车 = 换行」。
         //
-        // 多行 + 禁止 IME 把回车当 action：这才是「回车 = 换行」。
-        //
         // NO_SUGGESTIONS 只关掉英文的联想/纠错改写（2026-12-21 撇号分词的教训）。
         // **不能**再上 VISIBLE_PASSWORD：密码变体会让输入法按密码框处理——不组词、
         // 不给候选、连中/英切换项都收掉（2026-12-28 真机：搜狗只剩字母直上，中文必死）。
@@ -670,4 +701,54 @@ private fun entryRow(
     row.addView(field)
     row.addView(send)
     return EntryRow(row, field, send)
+}
+
+/**
+ * 直连模式的修饰键条：Ctrl/Win/Alt/Shift 四颗粘滞键固定成一条（C 融合第二步）。
+ *
+ * 系统键盘弹着的时候它也必须够得着：贴在底栏上面 —— adjustResize 把 stage 压矮后，
+ * 底栏与这一条都悬在输入法上沿（Win 组合这类 IME 发不出的键全靠它）。键位表、外观、
+ * 锁存高亮全部复用面板那一套：这里没有第二份键位定义，直连与缓冲锁的是同一份
+ * [com.nycdesk.app.input.ModifierState]。
+ */
+class ModifierBarView(context: Context) : LinearLayout(context) {
+
+    /** 用户按了一颗粘滞修饰键（宿主转给 [com.nycdesk.app.input.ModifierState]）。 */
+    var onKey: ((KeyboardPad.Key) -> Unit)? = null
+
+    /** 用户点了「直连」标签：切回缓冲面板（模式开关的另一头，见 KeyboardPanelView 头部的「直连」）。 */
+    var onSwitchBack: (() -> Unit)? = null
+
+    /** 四颗键的按钮（id → 控件），测试与自动化按 id 定位。 */
+    val buttons = LinkedHashMap<String, TextView>()
+
+    init {
+        orientation = HORIZONTAL
+        contentDescription = "直连输入修饰键条"
+        background = panelSurface(context)
+        setPadding(dp(context, KeyboardPad.PAD_DP), dp(context, KeyboardPad.GAP_DP), dp(context, KeyboardPad.PAD_DP), dp(context, KeyboardPad.GAP_DP))
+        // 标签兼状态与开关：直连开着它就在，点一下回缓冲面板（与面板头部的「直连」互为一对）。
+        addView(smallButton(context, "直连", "回到缓冲模式面板（暂存+发送）") { onSwitchBack?.invoke() })
+        for (id in BAR_KEY_IDS) {
+            val key = KeyboardPad.SPECIAL_KEYS.first { it.id == id }
+            val button = padKeyButton(context, key, dp(context, KeyboardPad.GAP_DP)) { onKey?.invoke(it) }
+            // 条上不跨列：四颗均分一行（键位表里的 span 是面板 8 列网格的口径）。
+            (button.layoutParams as LinearLayout.LayoutParams).weight = 1f
+            buttons[key.id] = button
+            addView(button)
+        }
+    }
+
+    /** 锁存高亮：与面板同一份投影（宿主一个状态喂两处）。 */
+    fun refreshLatches(locked: Set<Int>) {
+        for (id in BAR_KEY_IDS) {
+            val key = KeyboardPad.SPECIAL_KEYS.first { it.id == id }
+            paintLatch(buttons.getValue(id), key.scanCode in locked, dp(context, UiPalette.RADIUS_TILE_DP))
+        }
+    }
+
+    companion object {
+        /** 条上的键（顺序即屏上顺序）：Ctrl/Win/Alt/Shift。 */
+        val BAR_KEY_IDS = listOf("ctrl", "win", "alt", "shift")
+    }
 }

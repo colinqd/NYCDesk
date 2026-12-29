@@ -68,6 +68,12 @@ class InputPadView(context: Context) : View(context) {
     /** 滚轮：delta 为 120 的倍数（正 = 向上滚）；x/y 为滚轮发生时的归一化光标位置。 */
     var onWheel: ((delta: Int, x: Int, y: Int) -> Unit)? = null
 
+    /**
+     * 单击（直连模式「点画面弹键盘」用）：判定器只在单击这条路上触发它，
+     * 拖动/长按/锁存都不算 —— 见 [TouchGestureTracker.onTap]。
+     */
+    var onTap: ((x: Float, y: Float) -> Unit)? = null
+
     /** 横向滚轮（schema_rev 11）：delta 为 120 的倍数（正 = 内容右移）；坐标口径同 [onWheel]。 */
     var onHWheel: ((delta: Int, x: Int, y: Int) -> Unit)? = null
 
@@ -288,6 +294,7 @@ class InputPadView(context: Context) : View(context) {
             onZoom?.invoke(x, y, factor)
             invalidate()
         }
+        tracker.onTap = { x, y -> onTap?.invoke(x, y) }
         tracker.onRelease = { onRelease?.invoke() }
         // 定性那一刻落一行日志：onWheel/onZoom 只在真发帧时响，照不出「被判成缩放所以没有滚轮」
         // 这一层，而这正是 2026-11-28 用户报「双指拖动滚不动」的最可能形态。

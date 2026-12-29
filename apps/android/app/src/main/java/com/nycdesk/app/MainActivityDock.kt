@@ -235,9 +235,7 @@ internal fun MainActivity.loadPanelAnchor(): ToolbarAnchor {
 }
 
 internal fun MainActivity.persistPanelAnchor() {
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putString(KEY_MOUSE_PANEL_ANCHOR, panelAnchor.encode())
-        .apply()
+    prefs().edit().putString(KEY_MOUSE_PANEL_ANCHOR, panelAnchor.encode()).apply()
 }
 
 // ---------- 常驻底栏与四块面板（NYCD-142：重建归类与布局） ----------
@@ -361,6 +359,13 @@ internal fun MainActivity.onDockSlotTapped(id: String) {
         SessionDock.RECORD -> toggleScreenRecording()
         SessionDock.LOCK_SCREEN -> onLockScreenTapped()
         SessionDock.UNLOCK -> onUnlockSlotTapped()
+        // 直连开着时这一枚是模式开关的另一头：退直连、回缓冲面板（面板头部的「直连」是另一半）。
+        SessionDock.KEYBOARD -> if (keyboardDirect) {
+            // 直连开着：这一枚只管把 IME 拉起来（模式不变）；回缓冲走键条标签上的「直连」。
+            showDirectIme("dock_keyboard")
+        } else {
+            applyOverlay(overlay.tap(id), "dock_" + id)
+        }
         else -> applyOverlay(overlay.tap(id), "dock_" + id)
     }
 }
@@ -543,9 +548,7 @@ internal fun MainActivity.loadDockAnchor(): ToolbarAnchor {
 }
 
 internal fun MainActivity.persistDockAnchor() {
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putString(KEY_DOCK_ANCHOR, dockAnchor.encode())
-        .apply()
+    prefs().edit().putString(KEY_DOCK_ANCHOR, dockAnchor.encode()).apply()
 }
 
 /** 一块面板：宽「能用多少用多少」，高度取它想要的内容高度，再被可用区域夹一次。 */
@@ -964,16 +967,13 @@ internal fun MainActivity.keyboardArea(): KeyboardShelf.Area = KeyboardShelf.Are
 )
 
 internal fun MainActivity.loadKeyboardAnchor(): ToolbarAnchor {
-    val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .getString(KEY_KEYBOARD_PANEL_ANCHOR, null)
+    val raw = prefs().getString(KEY_KEYBOARD_PANEL_ANCHOR, null)
         ?: return KeyboardShelf.DEFAULT
     return KeyboardShelf.decode(raw)
 }
 
 internal fun MainActivity.persistKeyboardAnchor() {
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putString(KEY_KEYBOARD_PANEL_ANCHOR, keyboardAnchor.encode())
-        .apply()
+    prefs().edit().putString(KEY_KEYBOARD_PANEL_ANCHOR, keyboardAnchor.encode()).apply()
 }
 
 /**
@@ -1059,9 +1059,7 @@ internal fun MainActivity.infoState(): SessionInfoState {
  */
 internal fun MainActivity.toggleDiag() {
     diagReadout = diagReadout.toggled()
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        .putBoolean(KEY_DIAG_READOUT, diagReadout.on)
-        .apply()
+    prefs().edit().putBoolean(KEY_DIAG_READOUT, diagReadout.on).apply()
     applyDiagReadout()
     Log.i("NYCDESK", "diag_readout=" + diagReadout.on)
 }
@@ -1083,8 +1081,7 @@ internal fun MainActivity.applyDiagReadout() {
 
 /** 记住的开关；读坏了就回到默认（开），不让界面因为一条坏配置起不来。 */
 internal fun MainActivity.loadDiagReadout(): DiagReadout = DiagReadout(
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .getBoolean(KEY_DIAG_READOUT, DiagReadout().on),
+    prefs().getBoolean(KEY_DIAG_READOUT, DiagReadout().on),
 )
 
 /**
