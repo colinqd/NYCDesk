@@ -183,10 +183,12 @@
 
 ## PR
 
-- **PR 待开**（base `integration`，分支 `feat/nycd-462-desktop-privacy-screen`）；开 PR 后回填 PR 号与
-  代码提交 sha（本报告随后提交）。
+- **PR #239**：https://github.com/colinqd/NYCDesk/pull/239（base `integration`，分支
+  `feat/nycd-462-desktop-privacy-screen`，代码提交 `ebdf4e421b299921b0e81d0d814fa7cd080c9390`；
+  本报告随后提交）。
 - 改动：31 个文件（+1840/−76），含 `reports/NYCD-462.md`、`reports/stage-b-metrics.md`、
   `tools/ci/dup_baseline.json` / `rules.lock.json` 按门禁要求刷新。
+- 自动评审：组织额度耗尽未跑成（`insufficient_credits`，无 findings）。
 
 ## Needs
 
