@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "2ba4d9397137abd3",
-          "value": 31799,
-          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
+          "digest": "c31cf3d60f630914",
+          "value": 31979,
+          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
         },
         "abs_headroom": {
-          "digest": "e8c5e943ad4fd9d1",
-          "value": 1056,
-          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
+          "digest": "5e968ce47ce4a17e",
+          "value": 888,
+          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "e65acb6a0d20706f",
-          "value": 30743,
-          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
+          "digest": "d37a536a4ea2ba72",
+          "value": 31091,
+          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
         },
         "files": {
-          "digest": "d3fb4415d5c03cf6",
-          "value": 1475,
-          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
+          "digest": "a13df1211cf4c38c",
+          "value": 1478,
+          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "3445682ad9ccb874",
-          "value": "39d1de8df3c397a818b99c9daa9776389763b06452e2a64a2e1e2037995ad871",
-          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
+          "digest": "07c63f85fae04f25",
+          "value": "4ae46780586a108535aca01ba2f6eebc9cc2c91476cb82deff5ba090b6705b49",
+          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "1b570f501935fd6d",
-          "value": 2119931,
-          "why": "NYCD-468：Android session 纯逻辑下沉 session/state/（shared_dirs 登记层级归属，平台 LOC 预算不变）"
+          "digest": "0971db7a9cb36e3d",
+          "value": 2131947,
+          "why": "NYCD-469：桌面端解锁服务 FFI v1.35（dup 刷新 31091/31979，余 888）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

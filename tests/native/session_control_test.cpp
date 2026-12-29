@@ -26,6 +26,7 @@ using nycdesk::session::PrivacyScreenControl;
 using nycdesk::session::PrivacyScreenOutcome;
 using nycdesk::session::PrivacyScreenResult;
 using nycdesk::session::SessionControlBackend;
+using nycdesk::session::UnlockServiceClient;
 
 // 假后端：只记下「谁在什么时候被调了、参数是什么」，不做任何 OS 调用。
 class FakeBackend final : public SessionControlBackend {
@@ -744,4 +745,193 @@ TEST(session_control_lock_share_reason_mapping_is_one_to_one) {
             std::string(LockShareFailureName(failures[j])));
     }
   }
+}
+
+// 主控端解锁服务通道（v1.35 / schema_rev 14）：get/set 共用一条回包，回包是 SCM 真值。
+//
+// 判据守的是三件产品事实：
+//   1. 请求发出后**不做乐观置位**：running/available 只能等回包；
+//   2. set 失败时回包仍是 SCM 真值（错误码只标 SET_FAILED，状态照回包）；
+//   3. 迟到的旧 seq 不覆盖当前状态；老被控端不支持时把在途请求翻成失败结论。
+TEST(unlock_service_client_get_is_not_optimistic) {
+  UnlockServiceClient client;
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.HasAwaitingReply());
+
+  CHECK(client.RequestGet());
+  // 在途时不许再登记第二条请求。
+  CHECK(!client.RequestGet());
+  CHECK(!client.RequestSet(true));
+  CHECK(client.snapshot().pending);
+  CHECK(!client.snapshot().have_state);
+
+  nycdesk::protocol::UnlockServiceGet request{};
+  nycdesk::protocol::UnlockServiceSet unused_set{};
+  bool is_set = true;
+  CHECK(client.TakePending(&request, &unused_set, &is_set));
+  CHECK(!is_set);
+  CHECK(request.action == nycdesk::protocol::ControlAction::UnlockServiceGet);
+  CHECK_EQ(request.seq, std::uint32_t{1});
+  CHECK(client.HasAwaitingReply());
+
+  nycdesk::protocol::UnlockServiceState reply{};
+  reply.action = nycdesk::protocol::ControlAction::UnlockServiceState;
+  reply.seq = 1;
+  reply.running = true;
+  reply.available = true;
+  reply.reason = "远程解锁服务正在运行";
+  client.OnState(reply);
+  const UnlockServiceClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(snapshot.running);
+  CHECK(snapshot.available);
+  CHECK_EQ(snapshot.seq, std::uint32_t{1});
+  CHECK(!snapshot.pending);
+  CHECK(snapshot.error_code.empty());
+  CHECK_EQ(snapshot.message, std::string("远程解锁服务正在运行"));
+  CHECK(!client.HasAwaitingReply());
+}
+
+// 服务在跑但无交互会话：running 与 available 必须分开保留（下一步动作不同）。
+TEST(unlock_service_client_keeps_running_and_available_separate) {
+  UnlockServiceClient client;
+  CHECK(client.RequestGet());
+  nycdesk::protocol::UnlockServiceGet request{};
+  nycdesk::protocol::UnlockServiceSet set_request{};
+  bool is_set = true;
+  CHECK(client.TakePending(&request, &set_request, &is_set));
+
+  nycdesk::protocol::UnlockServiceState reply{};
+  reply.seq = request.seq;
+  reply.running = true;
+  reply.available = false;
+  reply.reason = "远程解锁服务在运行，但当前没有交互会话（无人登录）";
+  client.OnState(reply);
+  const UnlockServiceClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.running);
+  CHECK(!snapshot.available);
+  CHECK(snapshot.error_code.empty());
+}
+
+// set 失败（权限不足）：回包仍是 SCM 真值，error_code 标 SET_FAILED，running 不乐观置位。
+TEST(unlock_service_client_set_failure_keeps_scm_truth) {
+  UnlockServiceClient client;
+  CHECK(client.RequestSet(true));
+  nycdesk::protocol::UnlockServiceGet get_request{};
+  nycdesk::protocol::UnlockServiceSet set_request{};
+  bool is_set = false;
+  CHECK(client.TakePending(&get_request, &set_request, &is_set));
+  CHECK(is_set);
+  CHECK(set_request.action == nycdesk::protocol::ControlAction::UnlockServiceSet);
+  CHECK_EQ(set_request.seq, std::uint32_t{1});
+  CHECK(set_request.enabled);
+
+  nycdesk::protocol::UnlockServiceState reply{};
+  reply.seq = set_request.seq;
+  reply.running = false;
+  reply.available = false;
+  reply.reason = "需要管理员权限才能启动（安装时未授予该账户权限）";
+  client.OnState(reply);
+  const UnlockServiceClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(!snapshot.running);
+  CHECK(!snapshot.available);
+  CHECK_EQ(snapshot.error_code, std::string("SET_FAILED"));
+  CHECK_EQ(snapshot.message, reply.reason);
+
+  // set 达到目标状态：error_code 清空。
+  CHECK(client.RequestSet(false));
+  CHECK(client.TakePending(&get_request, &set_request, &is_set));
+  CHECK(is_set);
+  CHECK(!set_request.enabled);
+  nycdesk::protocol::UnlockServiceState stopped{};
+  stopped.seq = set_request.seq;
+  stopped.running = false;
+  stopped.available = false;
+  stopped.reason = "远程解锁服务已经停止";
+  client.OnState(stopped);
+  CHECK(client.snapshot().error_code.empty());
+  CHECK_EQ(client.snapshot().seq, set_request.seq);
+}
+
+// 迟到的旧 seq 不覆盖当前状态，也不清掉在途标记。
+TEST(unlock_service_client_ignores_stale_seq) {
+  UnlockServiceClient client;
+  CHECK(client.RequestGet());
+  nycdesk::protocol::UnlockServiceGet get_request{};
+  nycdesk::protocol::UnlockServiceSet set_request{};
+  bool is_set = true;
+  CHECK(client.TakePending(&get_request, &set_request, &is_set));
+
+  nycdesk::protocol::UnlockServiceState stale{};
+  stale.seq = get_request.seq + 5;
+  stale.running = true;
+  stale.available = true;
+  stale.reason = "stale";
+  client.OnState(stale);
+  CHECK(!client.snapshot().have_state);
+  CHECK(client.HasAwaitingReply());
+
+  nycdesk::protocol::UnlockServiceState fresh{};
+  fresh.seq = get_request.seq;
+  fresh.running = false;
+  fresh.available = false;
+  fresh.reason = "远程解锁服务已停止";
+  client.OnState(fresh);
+  CHECK(client.snapshot().have_state);
+  CHECK(!client.snapshot().running);
+
+  // 当前没有在途请求时，再多来一条同 seq 的重复回包也不能改状态。
+  nycdesk::protocol::UnlockServiceState duplicate = fresh;
+  duplicate.running = true;
+  duplicate.available = true;
+  client.OnState(duplicate);
+  CHECK(!client.snapshot().running);
+}
+
+// 老被控端回的 VERSION_UNSUPPORTED / CAPABILITY_UNSUPPORTED：翻成 UNSUPPORTED 失败结论。
+TEST(unlock_service_client_unsupported_fails_awaiting_request) {
+  UnlockServiceClient client;
+  nycdesk::protocol::UnlockServiceState rejected{};
+  CHECK(!client.FailUnsupported("not supported", &rejected));
+
+  CHECK(client.RequestSet(true));
+  nycdesk::protocol::UnlockServiceGet get_request{};
+  nycdesk::protocol::UnlockServiceSet set_request{};
+  bool is_set = false;
+  CHECK(client.TakePending(&get_request, &set_request, &is_set));
+  CHECK(is_set);
+  CHECK(client.FailUnsupported("peer too old", &rejected));
+  CHECK(rejected.action == nycdesk::protocol::ControlAction::UnlockServiceState);
+  CHECK_EQ(rejected.seq, set_request.seq);
+  CHECK_EQ(rejected.reason, std::string("peer too old"));
+  const UnlockServiceClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK_EQ(snapshot.error_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(snapshot.message, std::string("peer too old"));
+  CHECK(!snapshot.pending);
+  CHECK(!client.HasAwaitingReply());
+  CHECK(!client.FailUnsupported("second", &rejected));
+}
+
+// 发送失败挂回去：重试分配新 seq，旧的在途回包不再被接受。
+TEST(unlock_service_client_mark_pending_retries_with_new_seq) {
+  UnlockServiceClient client;
+  CHECK(client.RequestGet());
+  nycdesk::protocol::UnlockServiceGet first_get{};
+  nycdesk::protocol::UnlockServiceSet first_set{};
+  bool is_set = true;
+  CHECK(client.TakePending(&first_get, &first_set, &is_set));
+  CHECK_EQ(first_get.seq, std::uint32_t{1});
+  client.MarkPending();
+  // 没发出去就不算在等回包：一条无关的 unsupported 不会被记到这次请求上。
+  CHECK(!client.HasAwaitingReply());
+  CHECK(!client.FailUnsupported("unrelated", nullptr));
+  CHECK(client.snapshot().pending);
+
+  nycdesk::protocol::UnlockServiceGet second_get{};
+  nycdesk::protocol::UnlockServiceSet second_set{};
+  CHECK(client.TakePending(&second_get, &second_set, &is_set));
+  CHECK_EQ(second_get.seq, std::uint32_t{2});
+  CHECK(client.HasAwaitingReply());
 }

@@ -32,6 +32,7 @@ import 'shared_modifier_state.dart';
 import 'key_repeat.dart';
 import 'letterbox_fit.dart';
 import 'lock_screen_controller.dart';
+import 'unlock_service_controller.dart';
 import 'media_lanes.dart';
 import 'mouse_lock.dart';
 import 'privacy_mute_link.dart';
@@ -114,6 +115,7 @@ class SessionShellPage extends StatefulWidget {
     this.hostAudioChannel,
     this.privacyScreenChannel,
     this.lockScreenChannel,
+    this.unlockServiceChannel,
     this.videoChannel,
     this.visible = true,
     this.reconnecting = false,
@@ -170,6 +172,9 @@ class SessionShellPage extends StatefulWidget {
 
   /// 锁屏远端通道（v1.34，schema_rev 12/13/32）。null = 老 DLL 没有这组导出，界面不显示入口。
   final LockScreenChannel? lockScreenChannel;
+
+  /// 被控端解锁服务通道（v1.35，schema_rev 14）。null = 老 DLL 没有这组导出，界面不显示入口。
+  final UnlockServiceChannel? unlockServiceChannel;
 
   /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）。「远程桌面」lane 的开/关走到
   /// 被控端：关 = 停采停编停发（键鼠不受影响）；开 = 恢复。null = 老 DLL
@@ -327,6 +332,10 @@ class _SessionShellPageState extends State<SessionShellPage>
   late final LockScreenController? _lockScreen = widget.lockScreenChannel == null
       ? null
       : LockScreenController(channel: widget.lockScreenChannel!);
+  /// 被控端解锁服务：生命周期跟着会话页（断开即销毁）。
+  late final UnlockServiceController? _unlockService = widget.unlockServiceChannel == null
+      ? null
+      : UnlockServiceController(channel: widget.unlockServiceChannel!);
   StreamSubscription<IncomingFileRequest>? _incoming;
 
   /// 对端发来的文件：先问人再收。收文件是往用户磁盘上写东西，不问就收等于让远端决定本机存什么。
@@ -653,6 +662,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     _hostAudio?.dispose();
     _privacyScreen?.dispose();
     _lockScreen?.dispose();
+    _unlockService?.dispose();
     // 销毁路径也要清：捕获态下页面被销毁（断开/切页）时，远端会留着按下的键；
     // 锁定态同理，夹取会留在进程里。
     if (_capturing) {
@@ -998,6 +1008,44 @@ class _SessionShellPageState extends State<SessionShellPage>
       return;
     }
     await lock.confirmLock();
+  }
+
+  /// 被控端解锁服务二次确认：启停的是**被控端**的 SYSTEM 服务（高影响操作），
+  /// 文案必须与设置页本机的「接受远程解锁请求」开关区分开，避免用户改错机器。
+  Future<void> _confirmUnlockService(UnlockServiceController service, bool enabled) async {
+    if (!service.canToggle) {
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        key: const Key('unlockServiceConfirmDialog'),
+        title: Text(enabled ? '启动被控端解锁服务？' : '停止被控端解锁服务？'),
+        content: Text(
+          '这会${enabled ? '启动' : '停止'}被控端（对方机器）上的 Windows SYSTEM 服务'
+          '「NYCDeskInput」（远程解锁服务），不是本机设置。\n\n'
+          '${enabled ? '启动后，对方机器锁屏时可由持配对码的主控端请求远程解锁。' : '停止后，对方机器无法通过本应用在锁屏界面代输口令，只能在被控端本机键盘解锁。'}\n\n'
+          '需要被控端账户在安装服务时已获授权（否则会提示需要管理员权限）。\n'
+          '确认操作对方机器再继续。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('unlockServiceConfirmCancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('unlockServiceConfirmOk'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(enabled ? '启动' : '停止'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    await service.setEnabled(enabled);
   }
 
   /// D4 状态胶囊（NYCD-433 批 1）：会话状态一行说清——连接中 / 已连接
@@ -1612,6 +1660,11 @@ class _SessionShellPageState extends State<SessionShellPage>
     if (!_panelVisible) {
       return;
     }
+    // 打开面板时查一次被控端解锁服务真值（与 Android「点解锁服务先 get」同口径）。
+    final UnlockServiceController? unlockService = _unlockService;
+    if (unlockService != null) {
+      unawaited(unlockService.refresh());
+    }
     final FocusNode? primary = FocusManager.instance.primaryFocus;
     if (primary == null || primary is FocusScopeNode) {
       _pageFocus.requestFocus();
@@ -1887,6 +1940,10 @@ class _SessionShellPageState extends State<SessionShellPage>
               privacyScreen: _privacyScreen,
               privacyMuteLink: _privacyMuteLink,
               lockScreen: _lockScreen,
+              unlockService: _unlockService,
+              onRequestUnlockServiceToggle: _unlockService == null
+                  ? null
+                  : (bool enabled) => unawaited(_confirmUnlockService(_unlockService, enabled)),
               // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
               // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
               media: _lanes,

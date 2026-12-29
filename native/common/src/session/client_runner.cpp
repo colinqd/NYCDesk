@@ -393,6 +393,19 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         }
       }
     }
+    if (config.unlock_service_control != nullptr &&
+        config.unlock_service_control->HasAwaitingReply()) {
+      protocol::UnlockServiceState rejected{};
+      const std::string message =
+          error.message.empty() ? "被控端这一版不支持远程解锁服务" : error.message;
+      if (config.unlock_service_control->FailUnsupported(message, &rejected) &&
+          config.on_unlock_service_state) {
+        try {
+          config.on_unlock_service_state(rejected);
+        } catch (...) {
+        }
+      }
+    }
   });
 
   // ---- 可视区切换驱动（schema_rev 22 验收）----
@@ -772,6 +785,23 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     if (config.on_lock_share_state) {
       try {
         config.on_lock_share_state(state);
+      } catch (...) {
+      }
+    }
+  });
+  // 解锁服务（unlock_service_state，schema_rev 14 / v1.35）：get 与 set 的统一回包，
+  // running / available 是宿主实查 SCM 的真值，reason 按协议契约绝不含口令/密钥/管道名。
+  session.SetUnlockServiceStateHandler([&config](const protocol::UnlockServiceState& state) {
+    std::printf("unlock_service_state seq=%u running=%d available=%d reason=%s\n",
+                static_cast<unsigned>(state.seq), state.running ? 1 : 0,
+                state.available ? 1 : 0, state.reason.c_str());
+    std::fflush(stdout);
+    if (config.unlock_service_control != nullptr) {
+      config.unlock_service_control->OnState(state);
+    }
+    if (config.on_unlock_service_state) {
+      try {
+        config.on_unlock_service_state(state);
       } catch (...) {
       }
     }
@@ -1567,6 +1597,26 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         } else {
           std::printf("lock_screen_sent seq=%u\n",
                       static_cast<unsigned>(lock_request.seq));
+          std::fflush(stdout);
+        }
+      }
+    }
+    // 解锁服务（schema_rev 14，v1.35）：查 SCM 真值 / 启停被控端 SYSTEM 服务；UI 线程
+    // 登记、会话线程发出；发不出去挂回去下一拍重发（同一意图，不产生新 seq）。
+    if (config.unlock_service_control != nullptr) {
+      protocol::UnlockServiceGet get_request{};
+      protocol::UnlockServiceSet set_request{};
+      bool is_set = false;
+      if (config.unlock_service_control->TakePending(&get_request, &set_request, &is_set)) {
+        const Status sent = is_set ? session.SendUnlockServiceSet(set_request)
+                                   : session.SendUnlockServiceGet(get_request);
+        if (!IsOk(sent)) {
+          config.unlock_service_control->MarkPending();
+        } else {
+          const std::uint32_t seq = is_set ? set_request.seq : get_request.seq;
+          std::printf("unlock_service_sent action=%s seq=%u enabled=%d\n",
+                      is_set ? "set" : "get", static_cast<unsigned>(seq),
+                      is_set && set_request.enabled ? 1 : 0);
           std::fflush(stdout);
         }
       }

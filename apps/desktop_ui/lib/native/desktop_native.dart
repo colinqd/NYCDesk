@@ -500,6 +500,34 @@ class LockScreenStateEvent {
   final String message;
 }
 
+/// 解锁服务通道（v1.35，schema_rev 14）：查询 / 启停被控端的远程解锁服务。
+///
+/// 与隐私屏/锁屏同一条纪律：`get`/`set` 只入队，界面**不得**乐观置位 —— 真实结果经
+/// unlockServiceStateEvents（unlock_service_state）回来。running 是 SCM 真值，
+/// available 是此刻能不能真的解锁（在跑 + 有交互会话），两者必须分开显示。
+abstract class UnlockServiceChannel {
+  bool get unlockServiceSupported;
+  bool get unlockServiceAvailable;
+
+  /// 查被控端解锁服务的真值（只入队）。返回 FFI 错误码（0 = 已排队）。
+  int unlockServiceGet();
+
+  /// 请求启停被控端的解锁服务（只入队）。返回 FFI 错误码（0 = 已排队）。
+  int unlockServiceSet({required bool enabled});
+
+  UnlockServiceStatusSnapshot? get unlockServiceStatus;
+  String get unlockServiceMessage;
+  Stream<UnlockServiceStateEvent> get unlockServiceStateEvents;
+}
+
+/// 一次解锁服务状态变化（快照后的值 + 最近一次 SCM 说明文字）。
+class UnlockServiceStateEvent {
+  const UnlockServiceStateEvent({required this.snapshot, this.message = ''});
+
+  final UnlockServiceStatusSnapshot snapshot;
+  final String message;
+}
+
 /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关
 /// 走到被控端。`videoEnable` 只入队；video_enable 没有应答消息（开关是幂等的
 /// 事实，被控端照单执行），所以这里没有状态流 —— 界面的 lane 状态就是唯一真相。
@@ -599,6 +627,7 @@ class FfiDesktopNative
         HostAudioChannel,
         PrivacyScreenChannel,
         LockScreenChannel,
+        UnlockServiceChannel,
         VideoControlChannel,
         ClipboardChannel {
   FfiDesktopNative._(this._ffi) {
@@ -841,6 +870,33 @@ class FfiDesktopNative
   @override
   Stream<LockScreenStateEvent> get lockStateEvents => _lockStateEvents.stream;
 
+  // ---- v1.35 解锁服务 ----
+
+  @override
+  bool get unlockServiceSupported => _ffi.supportsUnlockService;
+
+  @override
+  bool get unlockServiceAvailable =>
+      unlockServiceSupported && _ffi.unlockServiceAvailable(_instance) != 0;
+
+  @override
+  int unlockServiceGet() => _ffi.unlockServiceGet(_instance);
+
+  @override
+  int unlockServiceSet({required bool enabled}) =>
+      _ffi.unlockServiceSet(_instance, enabled: enabled);
+
+  @override
+  UnlockServiceStatusSnapshot? get unlockServiceStatus =>
+      _ffi.unlockServiceStatus(_instance);
+
+  @override
+  String get unlockServiceMessage => _ffi.unlockServiceMessage(_instance);
+
+  @override
+  Stream<UnlockServiceStateEvent> get unlockServiceStateEvents =>
+      _unlockServiceStates.stream;
+
   final StreamController<AudioStateEvent> _audioStates =
       StreamController<AudioStateEvent>.broadcast();
   final StreamController<HostAudioStateEvent> _hostAudioStates =
@@ -851,6 +907,8 @@ class FfiDesktopNative
       StreamController<LockScreenStateEvent>.broadcast();
   final StreamController<LockScreenStateEvent> _lockStateEvents =
       StreamController<LockScreenStateEvent>.broadcast();
+  final StreamController<UnlockServiceStateEvent> _unlockServiceStates =
+      StreamController<UnlockServiceStateEvent>.broadcast();
 
   final StreamController<CameraStateEvent> _cameraStates =
       StreamController<CameraStateEvent>.broadcast();
@@ -964,6 +1022,15 @@ class FfiDesktopNative
       _lockStateEvents.add(LockScreenStateEvent(
         snapshot: status,
         message: _ffi.lockScreenMessage(_instance),
+      ));
+    } else if (kind == nycdeskEventUnlockServiceState) {
+      final UnlockServiceStatusSnapshot? status = _ffi.unlockServiceStatus(_instance);
+      if (status == null) {
+        return;
+      }
+      _unlockServiceStates.add(UnlockServiceStateEvent(
+        snapshot: status,
+        message: _ffi.unlockServiceMessage(_instance),
       ));
     } else if (kind == nycdeskEventCameraState) {
       // 状态与尺寸一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
@@ -1419,6 +1486,7 @@ class FfiDesktopNative
     unawaited(_privacyScreenStates.close());
     unawaited(_lockScreenStates.close());
     unawaited(_lockStateEvents.close());
+    unawaited(_unlockServiceStates.close());
   }
 
   void _ensureAlive() {
