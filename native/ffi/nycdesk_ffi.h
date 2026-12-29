@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 31
+#define NYCDESK_FFI_VERSION_MINOR 32
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -77,8 +77,12 @@ extern "C" {
    nycdesk_audio_start 加参数**：老 DLL 有同名导出，加参数没法用符号缺失探测能力，
    调用方会以为「能选设备」却悄悄开成麦克风；_ex 缺符号时绑定只显示麦克风设备。
    v1.31：摄像头遮挡（schema_rev 37，NYCD-446）。NycdeskCameraStatus 末尾追加 occluded
-   字段（struct_size 校验拒绝旧布局，不会越界写）；老 DLL 没有该字段时按未遮挡解释。 */
-#define NYCDESK_FFI_ABI 0x0001001F
+   字段（struct_size 校验拒绝旧布局，不会越界写）；老 DLL 没有该字段时按未遮挡解释。
+   v1.32：隐私屏（schema_rev 12 的 privacy_screen / privacy_screen_ack，NYCD-462）。协议与
+   宿主侧早就有，缺的是桌面主控端入口。新增 §3.14 的 nycdesk_privacy_screen_* 一组导出、
+   NycdeskPrivacyScreenStatus 快照与 NYCDESK_EVENT_PRIVACY_SCREEN_STATE 事件；老导出与
+   老事件一个都没动。 */
+#define NYCDESK_FFI_ABI 0x00010020
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -909,6 +913,46 @@ NYCDESK_FFI_API const char* nycdesk_host_audio_message(NycdeskInstance* instance
    是否已交给会话通道。 */
 NYCDESK_FFI_API int32_t nycdesk_video_enable(NycdeskInstance* instance, int32_t enabled,
                                              const char* detail);
+
+/* ------------------------------------------------------------------------- */
+/* §3.x 隐私屏（v1.32，schema_rev 12 / NYCD-462）                              */
+/* ------------------------------------------------------------------------- */
+/* 被控端本机屏幕全黑、远端画面不受影响（capture_excluded=1）。宿主侧遮罩是点击穿透、
+   不抢焦点、不进 Alt+Tab 的全屏黑窗，本机软件照常运行。主控端只发请求，实际状态以
+   privacy_screen_ack 为唯一真相：降级（capture_excluded=0，远端也会黑）与失败必须能分开。 */
+
+/* 隐私屏状态变化（payload = 12 字节小端：int32 ok、int32 enabled、int32 capture_excluded）。
+   真实值一律取 nycdesk_privacy_screen_status 快照（异步派发后 payload 指针已失效）。 */
+#define NYCDESK_EVENT_PRIVACY_SCREEN_STATE 17
+
+#define NYCDESK_PRIVACY_ERR_NONE 0
+#define NYCDESK_PRIVACY_ERR_UNSUPPORTED 1 /* CAPABILITY_UNSUPPORTED / VERSION_UNSUPPORTED：被控端本版没有实现 */
+#define NYCDESK_PRIVACY_ERR_FAILED 2      /* INTERNAL / 其它：看 message */
+
+/* 隐私屏状态快照。调用方先置 struct_size = sizeof(NycdeskPrivacyScreenStatus)；
+   只写 struct_size 覆盖到的字段（老调用方传旧 size 时后面的字段不会被碰）。 */
+typedef struct NycdeskPrivacyScreenStatus {
+  uint32_t struct_size;
+  int32_t have_state;        /* 1 = 收到过 privacy_screen_ack */
+  int32_t ok;                /* 最近一次 ack 是否成功 */
+  int32_t enabled;           /* 遮罩实际状态（以 ack 为准，不是回显请求） */
+  int32_t capture_excluded;  /* 1 = 遮罩已从捕获排除（远端画面正常）；0 且 enabled=1 = 降级 */
+  int32_t error_code;        /* NYCDESK_PRIVACY_ERR_* */
+  uint32_t seq;              /* 最近一次 ack 回显的请求序号 */
+  int32_t pending;           /* 1 = 请求已登记/已发出、在等 ack */
+} NycdeskPrivacyScreenStatus;
+
+/* 隐私屏通道是否可用：常驻会话在跑 + 本构建有这条通道。
+   0 = 界面不显示开关（宁可没有入口，也不要一个按下去永远失败的按钮）。 */
+NYCDESK_FFI_API int32_t nycdesk_privacy_screen_available(NycdeskInstance* instance);
+/* 请求开启/关闭被控端隐私屏（只入队）。界面**不得**在这里改按钮状态：
+   真实状态经 PRIVACY_SCREEN_STATE 事件回来。 */
+NYCDESK_FFI_API int32_t nycdesk_privacy_screen_set(NycdeskInstance* instance, int32_t enabled);
+/* 状态快照。没有会话时返回全零，不返回错误。 */
+NYCDESK_FFI_API int32_t nycdesk_privacy_screen_status(NycdeskInstance* instance,
+                                                      NycdeskPrivacyScreenStatus* out);
+/* 最近一次失败/降级说明（空串 = 没有说明）。线程私有副本，下次同线程调用或 destroy 后失效。 */
+NYCDESK_FFI_API const char* nycdesk_privacy_screen_message(NycdeskInstance* instance);
 
 /* ------------------------------------------------------------------------- */
 /* §3.x 剪贴板（v1.27，schema_rev 34 / NYCD-328 阶段二）                       */

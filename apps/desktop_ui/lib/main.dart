@@ -432,6 +432,7 @@ Future<void> main(List<String> args) async {
     audioChannel: platform.audioChannel,
     videoChannel: platform.videoChannel,
     hostAudioChannel: platform.hostAudioChannel,
+    privacyScreenChannel: platform.privacyScreenChannel,
     clipboardChannel: platform.clipboardChannel,
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
@@ -515,6 +516,7 @@ class NycDeskApp extends StatelessWidget {
     this.audioChannel,
     this.videoChannel,
     this.hostAudioChannel,
+    this.privacyScreenChannel,
     this.clipboardChannel,
     this.fullscreen,
   });
@@ -541,6 +543,9 @@ class NycDeskApp extends StatelessWidget {
   /// 剪贴板通道（v1.27，schema_rev 34）。null = 老 DLL 没有这组导出，界面不显示剪贴板区。
   final ClipboardChannel? clipboardChannel;
   final HostAudioChannel? hostAudioChannel;
+
+  /// 隐私屏通道（v1.32，schema_rev 12），透传给壳 → 会话页。
+  final PrivacyScreenChannel? privacyScreenChannel;
 
   /// D3（NYCD-450）：会话页全屏/窗口切换能力；null = 不提供入口（测试/旧环境）。
   final SessionFullscreen? fullscreen;
@@ -619,6 +624,7 @@ class NycDeskApp extends StatelessWidget {
               audioChannel: audioChannel,
               videoChannel: videoChannel,
               hostAudioChannel: hostAudioChannel,
+              privacyScreenChannel: privacyScreenChannel,
               clipboardChannel: clipboardChannel,
               endpointStore: endpointStore,
               serverBookStore: serverBookStore,
@@ -641,6 +647,7 @@ class NycDeskApp extends StatelessWidget {
               audioChannel: audioChannel,
               videoChannel: videoChannel,
               hostAudioChannel: hostAudioChannel,
+              privacyScreenChannel: privacyScreenChannel,
               clipboardChannel: clipboardChannel,
               controlled: session,
               autostart: autostart,

@@ -1357,6 +1357,60 @@ TEST(peer_session_privacy_screen_ack_carries_effective_state) {
   CHECK_EQ(ack.seq, static_cast<std::uint32_t>(5));
 }
 
+// 隐私屏主控端入口（v1.32）：client.SendPrivacyScreen → host handler → ack → client handler。
+// 判据用「请求 enabled=true，ack 回 enabled=true / capture_excluded=false」：证明回包走的是
+// 实际状态与降级位，而不是把请求原样回显。
+TEST(peer_session_privacy_screen_client_round_trip_reports_effective_state) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig host_config;
+  host_config.auto_active = true;
+  host_config.local_role = protocol::Role::Host;
+  PeerSession host(*pair.b, clock, host_config);
+
+  PeerSessionConfig client_config;
+  client_config.auto_active = true;
+  client_config.local_role = protocol::Role::Client;
+  PeerSession client(*pair.a, clock, client_config);
+
+  int handled = 0;
+  host.SetPrivacyScreenHandler([&handled](const protocol::PrivacyScreen& request,
+                                          protocol::PrivacyScreenAck* ack) {
+    ++handled;
+    ack->action = protocol::ControlAction::PrivacyScreen;
+    ack->seq = request.seq;
+    ack->ok = true;
+    ack->enabled = true;
+    ack->capture_excluded = false;  // 降级：远端也会黑
+  });
+
+  bool got = false;
+  protocol::PrivacyScreenAck seen{};
+  client.SetPrivacyScreenAckHandler([&got, &seen](const protocol::PrivacyScreenAck& ack) {
+    got = true;
+    seen = ack;
+  });
+
+  protocol::PrivacyScreen request{};
+  request.action = protocol::ControlAction::PrivacyScreen;
+  request.seq = 31;
+  request.enabled = true;
+  CHECK_EQ(client.SendPrivacyScreen(request), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(host.Pump(), Status::Ok);
+  pair.b->Tick(0);
+  CHECK_EQ(client.Pump(), Status::Ok);
+
+  CHECK_EQ(handled, 1);
+  CHECK(got);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(31));
+  CHECK(seen.ok);
+  CHECK(seen.enabled);
+  CHECK(!seen.capture_excluded);
+  CHECK_EQ(client.control_acks_received(), static_cast<std::uint64_t>(1));
+  CHECK_EQ(client.unsupported_messages(), static_cast<std::uint64_t>(0));
+}
+
 // 认不出的消息必须**明确回错**（schema_rev 12）：客户端据此显示「远端版本不支持」，
 // 而不是让用户以为按钮坏了 / 断线了。
 TEST(peer_session_unknown_message_gets_explicit_error) {

@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "287c61d8094184d4",
-          "value": 31262,
-          "why": "NYCD-461 死代码清理（删 7 个零引用脚本 + 1 个零引用 Dart typedef）后刷新 dup 基线"
+          "digest": "5609cb5bad1efc6d",
+          "value": 31386,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "abs_headroom": {
-          "digest": "eaa0689a095d4394",
-          "value": 336,
-          "why": "NYCD-461 死代码清理（删 7 个零引用脚本 + 1 个零引用 Dart typedef）后刷新 dup 基线"
+          "digest": "396f804443825586",
+          "value": 247,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "e3dd5e597aeba3db",
-          "value": 30926,
-          "why": "NYCD-453 M1 收口：dup 棘轮基线重签到本批清理后的树（基点 a58afe833），数值为 --update-baseline 实测"
+          "digest": "d1ca3d0c12d3cd7f",
+          "value": 31139,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "files": {
-          "digest": "4a12e183a11f0e64",
-          "value": 1465,
-          "why": "批3-键盘（NYCD-457）二轮：直连 IME 加固/缓冲⌫⏎本地编辑/配对码留存（DirectCodeStore），dup_baseline 随代码重签"
+          "digest": "6b6803d3f23f64d0",
+          "value": 1468,
+          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "5d8097019bf05004",
-          "value": "9910c7d9a2482f71f814c71ba840c51870067bbc09a6a038203a99acf71c87fb",
-          "why": "NYCD-461 死代码清理（删 7 个零引用脚本 + 1 个零引用 Dart typedef）后刷新 dup 基线"
+          "digest": "49f23c997026db67",
+          "value": "f28e0de2e2946afae9b58fcb13e91ac8133932aaa96e1b6ea151fe84b565ebad",
+          "why": "NYCD-462 合入 integration（NYCD-461 死代码清理）后刷新 dup 基线并重签"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "af3293f9cf9536a6",
-          "value": 2084165,
-          "why": "NYCD-461 死代码清理（删 7 个零引用脚本 + 1 个零引用 Dart typedef）后刷新 dup 基线"
+          "digest": "da3b893d5777d1ad",
+          "value": 2092378,
+          "why": "NYCD-462 合入 integration（NYCD-461 死代码清理）后刷新 dup 基线并重签"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

@@ -156,5 +156,90 @@ void PrivacyScreenControl::Shutdown() {
   capture_excluded_ = false;
 }
 
+void PrivacyScreenClient::Request(bool enabled) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_ = true;
+  pending_enabled_ = enabled;
+}
+
+bool PrivacyScreenClient::TakePending(protocol::PrivacyScreen* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!pending_) {
+    return false;
+  }
+  pending_ = false;
+  awaiting_reply_ = true;
+  pending_seq_ = next_seq_++;
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::PrivacyScreen;
+    out->seq = pending_seq_;
+    out->enabled = pending_enabled_;
+  }
+  return true;
+}
+
+void PrivacyScreenClient::MarkPending() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_ = true;
+  // 没发出去就不算「在等回包」：否则一条无关的 VERSION_UNSUPPORTED 会被记到这次请求上。
+  awaiting_reply_ = false;
+}
+
+void PrivacyScreenClient::OnAck(const protocol::PrivacyScreenAck& ack) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_ || ack.seq != pending_seq_) {
+    return;
+  }
+  awaiting_reply_ = false;
+  state_.have_state = true;
+  state_.ok = ack.ok;
+  state_.error_code = ack.error_code;
+  state_.message = ack.message;
+  state_.seq = ack.seq;
+  state_.pending = false;
+  if (ack.ok) {
+    // 失败时保持原状态：界面显示的必须是远端**实际**的状态，不是我们想要的。
+    state_.enabled = ack.enabled;
+    state_.capture_excluded = ack.enabled && ack.capture_excluded;
+  }
+}
+
+bool PrivacyScreenClient::FailUnsupported(const std::string& message,
+                                          protocol::PrivacyScreenAck* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_) {
+    return false;
+  }
+  awaiting_reply_ = false;
+  state_.have_state = true;
+  state_.ok = false;
+  state_.error_code = "CAPABILITY_UNSUPPORTED";
+  state_.message = message;
+  state_.seq = pending_seq_;
+  state_.pending = false;
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::PrivacyScreen;
+    out->seq = pending_seq_;
+    out->ok = false;
+    out->enabled = state_.enabled;
+    out->capture_excluded = state_.capture_excluded;
+    out->error_code = state_.error_code;
+    out->message = message;
+  }
+  return true;
+}
+
+bool PrivacyScreenClient::HasAwaitingReply() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return awaiting_reply_;
+}
+
+PrivacyScreenClient::Snapshot PrivacyScreenClient::snapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Snapshot copy = state_;
+  copy.pending = awaiting_reply_ || pending_;
+  return copy;
+}
+
 }  // namespace session
 }  // namespace nycdesk

@@ -17,10 +17,12 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/auto_unlock.hpp"
 
 namespace nycdesk {
@@ -325,6 +327,48 @@ class PrivacyScreenControl {
   SessionControlBackend* backend_{nullptr};
   bool active_{false};
   bool capture_excluded_{false};
+};
+
+// 主控端隐私屏请求通道（schema_rev 12 的 privacy_screen / privacy_screen_ack，v1.32）。
+//
+// 与 HostAudioControl 同形：UI 线程登记意图，会话线程每拍取走发送；ack 是唯一真相，
+// 界面不做乐观置位 —— 降级（capture_excluded=false）与失败必须能分开。
+class PrivacyScreenClient {
+ public:
+  // UI 线程：登记一次切换请求（enabled = 目标状态）。
+  void Request(bool enabled);
+  // 会话线程：取走待发请求并分配 seq；false = 没有待发的。
+  bool TakePending(protocol::PrivacyScreen* out);
+  // 发送失败（通道忙/未 Active）：挂回去下一拍重发。
+  void MarkPending();
+  // 会话线程：收到 privacy_screen_ack。只接受与在途请求同 seq 的回包（迟到的旧 ack
+  // 不覆盖当前状态）；回包里的 enabled/capture_excluded 是**实际**状态，不是回显请求。
+  void OnAck(const protocol::PrivacyScreenAck& ack);
+  // 老被控端回的 VERSION_UNSUPPORTED / CAPABILITY_UNSUPPORTED：翻成本功能的失败结论，
+  // 否则界面要等满超时才显示「远端没有响应」。返回 false = 没有在等回包（不抢别人的错）。
+  bool FailUnsupported(const std::string& message, protocol::PrivacyScreenAck* out);
+  bool HasAwaitingReply() const;
+
+  struct Snapshot {
+    bool have_state{false};
+    bool ok{false};
+    bool enabled{false};
+    bool capture_excluded{false};
+    std::string error_code;
+    std::string message;
+    std::uint32_t seq{0};
+    bool pending{false};  // 请求已登记或已发出、在等 ack
+  };
+  Snapshot snapshot() const;
+
+ private:
+  mutable std::mutex mutex_;
+  bool pending_{false};
+  bool pending_enabled_{false};
+  bool awaiting_reply_{false};
+  std::uint32_t pending_seq_{0};
+  std::uint32_t next_seq_{1};
+  Snapshot state_{};
 };
 
 // 会话锁状态的会话级观察者（schema_rev 13）。

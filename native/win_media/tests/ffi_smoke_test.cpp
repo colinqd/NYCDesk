@@ -151,12 +151,14 @@ int main() {
   //                          有同名导出没法用符号缺失探测，_ex 缺符号时只显示麦克风
   //   v1.31 / schema_rev 37：NycdeskCameraStatus 末尾追加 occluded（摄像头遮挡，
   //                          NYCD-446）；struct_size 校验拒绝旧布局，不会越界写
+  //   v1.32 / schema_rev 12：nycdesk_privacy_screen_* 一组导出 + NycdeskPrivacyScreenStatus +
+  //                          NYCDESK_EVENT_PRIVACY_SCREEN_STATE（隐私屏，NYCD-462）
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x0001001F);
+  CHECK(NYCDESK_FFI_ABI == 0x00010020);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.31.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.32.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：

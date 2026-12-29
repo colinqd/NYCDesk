@@ -450,6 +450,22 @@ abstract class HostAudioChannel {
   Stream<HostAudioStateEvent> get hostAudioStateEvents;
 }
 
+/// 隐私屏通道（v1.32，schema_rev 12）：被控端本机屏幕全黑、远端画面不受影响。
+///
+/// 与静音同一条纪律：`set` 只入队，界面**不得**乐观置位 —— 真实状态（含降级位
+/// captureExcluded）经 privacyScreenStateEvents 回来。
+abstract class PrivacyScreenChannel {
+  bool get privacyScreenSupported;
+  bool get privacyScreenAvailable;
+
+  /// 只入队。返回 FFI 错误码（0 = 已排队）。
+  int privacyScreenSet({required bool enabled});
+
+  PrivacyScreenStatusSnapshot? get privacyScreenStatus;
+  String get privacyScreenMessage;
+  Stream<PrivacyScreenStateEvent> get privacyScreenStateEvents;
+}
+
 /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关
 /// 走到被控端。`videoEnable` 只入队；video_enable 没有应答消息（开关是幂等的
 /// 事实，被控端照单执行），所以这里没有状态流 —— 界面的 lane 状态就是唯一真相。
@@ -490,6 +506,29 @@ class HostAudioStateEvent {
   final bool pending;
 }
 
+/// 一次隐私屏状态变化（快照后的值，不是指针）。
+class PrivacyScreenStateEvent {
+  const PrivacyScreenStateEvent({
+    required this.haveState,
+    required this.ok,
+    required this.enabled,
+    required this.captureExcluded,
+    required this.errorCode,
+    required this.message,
+    required this.seq,
+    required this.pending,
+  });
+
+  final bool haveState;
+  final bool ok;
+  final bool enabled;
+  final bool captureExcluded;
+  final int errorCode;
+  final String message;
+  final int seq;
+  final bool pending;
+}
+
 /// 一次摄像头状态变化（快照后的值，不是指针）。
 class CameraStateEvent {
   const CameraStateEvent({
@@ -520,6 +559,7 @@ class FfiDesktopNative
         CameraChannel,
         AudioChannel,
         HostAudioChannel,
+        PrivacyScreenChannel,
         VideoControlChannel,
         ClipboardChannel {
   FfiDesktopNative._(this._ffi) {
@@ -711,10 +751,36 @@ class FfiDesktopNative
   @override
   Stream<HostAudioStateEvent> get hostAudioStateEvents => _hostAudioStates.stream;
 
+  // ---- v1.32 隐私屏 ----
+
+  @override
+  bool get privacyScreenSupported => _ffi.supportsPrivacyScreen;
+
+  @override
+  bool get privacyScreenAvailable =>
+      privacyScreenSupported && _ffi.privacyScreenAvailable(_instance) != 0;
+
+  @override
+  int privacyScreenSet({required bool enabled}) =>
+      _ffi.privacyScreenSet(_instance, enabled: enabled);
+
+  @override
+  PrivacyScreenStatusSnapshot? get privacyScreenStatus =>
+      _ffi.privacyScreenStatus(_instance);
+
+  @override
+  String get privacyScreenMessage => _ffi.privacyScreenMessage(_instance);
+
+  @override
+  Stream<PrivacyScreenStateEvent> get privacyScreenStateEvents =>
+      _privacyScreenStates.stream;
+
   final StreamController<AudioStateEvent> _audioStates =
       StreamController<AudioStateEvent>.broadcast();
   final StreamController<HostAudioStateEvent> _hostAudioStates =
       StreamController<HostAudioStateEvent>.broadcast();
+  final StreamController<PrivacyScreenStateEvent> _privacyScreenStates =
+      StreamController<PrivacyScreenStateEvent>.broadcast();
 
   final StreamController<CameraStateEvent> _cameraStates =
       StreamController<CameraStateEvent>.broadcast();
@@ -793,6 +859,21 @@ class FfiDesktopNative
         errorCode: status.errorCode,
         message: _ffi.hostAudioMessage(_instance),
         pending: false,
+      ));
+    } else if (kind == nycdeskEventPrivacyScreenState) {
+      final PrivacyScreenStatusSnapshot? status = _ffi.privacyScreenStatus(_instance);
+      if (status == null) {
+        return;
+      }
+      _privacyScreenStates.add(PrivacyScreenStateEvent(
+        haveState: status.haveState,
+        ok: status.ok,
+        enabled: status.enabled,
+        captureExcluded: status.captureExcluded,
+        errorCode: status.errorCode,
+        message: _ffi.privacyScreenMessage(_instance),
+        seq: status.seq,
+        pending: status.pending,
       ));
     } else if (kind == nycdeskEventCameraState) {
       // 状态与尺寸一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
@@ -1245,6 +1326,7 @@ class FfiDesktopNative
     unawaited(_cameraFrames.close());
     unawaited(_audioStates.close());
     unawaited(_hostAudioStates.close());
+    unawaited(_privacyScreenStates.close());
   }
 
   void _ensureAlive() {
