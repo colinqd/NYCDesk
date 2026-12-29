@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "80366355751796cf",
-          "value": 31263,
-          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
+          "digest": "287c61d8094184d4",
+          "value": 31262,
+          "why": "NYCD-461 死代码清理（删 7 个零引用脚本 + 1 个零引用 Dart typedef）后刷新 dup 基线"
         },
         "abs_headroom": {
-          "digest": "8ede6b26343305e0",
-          "value": 337,
-          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
+          "digest": "eaa0689a095d4394",
+          "value": 336,
+          "why": "NYCD-461 死代码清理（删 7 个零引用脚本 + 1 个零引用 Dart typedef）后刷新 dup 基线"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "8d4210105863981f",
-          "value": "6ae9f9686a7bc9ea1a7a4bf2bfb135cdea412a7b58de167190e45e804d5dcac2",
-          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
+          "digest": "5d8097019bf05004",
+          "value": "9910c7d9a2482f71f814c71ba840c51870067bbc09a6a038203a99acf71c87fb",
+          "why": "NYCD-461 死代码清理（删 7 个零引用脚本 + 1 个零引用 Dart typedef）后刷新 dup 基线"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "13ae518ebcfa994e",
-          "value": 2084176,
-          "why": "NYCD-457 批3-键盘：直连 IME + COL-281 规避 + 缓冲本地编辑（COL-255 格式注释沿用，预算 18520）"
+          "digest": "af3293f9cf9536a6",
+          "value": 2084165,
+          "why": "NYCD-461 死代码清理（删 7 个零引用脚本 + 1 个零引用 Dart typedef）后刷新 dup 基线"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
