@@ -79,6 +79,9 @@ class LockScreenController extends ChangeNotifier {
   /// 当前说明是不是警告（失败 / 已锁屏 / 共享失败）；false = 普通信息。
   bool get warning => _warning;
 
+  /// 锁屏画面共享失败（画面黑不是断线；原因见 [message]）。
+  bool get lockShareFailed => _lockShareFailed;
+
   /// 能不能发起一次新的锁屏请求（已锁屏或在途时不行 —— 单程动作，不能重复发）。
   bool get canRequest => available && !_pending && !_lockRequested;
 

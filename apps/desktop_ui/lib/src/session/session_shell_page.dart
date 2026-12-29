@@ -32,6 +32,8 @@ import 'shared_modifier_state.dart';
 import 'key_repeat.dart';
 import 'letterbox_fit.dart';
 import 'lock_screen_controller.dart';
+import 'remote_unlock_controller.dart';
+import 'unlock_service_availability.dart';
 import 'unlock_service_controller.dart';
 import 'media_lanes.dart';
 import 'mouse_lock.dart';
@@ -116,6 +118,7 @@ class SessionShellPage extends StatefulWidget {
     this.privacyScreenChannel,
     this.lockScreenChannel,
     this.unlockServiceChannel,
+    this.unlockChannel,
     this.videoChannel,
     this.visible = true,
     this.reconnecting = false,
@@ -175,6 +178,9 @@ class SessionShellPage extends StatefulWidget {
 
   /// 被控端解锁服务通道（v1.35，schema_rev 14）。null = 老 DLL 没有这组导出，界面不显示入口。
   final UnlockServiceChannel? unlockServiceChannel;
+
+  /// 远程解锁通道（v1.36，schema_rev 14）。null = 老 DLL 没有这组导出，界面不显示解锁入口。
+  final UnlockChannel? unlockChannel;
 
   /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）。「远程桌面」lane 的开/关走到
   /// 被控端：关 = 停采停编停发（键鼠不受影响）；开 = 恢复。null = 老 DLL
@@ -288,6 +294,7 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 断开前先把隐私屏联动静音恢复掉（会话关了就没通道可发了）。
   void _handleDisconnect() {
     _privacyMuteLink?.restoreForSessionEnd();
+    _remoteUnlock?.onSessionEnded();
     widget.onDisconnect();
   }
 
@@ -336,6 +343,8 @@ class _SessionShellPageState extends State<SessionShellPage>
   late final UnlockServiceController? _unlockService = widget.unlockServiceChannel == null
       ? null
       : UnlockServiceController(channel: widget.unlockServiceChannel!);
+  /// 远程解锁：依赖锁屏通道（锁态真值）与解锁通道（v1.36），缺一不进界面。
+  RemoteUnlockController? _remoteUnlock;
   StreamSubscription<IncomingFileRequest>? _incoming;
 
   /// 对端发来的文件：先问人再收。收文件是往用户磁盘上写东西，不问就收等于让远端决定本机存什么。
@@ -544,6 +553,18 @@ class _SessionShellPageState extends State<SessionShellPage>
     if (_privacyScreen != null && _hostAudio != null) {
       _privacyMuteLink = PrivacyMuteLink(privacy: _privacyScreen, hostAudio: _hostAudio);
     }
+    final LockScreenController? lockScreen = _lockScreen;
+    final UnlockChannel? unlockChannel = widget.unlockChannel;
+    if (lockScreen != null && unlockChannel != null) {
+      final UnlockServiceController? unlockService = _unlockService;
+      _remoteUnlock = RemoteUnlockController(
+        channel: unlockChannel,
+        lockChannel: lockScreen.channel,
+        service: unlockService == null
+            ? null
+            : UnlockServiceControllerAvailability(unlockService),
+      );
+    }
     // 小窗标题必须写清"是谁的摄像头"。这一步以前没人做：CameraController 有
     // bindPeer，但生产路径上没有任何地方调用，于是窗口永远显示"远端摄像头"，
     // 用户在同一屏上同时看到会话画面和它时只能猜。
@@ -609,6 +630,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     final bool nowRunning = widget.live?.sessionRunning ?? widget.session.sessionRunning;
     if (wasRunning && !nowRunning) {
       _privacyMuteLink?.restoreForSessionEnd();
+      _remoteUnlock?.onSessionEnded();
     }
     // 会话结束/降级成预览：锁定态必须解除 —— 光标被夹在窗口里而会话没了，
     // 用户连点别处都没法点；捕获态同理（已经没有人能收输入了，留着提示只会骗人）。
@@ -662,6 +684,8 @@ class _SessionShellPageState extends State<SessionShellPage>
     _hostAudio?.dispose();
     _privacyScreen?.dispose();
     _lockScreen?.dispose();
+    _remoteUnlock?.dispose();
+    _remoteUnlock = null;
     _unlockService?.dispose();
     // 销毁路径也要清：捕获态下页面被销毁（断开/切页）时，远端会留着按下的键；
     // 锁定态同理，夹取会留在进程里。
@@ -856,6 +880,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     final HostAudioController? hostAudio = _hostAudio;
     final PrivacyScreenController? privacy = _privacyScreen;
     final LockScreenController? lock = _lockScreen;
+    final RemoteUnlockController? unlock = _remoteUnlock;
     return <Widget>[
       if (audio != null)
         ListenableBuilder(
@@ -942,6 +967,32 @@ class _SessionShellPageState extends State<SessionShellPage>
                 )
               : const SizedBox.shrink(),
         ),
+      // 远程解锁（v1.36）：只在确认锁着（或刚发出锁屏请求）时出现；成功 ack 后
+      // peerLocked 立即变 false，入口随之隐藏。
+      if (unlock != null)
+        ListenableBuilder(
+          listenable: Listenable.merge(<Listenable?>[unlock, lock]),
+          builder: (BuildContext context, Widget? _) {
+            final bool locked = unlock.peerLocked == true ||
+                (unlock.peerLocked == null && (lock?.lockRequested ?? false));
+            if (!unlock.available || !locked) {
+              return const SizedBox.shrink();
+            }
+            final UnlockGate gate = unlock.gate;
+            return _toolbarIcon(
+              key: const Key('sessionToolbarUnlock'),
+              tooltip: unlock.actionLabel,
+              icon: Icons.lock_open,
+              color: gate == UnlockGate.pending
+                  ? const Color(0xFFF59E0B)
+                  : gate == UnlockGate.ready
+                      ? Colors.white70
+                      : Colors.white38,
+              onPressed:
+                  unlock.canAttempt ? () => unawaited(_openUnlockDialog(unlock)) : null,
+            );
+          },
+        ),
       // 输入法开关（D5）：默认关（原始按键是默认态）。开 = 绿（正在生效）。
       _toolbarIcon(
         key: const Key('sessionToolbarIme'),
@@ -1008,6 +1059,22 @@ class _SessionShellPageState extends State<SessionShellPage>
       return;
     }
     await lock.confirmLock();
+  }
+
+  /// 远程解锁一次性口令对话框（v1.36）：打开时刷新一次服务真值；关闭即销毁输入
+  /// 控制器。失败不自动重开（避免连点把 3 次机会用完），用户必须重新点入口。
+  Future<void> _openUnlockDialog(RemoteUnlockController unlock) async {
+    if (!unlock.available || !unlock.canAttempt) {
+      return;
+    }
+    unlock.refreshService();
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) => _UnlockDialog(
+        unlock: unlock,
+        lockScreen: _lockScreen,
+      ),
+    );
   }
 
   /// 被控端解锁服务二次确认：启停的是**被控端**的 SYSTEM 服务（高影响操作），
@@ -1941,6 +2008,7 @@ class _SessionShellPageState extends State<SessionShellPage>
               privacyMuteLink: _privacyMuteLink,
               lockScreen: _lockScreen,
               unlockService: _unlockService,
+              remoteUnlock: _remoteUnlock,
               onRequestUnlockServiceToggle: _unlockService == null
                   ? null
                   : (bool enabled) => unawaited(_confirmUnlockService(_unlockService, enabled)),
@@ -3472,6 +3540,130 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
         onPointerSignal: _onSignal,
         child: const SizedBox.expand(),
       ),
+    );
+  }
+}
+
+/// 远程解锁一次性口令对话框（v1.36）。
+///
+/// 输入框禁用纠错/建议/自动填充，提交或取消立刻清空；口令只交给控制器当次发送，
+/// 不进状态、日志、SnackBar 或语义标签。失败在框内显示内联错误，不自动重试。
+class _UnlockDialog extends StatefulWidget {
+  const _UnlockDialog({required this.unlock, this.lockScreen});
+
+  final RemoteUnlockController unlock;
+  final LockScreenController? lockScreen;
+
+  @override
+  State<_UnlockDialog> createState() => _UnlockDialogState();
+}
+
+class _UnlockDialogState extends State<_UnlockDialog> {
+  final TextEditingController _controller = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _cancel() {
+    _controller.clear();
+    Navigator.of(context).pop();
+  }
+
+  void _submit() {
+    final String text = _controller.text;
+    _controller.clear();
+    final UnlockSendOutcome outcome = widget.unlock.sendPassword(text);
+    if (outcome.status == UnlockSendStatus.sent) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() => _error = outcome.message);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final LockScreenController? lockScreen = widget.lockScreen;
+    final String? lockMessage = lockScreen?.message;
+    final bool showLockWarning =
+        lockScreen != null &&
+        lockScreen.warning &&
+        lockMessage != null &&
+        lockMessage.isNotEmpty;
+    final String? error = _error;
+    return AlertDialog(
+      key: const Key('unlockDialog'),
+      title: const Text('解锁被控端'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              '将把本次输入的口令经加密会话发送到被控端，由它在本机 Windows 登录界面输入。'
+              '仅本次使用，不保存、不记录。剩余 ${widget.unlock.attemptsLeft} 次尝试；'
+              '若始终不成功，请在被控端本机键盘解锁。',
+            ),
+            if (showLockWarning) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  lockMessage,
+                  key: const Key('unlockDialogLockWarning'),
+                  style: TextStyle(color: theme.colorScheme.onErrorContainer, fontSize: 12),
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('unlockPasswordField'),
+              controller: _controller,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              smartDashesType: SmartDashesType.disabled,
+              smartQuotesType: SmartQuotesType.disabled,
+              keyboardType: TextInputType.visiblePassword,
+              autofillHints: const <String>[],
+              textInputAction: TextInputAction.done,
+              onSubmitted: (String _) => _submit(),
+              decoration: const InputDecoration(
+                labelText: '被控端 Windows 口令',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            if (error != null && error.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                error,
+                key: const Key('unlockDialogError'),
+                style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('unlockDialogCancel'),
+          onPressed: _cancel,
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('unlockDialogConfirm'),
+          onPressed: _submit,
+          child: const Text('解锁'),
+        ),
+      ],
     );
   }
 }

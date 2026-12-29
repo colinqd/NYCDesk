@@ -1,18 +1,22 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart' show Utf8Pointer;
+import 'package:ffi/ffi.dart' show Utf8Pointer, calloc;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart'
     show
         LockScreenStatusSnapshot,
         NycdeskFfi,
+        NycdeskUnlockState,
         UnlockServiceStatusSnapshot,
+        UnlockStatusSnapshot,
         audioStartWithBindings,
         clampedOutputLength,
+        nycdeskErrBusy,
         nycdeskErrUnsupported,
         nycdeskEventConnected,
         nycdeskEventDisconnected,
@@ -22,10 +26,19 @@ import 'package:nycdesk_desktop_ui/native/ffi.dart'
         nycdeskEventLockScreenState,
         nycdeskEventLockState,
         nycdeskEventUnlockServiceState,
+        nycdeskEventUnlockState,
         nycdeskLockShareFailed,
         nycdeskLockShareReasonServiceBusy,
         nycdeskOk,
-        nycdeskUnlockServiceErrFailed;
+        nycdeskUnlockErrDisabled,
+        nycdeskUnlockErrFailed,
+        nycdeskUnlockErrNone,
+        nycdeskUnlockErrNotLocked,
+        nycdeskUnlockErrUnavailable,
+        nycdeskUnlockErrUnsupported,
+        nycdeskUnlockErrWrongPassword,
+        nycdeskUnlockServiceErrFailed,
+        unlockSendWithBinding;
 
 /// 只记录调用的假 [NycdeskFfi]：不加载 DLL，验证 dispose 顺序与事件守卫。
 class _FakeFfi implements NycdeskFfi {
@@ -36,8 +49,16 @@ class _FakeFfi implements NycdeskFfi {
   String lockScreenText = '';
   UnlockServiceStatusSnapshot? unlockServiceSnapshot;
   String unlockServiceText = '';
+  UnlockStatusSnapshot? unlockSnapshot;
+  String unlockText = '';
   @override
   bool supportsManifestVerify = false;
+  @override
+  bool supportsLockScreen = true;
+  @override
+  bool supportsPrivacyScreen = true;
+  @override
+  bool supportsUnlock = false;
 
   @override
   bool? verifyEcdsaP256(Uint8List signatureDer, Uint8List digest32, Uint8List publicKeySpki) =>
@@ -65,6 +86,12 @@ class _FakeFfi implements NycdeskFfi {
     }
     if (name == #unlockServiceMessage) {
       return unlockServiceText;
+    }
+    if (name == #unlockStatus) {
+      return unlockSnapshot;
+    }
+    if (name == #unlockMessage) {
+      return unlockText;
     }
     if (name == #destroy) {
       destroyCalls++;
@@ -176,6 +203,155 @@ void main() {
     expect(nycdeskEventLockScreenState, defines['NYCDESK_EVENT_LOCK_SCREEN_STATE']);
     expect(nycdeskEventLockState, defines['NYCDESK_EVENT_LOCK_STATE']);
     expect(nycdeskEventUnlockServiceState, defines['NYCDESK_EVENT_UNLOCK_SERVICE_STATE']);
+    expect(nycdeskEventUnlockState, defines['NYCDESK_EVENT_UNLOCK_STATE']);
+  });
+
+  test('远程解锁错误码与 nycdesk_ffi.h 的 NYCDESK_UNLOCK_ERR_* 一致', () {
+    final File header = File('../../native/ffi/nycdesk_ffi.h');
+    if (!header.existsSync()) {
+      markTestSkipped('找不到 ${header.path}，跳过错误码对照');
+      return;
+    }
+    final Map<String, int> defines = <String, int>{};
+    for (final String line in header.readAsLinesSync()) {
+      final RegExpMatch? match =
+          RegExp(r'^#define\s+NYCDESK_UNLOCK_ERR_([A-Z_]+)\s+(\d+)').firstMatch(line);
+      if (match != null) {
+        defines[match.group(1)!] = int.parse(match.group(2)!);
+      }
+    }
+    expect(defines, isNotEmpty, reason: '头文件里必须能解析出解锁错误码');
+    expect(nycdeskUnlockErrNone, defines['NONE']);
+    expect(nycdeskUnlockErrUnsupported, defines['UNSUPPORTED']);
+    expect(nycdeskUnlockErrWrongPassword, defines['WRONG_PASSWORD']);
+    expect(nycdeskUnlockErrNotLocked, defines['NOT_LOCKED']);
+    expect(nycdeskUnlockErrUnavailable, defines['UNAVAILABLE']);
+    expect(nycdeskUnlockErrDisabled, defines['DISABLED']);
+    expect(nycdeskUnlockErrFailed, defines['FAILED']);
+  });
+
+  test('NycdeskUnlockState 字段布局与 C 结构一致（24 字节）', () {
+    expect(sizeOf<NycdeskUnlockState>(), 24);
+    final Pointer<NycdeskUnlockState> state = calloc<NycdeskUnlockState>();
+    addTearDown(() => calloc.free(state));
+    state.ref
+      ..structSize = 24
+      ..haveState = 1
+      ..ok = 1
+      ..errorCode = nycdeskUnlockErrFailed
+      ..seq = 9
+      ..pending = 1;
+    expect(state.ref.structSize, 24);
+    expect(state.ref.haveState, 1);
+    expect(state.ref.ok, 1);
+    expect(state.ref.errorCode, nycdeskUnlockErrFailed);
+    expect(state.ref.seq, 9);
+    expect(state.ref.pending, 1);
+  });
+
+  test('远程解锁事件 21：真实值取快照，进 unlockStateEvents', () async {
+    final _FakeFfi ffi = _FakeFfi();
+    final FfiDesktopNative native = FfiDesktopNative.forTesting(ffi);
+    final List<UnlockStateEvent> events = <UnlockStateEvent>[];
+    final StreamSubscription<UnlockStateEvent> sub =
+        native.unlockStateEvents.listen(events.add);
+    ffi.unlockSnapshot = const UnlockStatusSnapshot(
+      haveState: true,
+      ok: false,
+      errorCode: nycdeskUnlockErrWrongPassword,
+      seq: 7,
+      pending: false,
+    );
+    ffi.unlockText = '口令被拒';
+
+    native.debugOnNativeEvent(nycdeskEventUnlockState);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(events, hasLength(1));
+    expect(events.single.snapshot.haveState, isTrue);
+    expect(events.single.snapshot.ok, isFalse);
+    expect(events.single.snapshot.errorCode, nycdeskUnlockErrWrongPassword);
+    expect(events.single.snapshot.seq, 7);
+    expect(events.single.snapshot.pending, isFalse);
+    expect(events.single.message, '口令被拒');
+
+    await sub.cancel();
+    native.dispose();
+  });
+
+  test('老 DLL 缺 unlock 符号：unlockSupported=false、unlockAvailable=0、send 返回 UNSUPPORTED，锁屏/隐私屏照常', () {
+    final _FakeFfi ffi = _FakeFfi();
+    final FfiDesktopNative native = FfiDesktopNative.forTesting(ffi);
+    expect(native.unlockSupported, isFalse);
+    expect(native.unlockAvailable, isFalse);
+    expect(
+      native.unlockSend(Uint8List.fromList(<int>[1, 2, 3])),
+      (rc: nycdeskErrUnsupported, seq: 0),
+    );
+    expect(native.lockScreenSupported, isTrue);
+    expect(native.privacyScreenSupported, isTrue);
+    native.dispose();
+  });
+
+  test('unlockSendWithBinding：调用后先清零再释放，错误与异常路径也释放', () {
+    final Uint8List input = Uint8List.fromList(utf8.encode('pw-471'));
+    Pointer<Uint8>? allocated;
+    bool released = false;
+    List<int>? seenDuringBind;
+    final ({int rc, int seq}) result = unlockSendWithBinding(
+      bind: (Pointer<Void> instance, Pointer<Uint8> bytes, int len, Pointer<Uint32> outSeq) {
+        allocated = bytes;
+        seenDuringBind = bytes.asTypedList(len).toList();
+        outSeq.value = 9;
+        return nycdeskOk;
+      },
+      instance: Pointer<Void>.fromAddress(0x1000),
+      bytes: input,
+      allocate: (int size) => calloc<Uint8>(size),
+      release: (Pointer<Uint8> ptr) {
+        released = true;
+        expect(allocated!.asTypedList(input.length).every((int b) => b == 0), isTrue,
+            reason: '释放前 native 缓冲必须已清零');
+        calloc.free(ptr);
+      },
+    );
+    expect(result, (rc: nycdeskOk, seq: 9));
+    expect(seenDuringBind, utf8.encode('pw-471'));
+    expect(released, isTrue);
+
+    final ({int rc, int seq}) errorResult = unlockSendWithBinding(
+      bind: (Pointer<Void> instance, Pointer<Uint8> bytes, int len, Pointer<Uint32> outSeq) {
+        outSeq.value = 5;
+        return nycdeskErrBusy;
+      },
+      instance: Pointer<Void>.fromAddress(0x1000),
+      bytes: input,
+      allocate: (int size) => calloc<Uint8>(size),
+      release: (Pointer<Uint8> ptr) => calloc.free(ptr),
+    );
+    expect(errorResult, (rc: nycdeskErrBusy, seq: 0));
+
+    bool releasedOnThrow = false;
+    Pointer<Uint8>? nativeOnThrow;
+    expect(
+      () => unlockSendWithBinding(
+        bind: (Pointer<Void> instance, Pointer<Uint8> bytes, int len, Pointer<Uint32> outSeq) {
+          nativeOnThrow = bytes;
+          throw StateError('boom');
+        },
+        instance: Pointer<Void>.fromAddress(0x1000),
+        bytes: input,
+        allocate: (int size) => calloc<Uint8>(size),
+        release: (Pointer<Uint8> ptr) {
+          releasedOnThrow = true;
+          expect(nativeOnThrow!.asTypedList(input.length).every((int b) => b == 0), isTrue,
+              reason: '异常路径释放前也必须清零');
+          calloc.free(ptr);
+        },
+      ),
+      throwsStateError,
+    );
+    expect(releasedOnThrow, isTrue);
   });
 
   test('解锁服务事件 20：真实值取快照，进 unlockServiceStateEvents', () async {
@@ -351,6 +527,7 @@ void main() {
       native.lockScreenStateEvents.listen(null, onDone: () => done.add('lockScreen')),
       native.lockStateEvents.listen(null, onDone: () => done.add('lockState')),
       native.unlockServiceStateEvents.listen(null, onDone: () => done.add('unlockService')),
+      native.unlockStateEvents.listen(null, onDone: () => done.add('unlockState')),
     ];
 
     native.dispose();
@@ -371,6 +548,7 @@ void main() {
       'lockScreen',
       'lockState',
       'unlockService',
+      'unlockState',
     });
     expect(native.isAvailable, isFalse);
     expect(ffi.destroyCalls, 1);

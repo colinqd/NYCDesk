@@ -231,6 +231,9 @@ class Field:
     required: bool
     doc: str = ""
     allow_empty: bool = False
+    # secret = true：秘密字段（当前只有 session.unlock.password）。只允许标注消息里的
+    # string 字段；C++ 生成器据此在编解码返回前从 json::Value 擦掉副本（见 emit_cpp）。
+    secret: bool = False
 
 
 @dataclass(frozen=True)
@@ -581,7 +584,14 @@ def _as_str_list(value: Any, path: Path, keypath: str) -> tuple[str, ...]:
     return items
 
 
-def _parse_fields(raw: dict[str, Any], path: Path, keypath: str, *, offsets_required: bool) -> tuple[Field, ...]:
+def _parse_fields(
+    raw: dict[str, Any],
+    path: Path,
+    keypath: str,
+    *,
+    offsets_required: bool,
+    secret_allowed: bool = False,
+) -> tuple[Field, ...]:
     if not isinstance(raw, dict) or not raw:
         raise SchemaError(path, keypath, "字段表不得为空")
     fields: list[Field] = []
@@ -599,6 +609,14 @@ def _parse_fields(raw: dict[str, Any], path: Path, keypath: str, *, offsets_requ
             if "allow_empty" in entry
             else False
         )
+        secret = _as_bool(entry["secret"], path, f"{field_path}.secret") if "secret" in entry else False
+        if secret:
+            # 擦除守卫只认 json::Value 里的 string 字段；结构体/媒体包头不是秘密承载点，
+            # 悄悄忽略标注会让「以为擦掉了其实没擦」，所以直接判 schema 错误。
+            if not secret_allowed:
+                raise SchemaError(path, f"{field_path}.secret", "secret 只允许标注消息字段（结构体/媒体包头不支持）")
+            if parse_type(type_text) != ("scalar", "string"):
+                raise SchemaError(path, f"{field_path}.secret", "secret 只允许标注 string 字段")
         doc = entry["doc"] if isinstance(entry.get("doc"), str) else ""
         offset: int | None = None
         if "offset" in entry:
@@ -615,6 +633,7 @@ def _parse_fields(raw: dict[str, Any], path: Path, keypath: str, *, offsets_requ
                 required=required,
                 doc=doc,
                 allow_empty=allow_empty,
+                secret=secret,
             )
         )
     return tuple(fields)
@@ -690,6 +709,7 @@ def load(repo_root: Path | str) -> Schema:
                 protocol_path,
                 f"{keypath}.fields",
                 offsets_required=False,
+                secret_allowed=True,
             )
             messages.append(
                 Message(

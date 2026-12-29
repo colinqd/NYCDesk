@@ -15,6 +15,7 @@
 #define NYCDESK_SESSION_SESSION_CONTROL_HPP_
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -505,6 +506,75 @@ class UnlockServiceClient {
   bool pending_enabled_{false};
   std::uint32_t pending_seq_{0};
   std::uint32_t next_seq_{1};
+  Snapshot state_{};
+};
+
+// 主控端远程解锁请求通道（schema_rev 14 的 unlock / unlock_ack，v1.36）。
+//
+// 与 LockScreenClient / UnlockServiceClient 同形（UI 线程登记、会话线程发送、ack 是唯一
+// 真相），但多两件必须自己守的事：
+//   1. 口令是协议里唯一的秘密字段：pending_ 持有它时，成功/超时/失败/重置/析构每一条
+//      路径都要 SecureZeroString，不能只依赖 std::string 析构；
+//   2. 35 秒超时（宿主助手 30s + 5s 余量）：丢 ack 后要自动释放 pending，允许下一次
+//      手动尝试；超时只清在途、不伪造 ack（迟到 ack 因 seq 不匹配被忽略）。
+enum class UnlockError : std::uint32_t {
+  None = 0,
+  Unsupported = 1,    // CAPABILITY_UNSUPPORTED / VERSION_UNSUPPORTED
+  WrongPassword = 2,  // UNLOCK_WRONG_PASSWORD
+  NotLocked = 3,      // UNLOCK_NOT_LOCKED
+  Unavailable = 4,    // UNLOCK_UNAVAILABLE
+  Disabled = 5,       // UNLOCK_DISABLED
+  Failed = 6,         // UNLOCK_FAILED / INTERNAL / 空 / 未知
+};
+
+class UnlockClient {
+ public:
+  static constexpr std::uint32_t kTimeoutMs = 35000;
+  static constexpr std::size_t kMaxPasswordBytes = 256;
+
+  UnlockClient() = default;
+  ~UnlockClient();
+  UnlockClient(const UnlockClient&) = delete;
+  UnlockClient& operator=(const UnlockClient&) = delete;
+
+  // UI/FFI 线程：登记一次解锁请求；已有在途/待发、空口令或超过 256 字节返回 false。
+  // seq 在登记时单调分配（起点 1），只在返回 true 时写入 out_seq。
+  bool Request(std::string password, std::uint32_t* out_seq);
+  // 会话线程：取走待发请求；无待发返回 false。首次发出时记 35s 起点。
+  bool TakePending(protocol::Unlock* out, std::uint64_t now_ms);
+  // 会话线程：发送失败（通道忙/未 Active）挂回去，保持同一 seq 与口令，下一拍重发。
+  // 不重置超时起点（避免反复发送失败把 35s 无限延长）。
+  void MarkPending(protocol::Unlock&& request);
+  // 会话线程：收到 unlock_ack；只接受 awaiting_reply_ 且 seq == pending_seq_。
+  bool OnAck(const protocol::UnlockAck& ack);
+  // 会话线程：老对端 VERSION_UNSUPPORTED / CAPABILITY_UNSUPPORTED 立即翻成本功能失败。
+  bool FailUnsupported(const std::string& message, protocol::UnlockAck* out);
+  // 会话线程：超时清理（会话循环每拍调用）。到点后擦除口令、清 pending/awaiting；
+  // 不伪造 ack、不产生事件；保留上一次结论。返回 true = 本次真的过期了。
+  bool ExpirePending(std::uint64_t now_ms);
+  // 会话结束/新会话：擦除 pending 口令并清零全部状态（含 next_seq_）。
+  void Reset();
+  bool HasAwaitingReply() const;
+
+  struct Snapshot {
+    bool have_state{false};
+    bool ok{false};
+    UnlockError error_code{UnlockError::None};
+    std::uint32_t seq{0};
+    bool pending{false};
+    std::string message;
+  };
+  Snapshot snapshot() const;
+
+ private:
+  mutable std::mutex mutex_;
+  protocol::Unlock pending_{};
+  bool has_pending_{false};
+  bool awaiting_reply_{false};
+  bool send_started_{false};
+  std::uint32_t pending_seq_{0};
+  std::uint32_t next_seq_{1};
+  std::uint64_t pending_since_ms_{0};
   Snapshot state_{};
 };
 

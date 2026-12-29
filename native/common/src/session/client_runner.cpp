@@ -29,6 +29,7 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/common/percentile.hpp"
+#include "nycdesk/common/zeroize.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/color_convert.hpp"
@@ -402,6 +403,18 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           config.on_unlock_service_state) {
         try {
           config.on_unlock_service_state(rejected);
+        } catch (...) {
+        }
+      }
+    }
+    if (config.unlock_control != nullptr && config.unlock_control->HasAwaitingReply()) {
+      protocol::UnlockAck rejected{};
+      const std::string message =
+          error.message.empty() ? "被控端这一版不支持远程解锁" : error.message;
+      if (config.unlock_control->FailUnsupported(message, &rejected) &&
+          config.on_unlock_ack) {
+        try {
+          config.on_unlock_ack(rejected);
         } catch (...) {
         }
       }
@@ -802,6 +815,22 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     if (config.on_unlock_service_state) {
       try {
         config.on_unlock_service_state(state);
+      } catch (...) {
+      }
+    }
+  });
+  // 远程解锁（unlock_ack，schema_rev 14 / v1.36）：日志只打 seq/ok/error_code ——
+  // message 来自对端，口令只在请求方向；日志里不出现任何口令标识符或整串 message。
+  session.SetUnlockAckHandler([&config](const protocol::UnlockAck& ack) {
+    std::printf("unlock_ack seq=%u ok=%d error_code=%s\n", static_cast<unsigned>(ack.seq),
+                ack.ok ? 1 : 0, ack.error_code.c_str());
+    std::fflush(stdout);
+    if (config.unlock_control != nullptr) {
+      config.unlock_control->OnAck(ack);
+    }
+    if (config.on_unlock_ack) {
+      try {
+        config.on_unlock_ack(ack);
       } catch (...) {
       }
     }
@@ -1618,6 +1647,22 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                       is_set ? "set" : "get", static_cast<unsigned>(seq),
                       is_set && set_request.enabled ? 1 : 0);
           std::fflush(stdout);
+        }
+      }
+    }
+    // 远程解锁（schema_rev 14，v1.36）：每拍先清 35s 超时，再取待发请求；发送失败挂回去
+    // 下一拍重发（同一 seq 与口令），发送成功立刻擦掉本拍局部副本里的口令（wire body 已在
+    // SendUnlock 内部擦掉）。
+    if (config.unlock_control != nullptr) {
+      config.unlock_control->ExpirePending(now_ms);
+      protocol::Unlock unlock_request{};
+      if (config.unlock_control->TakePending(&unlock_request, now_ms)) {
+        if (!IsOk(session.SendUnlock(unlock_request))) {
+          config.unlock_control->MarkPending(std::move(unlock_request));
+        } else {
+          std::printf("unlock_sent seq=%u\n", static_cast<unsigned>(unlock_request.seq));
+          std::fflush(stdout);
+          SecureZeroString(&unlock_request.password);
         }
       }
     }

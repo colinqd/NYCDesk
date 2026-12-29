@@ -27,6 +27,7 @@ import '../pairing/pairing_gateway.dart';
 import 'lock_screen_controller.dart';
 import 'privacy_mute_link.dart';
 import 'privacy_screen_controller.dart';
+import 'remote_unlock_controller.dart';
 import 'unlock_service_controller.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
@@ -197,6 +198,7 @@ class ControlPanel extends StatefulWidget {
     this.privacyMuteLink,
     this.lockScreen,
     this.unlockService,
+    this.remoteUnlock,
     this.onRequestUnlockServiceToggle,
     this.media,
     this.onToggleLane,
@@ -264,6 +266,9 @@ class ControlPanel extends StatefulWidget {
 
   /// 被控端解锁服务（v1.35，schema_rev 14）。null = 本版本没有这条通道，整块不显示。
   final UnlockServiceController? unlockService;
+
+  /// 远程解锁（v1.36，schema_rev 14）。null 或不可用时整行不显示。
+  final RemoteUnlockController? remoteUnlock;
 
   /// 点「启停被控端解锁服务」开关时的入口（由会话页弹二次确认，确认后才发 set）。
   /// null = 没有确认入口：开关置灰（不绕过二次确认直接启停被控端 SYSTEM 服务）。
@@ -389,7 +394,8 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildChannels(theme),
                               if (widget.privacyScreen != null ||
                                   widget.lockScreen != null ||
-                                  widget.unlockService != null) ...<Widget>[
+                                  widget.unlockService != null ||
+                                  widget.remoteUnlock != null) ...<Widget>[
                                 const SizedBox(height: 10),
                                 _buildRemoteControl(theme),
                               ],
@@ -871,7 +877,7 @@ class _ControlPanelState extends State<ControlPanel> {
     );
   }
 
-  /// 远程控制：隐私屏（v1.32）+ 锁屏远端（v1.34）+ 被控端解锁服务（v1.35）。
+  /// 远程控制：隐私屏（v1.32）+ 锁屏远端（v1.34）+ 被控端解锁服务（v1.35）+ 远程解锁（v1.36）。
   /// 动作入口在常驻工具条（与声音/静音同一条 D2 纪律），面板这里只放读数与失败原因 ——
   /// 同一件事在界面上只有一个按钮。解锁服务是带状态的开关，没有对应的单程工具条按钮，
   /// 入口就是这一行（文案写明「被控端」，与本机设置页的「远程解锁服务」区分）。
@@ -880,7 +886,8 @@ class _ControlPanelState extends State<ControlPanel> {
     final PrivacyMuteLink? muteLink = widget.privacyMuteLink;
     final LockScreenController? lock = widget.lockScreen;
     final UnlockServiceController? unlock = widget.unlockService;
-    if (privacy == null && lock == null && unlock == null) {
+    final RemoteUnlockController? remoteUnlock = widget.remoteUnlock;
+    if (privacy == null && lock == null && unlock == null && remoteUnlock == null) {
       return const SizedBox.shrink();
     }
     return Column(
@@ -917,6 +924,16 @@ class _ControlPanelState extends State<ControlPanel> {
           ListenableBuilder(
             listenable: unlock,
             builder: (BuildContext context, Widget? _) => _buildUnlockServiceRow(theme, unlock),
+          ),
+        ],
+        if (remoteUnlock != null) ...<Widget>[
+          const SizedBox(height: 6),
+          ListenableBuilder(
+            listenable: Listenable.merge(<Listenable?>[remoteUnlock, lock]),
+            builder: (BuildContext context, Widget? _) =>
+                remoteUnlock.available
+                    ? _buildUnlockRow(theme, remoteUnlock, lock)
+                    : const SizedBox.shrink(),
           ),
         ],
       ],
@@ -1119,6 +1136,68 @@ class _ControlPanelState extends State<ControlPanel> {
           Text(
             message,
             key: const Key('controlPanelUnlockServiceMessage'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: unlock.warning ? theme.colorScheme.error : theme.colorScheme.outline,
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 远程解锁（v1.36）：状态行 + 不可用原因 + 最近结论/失败 + 黑屏提示。
+  /// 动作入口在工具条（锁屏态才出现），这里只放读数，避免同一件事两个按钮。
+  Widget _buildUnlockRow(
+    ThemeData theme,
+    RemoteUnlockController unlock,
+    LockScreenController? lock,
+  ) {
+    final String? message = unlock.message;
+    final UnlockGate gate = unlock.gate;
+    final String reason = unlock.gateReason;
+    final bool blackScreen =
+        lock != null && lock.lockShareFailed && lock.message != null && lock.message!.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Icon(
+              unlock.unlockedByRemote ? Icons.lock_open : Icons.lock_open_outlined,
+              size: 16,
+              color: gate == UnlockGate.ready
+                  ? kSuccess
+                  : gate == UnlockGate.pending
+                      ? const Color(0xFFF59E0B)
+                      : theme.colorScheme.outline,
+            ),
+            const SizedBox(width: 6),
+            const Text('远程解锁'),
+          ],
+        ),
+        Text(
+          unlock.statusText,
+          key: const Key('controlPanelUnlockStatus'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 11,
+            color: gate == UnlockGate.ready ? kOkText : theme.colorScheme.outline,
+          ),
+        ),
+        if (reason.isNotEmpty)
+          Text(
+            reason,
+            key: const Key('controlPanelUnlockReason'),
+            style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline),
+          ),
+        if (blackScreen)
+          Text(
+            '画面黑不是断线；若解锁服务可用仍可尝试解锁，或按提示在被控端本机解锁',
+            key: const Key('controlPanelUnlockBlackScreen'),
+            style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
+          ),
+        if (message != null && message.isNotEmpty)
+          Text(
+            message,
+            key: const Key('controlPanelUnlockMessage'),
             style: theme.textTheme.labelSmall?.copyWith(
               color: unlock.warning ? theme.colorScheme.error : theme.colorScheme.outline,
             ),
