@@ -38,11 +38,8 @@ void main() {
   });
 
   testWidgets('连接后：默认不挂画面，两个按钮可点，空态卡说清下一步', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
-      enterCapture: false,
-      openDesktop: false,
     );
 
     expectNoKey('sessionTexture');
@@ -59,11 +56,9 @@ void main() {
   });
 
   testWidgets('未连接时两个按钮都是灰的', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
       session: sessionSummaryForTests(running: false),
-      enterCapture: false,
-      openDesktop: false,
     );
 
     for (final String key in kLaneKeys) {
@@ -75,12 +70,9 @@ void main() {
   });
 
   testWidgets('点远程桌面：画面与输入层出现；再点：一起消失', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       onInput: (DesktopInputEvent event) => 0,
-      enterCapture: false,
-      openDesktop: false,
     );
 
     await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
@@ -163,12 +155,9 @@ void main() {
     }
 
     testWidgets('远程桌面开着 = 绿；关着 = 白（可点）', (WidgetTester tester) async {
-      await pumpSessionShellPage(
+      await pumpSessionUiPage(
         tester,
-        session: sessionSummaryForTests(),
         onInput: (DesktopInputEvent event) => 0,
-        enterCapture: false,
-        openDesktop: false,
       );
       expect(iconOf(tester, 'sessionLaneDesktop').color, Colors.white70,
           reason: '还没打开时是"可以按"，不是"在工作"');
@@ -182,11 +171,9 @@ void main() {
 
     testWidgets('未连接时两路都是灰的（灰=不可用，不是"关着"）',
         (WidgetTester tester) async {
-      await pumpSessionShellPage(
+      await pumpSessionUiPage(
         tester,
         session: sessionSummaryForTests(running: false),
-        enterCapture: false,
-        openDesktop: false,
       );
       for (final String key in kLaneKeys) {
         expect(iconOf(tester, key).color, Colors.white38, reason: '$key 未连接时必须是灰的');
@@ -197,12 +184,9 @@ void main() {
       final MediaLanes lanes = MediaLanes();
       lanes.begin(MediaLane.camera);
       lanes.fail(MediaLane.camera, '被控端没有摄像头');
-      await pumpSessionShellPage(
+      await pumpSessionUiPage(
         tester,
-        session: sessionSummaryForTests(),
         media: lanes,
-        enterCapture: false,
-        openDesktop: false,
       );
 
       // 必须**钉住主题的错误色**，不能只写"不是绿/不是白"：把实现改成白 38 时
@@ -241,11 +225,8 @@ void main() {
     testWidgets('「断开连接」只剩页面上这一处，且是红色填充（红=停止）',
         (WidgetTester tester) async {
       int disconnects = 0;
-      await pumpSessionShellPage(
+      await pumpSessionUiPage(
         tester,
-        session: sessionSummaryForTests(),
-        enterCapture: false,
-        openDesktop: false,
         onDisconnect: () => disconnects++,
       );
       // 用户 2026-12-19 04:31：可收起的面板里那枚删掉，只留页面常驻的红主入口。
@@ -286,14 +267,11 @@ void main() {
     final MediaLanes lanes = MediaLanes();
     final FakeAudioChannel audio = FakeAudioChannel();
     final FakeHostAudioChannel hostAudio = FakeHostAudioChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       media: lanes,
       audioChannel: audio,
       hostAudioChannel: hostAudio,
-      enterCapture: false,
-      openDesktop: false,
     );
 
     expectNoKey('sessionLaneAudio');
@@ -377,11 +355,8 @@ void main() {
 
   // 老 DLL（没有 video_enable 导出）：开关退回纯本地行为，不能崩、不能卡开关。
   testWidgets('没有画面开关通道时：lane 照常开关（本地行为退回）', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
-      enterCapture: false,
-      openDesktop: false,
     );
     await tester.tap(find.byKey(const Key('sessionLaneDesktop')));
     await tester.pump();

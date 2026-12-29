@@ -262,14 +262,11 @@ void main() {
   testWidgets('工具条锁屏入口：点一下弹二次确认，确认后才发请求；ack 后显示已锁屏（不是断线）',
       (WidgetTester tester) async {
     final FakeLockScreenChannel channel = FakeLockScreenChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       lockScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
 
     expect(lockKey('controlPanelRemoteControl'), findsOneWidget);
@@ -320,14 +317,11 @@ void main() {
 
   testWidgets('取消二次确认不发请求', (WidgetTester tester) async {
     final FakeLockScreenChannel channel = FakeLockScreenChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       lockScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
 
     await tester.tap(lockKey('sessionToolbarLock'));
@@ -343,14 +337,11 @@ void main() {
 
   testWidgets('lock_share_state 失败：面板显示原因与下一步', (WidgetTester tester) async {
     final FakeLockScreenChannel channel = FakeLockScreenChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       lockScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
 
     await tester.tap(lockKey('sessionToolbarLock'));
@@ -377,14 +368,11 @@ void main() {
 
   testWidgets('lock_state 推送：远端本机锁屏/解锁都能在工具条与面板看到', (WidgetTester tester) async {
     final FakeLockScreenChannel channel = FakeLockScreenChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       lockScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
 
     channel.emitLockState(locked: true, seq: 1);
@@ -418,13 +406,10 @@ void main() {
   });
 
   testWidgets('老 DLL：没有锁屏通道时不显示入口', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     expect(lockKey('sessionToolbarLock'), findsNothing);
     await openSessionMore(tester);
     expect(lockKey('controlPanelRemoteControl'), findsNothing);
@@ -432,14 +417,11 @@ void main() {
 
   testWidgets('会话未建立：入口置灰，面板说清不可用', (WidgetTester tester) async {
     final FakeLockScreenChannel channel = FakeLockScreenChannel(lockScreenAvailable: false);
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       lockScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
     expect(lockText('会话未建立，锁屏远端不可用'), findsOneWidget);
     await tester.tap(lockKey('sessionToolbarLock'));

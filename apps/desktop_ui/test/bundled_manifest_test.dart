@@ -19,6 +19,8 @@ import 'package:nycdesk_desktop_ui/src/trust/dev_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/trust_keys.dart';
 
+import 'support/fixtures.dart';
+
 /// 仓库根的 `pki/`（app 侧工作目录是 apps/desktop_ui）。
 final Directory _pkiDir = () {
   for (final String candidate in <String>['../../pki', '../pki', '../../../pki']) {
@@ -82,18 +84,16 @@ void main() {
   group('内置 manifest 与 devtrust 的优先级（人审 F1）', _devTrustPriorityTests);
 
   test('真实 DLL 验签随包 manifest（需要 NYCDESK_FFI_DLL）', () {
-    final String? dllPath = Platform.environment['NYCDESK_FFI_DLL'];
-    if (dllPath == null || !File(dllPath).existsSync()) {
-      markTestSkipped('未设置 NYCDESK_FFI_DLL（本机没有构建好的 DLL），本组用例未执行');
+    final NycdeskFfi? ffi = openFfiDllOrSkip();
+    if (ffi == null) {
       return;
     }
-    final NycdeskFfi ffi = NycdeskFfi.open(dllPath);
     expect(ffi.supportsManifestVerify, isTrue);
     final String manifest = File('assets/manifest/endpoint.manifest.json').readAsStringSync();
     final VerifiedManifest verified = verifyManifest(
       manifest,
       builtinKeySet(),
-      _DllVerifier(ffi),
+      DllVerifier(ffi),
       DateTime.utc(2026, 12, 19),
     );
     expect(verified.keyId, 'nycd-prod-2026b');
@@ -106,7 +106,7 @@ void main() {
     json['signature'] =
         signature.substring(0, signature.length - 2) + (signature.endsWith('00') ? '01' : '00');
     expect(
-      () => verifyManifest(jsonEncode(json), builtinKeySet(), _DllVerifier(ffi),
+      () => verifyManifest(jsonEncode(json), builtinKeySet(), DllVerifier(ffi),
           DateTime.utc(2026, 12, 19)),
       throwsA(isA<ManifestTrustException>()
           .having((ManifestTrustException e) => e.failure, 'failure', ManifestFailure.badSignature)),
@@ -114,17 +114,15 @@ void main() {
   });
 
   test('设置页「导入并验签」的整条路径：真验签 + 真落盘（需要 NYCDESK_FFI_DLL）', () async {
-    final String? dllPath = Platform.environment['NYCDESK_FFI_DLL'];
-    if (dllPath == null || !File(dllPath).existsSync()) {
-      markTestSkipped('未设置 NYCDESK_FFI_DLL（本机没有构建好的 DLL），本组用例未执行');
+    final NycdeskFfi? ffi = openFfiDllOrSkip();
+    if (ffi == null) {
       return;
     }
-    final NycdeskFfi ffi = NycdeskFfi.open(dllPath);
     // 与 settings_page._inspectManifest 完全同一条：文件 → builtinKeySet() → 原生验签 → 落盘。
     final ManifestInspection inspection = await inspectManifestFile(
       path: '${_pkiDir.path}/manifest.json',
       keys: builtinKeySet(),
-      verifier: _DllVerifier(ffi),
+      verifier: DllVerifier(ffi),
       now: DateTime.utc(2026, 12, 19),
     );
     expect(inspection.ok, isTrue, reason: inspection.summary);
@@ -206,14 +204,4 @@ void _devTrustPriorityTests() {
     expect(resolved.verified.keyId, 'nycd-prod-2026b');
     expect(resolved.verified.version, 20261219);
   });
-}
-
-class _DllVerifier implements EcdsaVerifier {
-  _DllVerifier(this._ffi);
-
-  final NycdeskFfi _ffi;
-
-  @override
-  bool? verify(Uint8List signatureDer, Uint8List digest32, Uint8List publicKeySpki) =>
-      _ffi.verifyEcdsaP256(signatureDer, digest32, publicKeySpki);
 }

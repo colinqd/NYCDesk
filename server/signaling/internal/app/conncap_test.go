@@ -1,7 +1,6 @@
 package app_test
 
 import (
-	"log"
 	"net"
 	"strings"
 	"testing"
@@ -20,8 +19,7 @@ import (
 func TestMaxConnsRejectsExcessConnectionAndKeepsHookUsable(t *testing.T) {
 	var logs lockedLogBuffer
 	hookReady := make(chan net.Addr, 1)
-	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
-		cfg.Logger = log.New(&logs, "", 0)
+	addr := startLogCaptureServer(t, &logs, func(cfg *app.Config) {
 		cfg.MaxConns = 2
 		cfg.HookAddr = "127.0.0.1:0"
 		cfg.HookReady = func(a net.Addr) { hookReady <- a }
@@ -46,12 +44,7 @@ func TestMaxConnsRejectsExcessConnectionAndKeepsHookUsable(t *testing.T) {
 		t.Fatalf("第三条连接在 TCP 层应当能建立（超限是应用层拒绝）：%v", err)
 	}
 	defer func() { _ = third.Close() }()
-	_ = third.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if n, readErr := third.Read(make([]byte, 1)); readErr == nil {
-		t.Fatalf("超限连接必须被服务端关闭，实际读到 %d 字节", n)
-	} else if netErr, ok := readErr.(net.Error); ok && netErr.Timeout() {
-		t.Fatal("超限连接没有被关闭（读超时而不是 EOF）——上限根本没生效")
-	}
+	harness.AssertConnClosed(t, third, 3*time.Second, "超限连接")
 
 	// 健康检查走独立监听：主入口满了它也必须能用，否则"过载"会被运维读成"进程死了"。
 	payload := waitHookAndFetchHealthz(t, hookReady)
@@ -80,9 +73,7 @@ func TestMaxConnsRejectsExcessConnectionAndKeepsHookUsable(t *testing.T) {
 // 默认只留规范化后的长度；--log-code-digest 打开后才回到带指纹的形态（上一条用例）。
 func TestRegistryFailureLogOmitsCodeDigestByDefault(t *testing.T) {
 	var logs lockedLogBuffer
-	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
-		cfg.Logger = log.New(&logs, "", 0)
-	})
+	addr := startLogCaptureServer(t, &logs, nil)
 
 	client := harness.Dial(t, addr)
 	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: "ZZZZZZ"})

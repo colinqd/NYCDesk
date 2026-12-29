@@ -29,9 +29,7 @@ func DialWS(t *testing.T, addr string) *Client {
 	if err != nil {
 		t.Fatalf("ws 握手 %s 失败：%v", addr, err)
 	}
-	client := &Client{t: t, NetConn: netConn, Conn: conn}
-	t.Cleanup(func() { _ = client.Conn.Close() })
-	return client
+	return newClientWithConn(t, netConn, conn)
 }
 
 // AssertHalfOpenWSHandshakeClosed 发半截 WS 握手，断言服务端在 deadline 内关闭连接。
@@ -48,10 +46,5 @@ func AssertHalfOpenWSHandshakeClosed(t *testing.T, addr string, deadline time.Du
 	if _, err := io.WriteString(raw, "GET /signaling HTTP/1.1\r\nHost: x\r\n"); err != nil {
 		t.Fatalf("写半截握手失败：%v", err)
 	}
-	_ = raw.SetReadDeadline(time.Now().Add(deadline))
-	if _, err := raw.Read(make([]byte, 1)); err == nil {
-		t.Fatal("半截 WS 握手没有被关闭")
-	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		t.Fatalf("半截 WS 握手在 %s 内没有被关闭（读超时而不是 EOF）", deadline)
-	}
+	AssertConnClosed(t, raw, deadline, "半截 WS 握手")
 }

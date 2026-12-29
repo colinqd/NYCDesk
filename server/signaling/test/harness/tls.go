@@ -165,9 +165,7 @@ func DialTLSClient(t *testing.T, addr string, clientTLS *tls.Config) *Client {
 	if err != nil {
 		t.Fatalf("TLS 连接 %s 失败：%v", addr, err)
 	}
-	client := &Client{t: t, NetConn: conn, Conn: wire.NewNDJSON(conn)}
-	t.Cleanup(func() { _ = client.Conn.Close() })
-	return client
+	return newClientWithConn(t, conn, wire.NewNDJSON(conn))
 }
 
 // StartServerTLS 起一个**只开 TLS** 的信令服务端，返回地址 + 夹具。

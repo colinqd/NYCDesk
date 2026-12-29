@@ -13,6 +13,7 @@ import 'package:nycdesk_desktop_ui/src/file_manager/file_manager_window.dart';
 import 'package:nycdesk_desktop_ui/src/file_manager/file_source.dart';
 
 import 'file_manager_fakes.dart';
+export 'expect_keys.dart' show tapKey;
 
 const String kLocalHome = r'C:\home';
 
@@ -122,12 +123,6 @@ Future<void> tapRow(
   if (ctrl) {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
   }
-}
-
-/// 点一个带 Key 的控件并等一轮 settle（两行样板在十几个用例里重复，收成一个词）。
-Future<void> tapKey(WidgetTester tester, String key) async {
-  await tester.tap(find.byKey(Key(key)));
-  await tester.pumpAndSettle();
 }
 
 /// 点一个带 Key 的控件并只推进一帧（对话框/进度这类要在中间态断言）。

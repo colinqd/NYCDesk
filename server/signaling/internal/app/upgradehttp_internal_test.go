@@ -149,25 +149,11 @@ func TestUpgradeHandlerRequiresDirectory(t *testing.T) {
 
 // 真监听路径：证明 Run 在 TLS 之后真的把 HTTP 请求接走了（只有 handler 能用是不够的）。
 func TestRunServesUpgradeOverListener(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ready := make(chan net.Addr, 1)
-	go func() {
-		_ = Run(ctx, Config{
-			Listen:        "127.0.0.1:0",
-			SweepInterval: time.Hour,
-			UpgradeDir:    upgradeFixture(t),
-			Logger:        log.New(io.Discard, "", 0),
-			Ready:         func(addr net.Addr) { ready <- addr },
-		})
-	}()
-	var addr net.Addr
-	select {
-	case addr = <-ready:
-	case <-time.After(3 * time.Second):
-		t.Fatal("服务端未在 3s 内就绪")
-	}
-	conn, err := net.Dial("tcp", addr.String())
+	addr, _ := startServerForTest(t, Config{
+		SweepInterval: time.Hour,
+		UpgradeDir:    upgradeFixture(t),
+	})
+	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("连接失败：%v", err)
 	}

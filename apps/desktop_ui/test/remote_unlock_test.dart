@@ -41,17 +41,14 @@ Future<UnlockWidgetSetup> pumpUnlockPage(
   final FakeUnlockChannel unlock = unlockChannel ?? FakeUnlockChannel();
   final FakeLockScreenChannel lock = lockChannel ?? FakeLockScreenChannel();
   final FakeUnlockServiceChannel service = serviceChannel ?? FakeUnlockServiceChannel();
-  await pumpSessionShellPage(
+  await pumpSessionUiPage(
     tester,
-    session: sessionSummaryForTests(),
     lockScreenChannel: lock,
     unlockChannel: unlock,
     unlockServiceChannel: service,
     privacyScreenChannel: privacyScreenChannel,
-    enterCapture: false,
-    openDesktop: false,
+    pumps: 2,
   );
-  await tester.pump();
   return (unlock: unlock, lock: lock, service: service);
 }
 

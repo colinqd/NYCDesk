@@ -442,14 +442,11 @@ void main() {
 
   testWidgets('工具条隐私屏入口：点一下等回包，ack 后才显示开/关', (WidgetTester tester) async {
     final FakePrivacyScreenChannel channel = FakePrivacyScreenChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       privacyScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
 
     expect(privacyKey('controlPanelRemoteControl'), findsOneWidget);
@@ -483,14 +480,11 @@ void main() {
     WidgetTester tester,
   ) async {
     final FakePrivacyScreenChannel channel = FakePrivacyScreenChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       privacyScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
 
     final Finder blockSwitch = privacyKey('controlPanelPrivacyBlockInput');
@@ -539,13 +533,10 @@ void main() {
   ) async {
     final FakePrivacyScreenChannel channel = FakePrivacyScreenChannel();
     final FakeHostAudioChannel hostAudio = FakeHostAudioChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       privacyScreenChannel: channel,
       hostAudioChannel: hostAudio,
-      enterCapture: false,
-      openDesktop: false,
     );
     hostAudio.emitMute(haveState: true, ok: true, muted: false);
     await tester.idle();
@@ -588,14 +579,11 @@ void main() {
 
   testWidgets('降级 ack 在面板显示「远端也会黑」', (WidgetTester tester) async {
     final FakePrivacyScreenChannel channel = FakePrivacyScreenChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       privacyScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
 
     await tester.tap(privacyKey('sessionToolbarPrivacy'));
@@ -609,14 +597,11 @@ void main() {
 
   testWidgets('失败 ack 在面板显示失败原因', (WidgetTester tester) async {
     final FakePrivacyScreenChannel channel = FakePrivacyScreenChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       privacyScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
 
     await tester.tap(privacyKey('sessionToolbarPrivacy'));
@@ -636,13 +621,10 @@ void main() {
   });
 
   testWidgets('老 DLL：没有隐私屏通道时不显示入口', (WidgetTester tester) async {
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     expect(privacyKey('sessionToolbarPrivacy'), findsNothing);
     await openSessionMore(tester);
     expect(privacyKey('controlPanelRemoteControl'), findsNothing);
@@ -651,14 +633,11 @@ void main() {
   testWidgets('会话未建立：入口置灰，面板说清不可用', (WidgetTester tester) async {
     final FakePrivacyScreenChannel channel =
         FakePrivacyScreenChannel(privacyScreenAvailable: false);
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       privacyScreenChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
     await openSessionMore(tester);
     expect(privacyText('会话未建立，隐私屏不可用'), findsOneWidget);
     await tester.tap(privacyKey('sessionToolbarPrivacy'));

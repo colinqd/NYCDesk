@@ -19,6 +19,8 @@ import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/trust/dev_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
 
+import 'support/fixtures.dart';
+
 /// 假验签器。
 ///
 /// `verdict` 给出统一结论（true/false/null=本机没有验签能力）；`rejectFirstByte`
@@ -97,20 +99,8 @@ String _manifestText({
       '"signing_key_id":"$keyId","signature":"$signature"}';
 }
 
-ManifestKeySet _keyset({String keyId = 'nycd-test-key', Map<String, int>? revoked}) {
-  // 公钥内容不影响判定链（假验签器不看它），但必须是 91 字节的 P-256 SPKI 形状。
-  final Uint8List spki = Uint8List(91)
-    ..[0] = 0x30
-    ..[1] = 0x59
-    ..[26] = 0x04;
-  return ManifestKeySet(<ManifestKey>[ManifestKey(keyId, spki)], revoked);
-}
-
-Directory _tempDir() {
-  final Directory dir = Directory.systemTemp.createTempSync('nycd-trust-');
-  addTearDown(() => dir.deleteSync(recursive: true));
-  return dir;
-}
+ManifestKeySet _keyset({String keyId = 'nycd-test-key', Map<String, int>? revoked}) =>
+    fakeKeySet(keyId: keyId, revoked: revoked);
 
 TrustOptions _options(
   Directory dir, {
@@ -253,7 +243,7 @@ void main() {
     // COL-78：devtrust 的意义就是"不依赖系统 keyring 的开发身份"，所以空 keyring 下
     // 它必须仍然可达——否则本机构建永远拿不到会话身份，只能明文会话。
     test('COL-78：空 keyring + devtrust → 取到开发身份（含 session_pins）', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       final ResolvedTrust resolved = resolveTrust(_now,
           _options(dir, keys: ManifestKeySet(<ManifestKey>[]), devTrust: true));
       expect(resolved.source, TrustSource.devTrust);
@@ -263,7 +253,7 @@ void main() {
     });
 
     test('没有内置公钥表 → 取值阶段明确失败（noKeyring）', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       expect(
         () => resolveTrust(_now, _options(dir, keys: ManifestKeySet(<ManifestKey>[]))),
         throwsA(isA<ManifestTrustException>()
@@ -274,7 +264,7 @@ void main() {
 
   group('取值与回退', () {
     test('没有 manifest → 明确失败，不回退到任何内置值', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       expect(
         () => resolveTrust(_now, _options(dir)),
         throwsA(isA<ManifestTrustException>().having(
@@ -283,7 +273,7 @@ void main() {
     });
 
     test('候选通过 → source=candidate 且落盘副本', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       File('${dir.path}${Platform.pathSeparator}endpoint.json').writeAsStringSync(_manifestText());
       final ResolvedTrust resolved = resolveTrust(_now, _options(dir));
       expect(resolved.source, TrustSource.candidate);
@@ -292,7 +282,7 @@ void main() {
     });
 
     test('候选验签通过但副本写盘失败：仍用候选，并带出 persistWarning（D-05）', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       final File blocker = File('${dir.path}${Platform.pathSeparator}blocker');
       blocker.writeAsStringSync('not a directory');
       final TrustOptions options = TrustOptions(
@@ -311,7 +301,7 @@ void main() {
     });
 
     test('候选被拒 → 用上次已验证副本，并带出拒绝原因', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       File('${dir.path}${Platform.pathSeparator}$kLastGoodFileName').writeAsStringSync(_manifestText());
       // 首字节 0xde 的签名被判坏，其余按通过：模拟"候选被改、副本完好"。
       File('${dir.path}${Platform.pathSeparator}endpoint.json')
@@ -323,7 +313,7 @@ void main() {
     });
 
     test('回滚候选（版本更低）→ 用副本并说明回滚', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       File('${dir.path}${Platform.pathSeparator}$kLastGoodFileName')
           .writeAsStringSync(_manifestText(version: 20270101));
       File('${dir.path}${Platform.pathSeparator}endpoint.json')
@@ -334,7 +324,7 @@ void main() {
     });
 
     test('devtrust 只在"一个 manifest 都没有"时生效', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       final ResolvedTrust resolved =
           resolveTrust(_now, _options(dir, devTrust: true));
       expect(resolved.source, TrustSource.devTrust);
@@ -342,7 +332,7 @@ void main() {
     });
 
     test('有候选但验不过时，devtrust 也不接管', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       File('${dir.path}${Platform.pathSeparator}endpoint.json').writeAsStringSync(_manifestText());
       expect(
         () => resolveTrust(_now, _options(dir, devTrust: true, verifier: _FakeVerifier(false))),
@@ -352,7 +342,7 @@ void main() {
     });
 
     test('副本文件存在但验不过时，devtrust 也不接管', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       File('${dir.path}${Platform.pathSeparator}$kLastGoodFileName').writeAsStringSync('{"schema":1}');
       expect(
         () => resolveTrust(_now, _options(dir, devTrust: true)),
@@ -363,7 +353,7 @@ void main() {
 
   group('开发身份的文件覆盖（NYCDESK_DEVTRUST_FILE）', () {
     test('给了存在的文件 → 读它的内容；缺失/空变量 → null（不静默换成别的文档）', () {
-      final Directory dir = _tempDir();
+      final Directory dir = tempDirForTest('nycd-trust-');
       final File file = File('${dir.path}${Platform.pathSeparator}dev.json');
       file.writeAsStringSync(kDevDocument);
       expect(
@@ -398,12 +388,10 @@ void main() {
 
   group('真实 DLL 验签（需要 NYCDESK_FFI_DLL）', () {
     test('用 Go 向量验签通过（跨语言证据）', () {
-      final String? dllPath = Platform.environment['NYCDESK_FFI_DLL'];
-      if (dllPath == null || !File(dllPath).existsSync()) {
-        markTestSkipped('未设置 NYCDESK_FFI_DLL（本机没有构建好的 DLL），本组用例未执行');
+      final NycdeskFfi? ffi = openFfiDllOrSkip();
+      if (ffi == null) {
         return;
       }
-      final NycdeskFfi ffi = NycdeskFfi.open(dllPath);
       expect(ffi.supportsManifestVerify, isTrue, reason: 'DLL 必须导出 nycdesk_verify_ecdsa_p256');
       final Map<String, Object?> root =
           parseStrictJson(File('${_vectorDir.path}/vector-v1.json').readAsStringSync())
@@ -413,7 +401,7 @@ void main() {
       final VerifiedManifest verified = verifyManifest(
         jsonEncode(manifest),
         keys,
-        _DllVerifier(ffi),
+        DllVerifier(ffi),
         DateTime.utc(2026, 12, 15),
       );
       expect(verified.keyId, 'nycd-test-vector-1');
@@ -424,21 +412,10 @@ void main() {
           signature.substring(0, signature.length - 2) + (signature.endsWith('00') ? '01' : '00');
       expect(
         () => verifyManifest(jsonEncode(<String, Object?>{...manifest, 'signature': broken}), keys,
-            _DllVerifier(ffi), DateTime.utc(2026, 12, 15)),
+            DllVerifier(ffi), DateTime.utc(2026, 12, 15)),
         throwsA(isA<ManifestTrustException>()
             .having((ManifestTrustException e) => e.failure, 'failure', ManifestFailure.badSignature)),
       );
     });
   });
-}
-
-/// 把 DLL 的验签原语接成 [EcdsaVerifier]。
-class _DllVerifier implements EcdsaVerifier {
-  _DllVerifier(this._ffi);
-
-  final NycdeskFfi _ffi;
-
-  @override
-  bool? verify(Uint8List signatureDer, Uint8List digest32, Uint8List publicKeySpki) =>
-      _ffi.verifyEcdsaP256(signatureDer, digest32, publicKeySpki);
 }

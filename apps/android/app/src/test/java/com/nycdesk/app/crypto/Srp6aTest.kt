@@ -125,8 +125,8 @@ class Srp6aTest {
     @Test
     fun hello_and_authResponse_wireShape() {
         val srp = Srp6a()
-        val nonce = byteArrayOf(0, 0, 0, 0, 0, 0, 0, 7)
-        val hello = Json.parse(srp.encodeHello(BigInteger.valueOf(9), nonce, Srp6a.DEVICE_ID)) as Map<*, *>
+        val nonce = helloNonce
+        val hello = parseHello(srp, nonce)
         assertEquals(2L, hello.long("version"))
         assertEquals("Android", hello.str("platform"))
         assertEquals(Srp6a.DEVICE_ID, hello.str("device_id"))

@@ -186,12 +186,9 @@ void main() {
 
   testWidgets('工具条静音入口：点一下只进入等待，回包后才改状态', (WidgetTester tester) async {
     final FakeHostAudioChannel channel = FakeHostAudioChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       hostAudioChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
     );
     // 控制器随页面创建，进页面后才订阅；广播流的事件要 idle 冲一次微任务才落
     // （只 pump 不 flush，状态会停在「还没收到」）。
@@ -233,14 +230,11 @@ void main() {
   testWidgets('工具条声音入口：没有播放能力时置灰，面板读数说清为什么', (WidgetTester tester) async {
     final FakeAudioChannel channel =
         FakeAudioChannel(audioSupported: false, audioAvailable: false);
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       audioChannel: channel,
-      enterCapture: false,
-      openDesktop: false,
+      pumps: 2,
     );
-    await tester.pump();
 
     final Finder button = find.byKey(const Key('sessionToolbarMic'));
     // 入口在（点不了没有惊讶），灰 = 没能力；为什么，读数在面板里写着。

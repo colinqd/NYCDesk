@@ -14,6 +14,7 @@ import 'package:nycdesk_desktop_ui/src/session/mouse_lock.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 import 'support/expect_keys.dart';
 import 'support/pairing_page_harness.dart';
+import 'support/window.dart';
 
 /// 记录调用顺序的假夹取：顺序本身就是被测对象（先起通道再夹取、失败要撤）。
 class FakeCursorClip implements CursorClip {
@@ -465,9 +466,7 @@ void main() {
 
     testWidgets('连接页把 visible 传给会话页：壳切页签时同样解锁并退出捕获',
         (WidgetTester tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1280, 2000);
-      addTearDown(tester.view.reset);
+      useFixedWindow(tester, const Size(1280, 2000));
       final FakeCursorClip clip = FakeCursorClip();
       final FakeTransport transport = FakeTransport();
       final _RelativeGateway gateway = _RelativeGateway(transport);

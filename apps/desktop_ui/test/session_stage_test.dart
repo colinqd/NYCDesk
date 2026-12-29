@@ -103,15 +103,13 @@ void main() {
     });
 
     testWidgets('失败：原因进胶囊，失败卡退役', (WidgetTester tester) async {
-      await pumpSessionShellPage(
+      await pumpSessionUiPage(
         tester,
         session: sessionSummaryForTests(running: false),
         live: const SessionLiveState(
           sessionRunning: false,
           sessionError: '配对认证失败',
         ),
-        enterCapture: false,
-        openDesktop: false,
       );
       final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
       expect(capsule, findsOneWidget);
@@ -127,11 +125,9 @@ void main() {
     });
 
     testWidgets('连接中：会话还没跑起来时给进行时提示', (WidgetTester tester) async {
-      await pumpSessionShellPage(
+      await pumpSessionUiPage(
         tester,
         session: sessionSummaryForTests(running: false),
-        enterCapture: false,
-        openDesktop: false,
       );
       final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
       expect(capsule, findsOneWidget);
@@ -142,12 +138,10 @@ void main() {
     });
 
     testWidgets('已断开：进场时在跑、live 说停了', (WidgetTester tester) async {
-      await pumpSessionShellPage(
+      await pumpSessionUiPage(
         tester,
         session: sessionSummaryForTests(running: true),
         live: const SessionLiveState(sessionRunning: false),
-        enterCapture: false,
-        openDesktop: false,
       );
       final Finder capsule = find.byKey(const Key('sessionStatusCapsule'));
       expect(capsule, findsOneWidget);
@@ -159,7 +153,7 @@ void main() {
     });
 
     testWidgets('失败原因很长：胶囊不出屏（左界右界各 12）', (WidgetTester tester) async {
-      await pumpSessionShellPage(
+      await pumpSessionUiPage(
         tester,
         session: sessionSummaryForTests(running: false),
         live: const SessionLiveState(
@@ -167,8 +161,6 @@ void main() {
           sessionError:
               'TLS_PIN_MISMATCH：服务端证书与 pin 不匹配（expected sha256=ab12cd34ef56gh78…，actual=ef56gh78ab12cd34…），请核对被控端指纹后重新配对',
         ),
-        enterCapture: false,
-        openDesktop: false,
       );
       final Rect page = tester.getRect(find.byKey(const Key('sessionShellPage')));
       final Rect capsule = tester.getRect(
