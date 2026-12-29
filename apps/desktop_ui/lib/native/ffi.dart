@@ -487,8 +487,6 @@ typedef _CursorPixelsDart = int Function(
 
 typedef EventCallbackNative = Void Function(
     Pointer<Void> ctx, Int32 kind, Pointer<Uint8> payload, Uint32 len);
-typedef InputCallbackNative = Void Function(
-    Pointer<Void> ctx, Pointer<NycdeskInputEvent> event);
 
 // ---- C 函数签名 ----
 typedef _Int32VoidNative = Int32 Function();
