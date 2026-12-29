@@ -1,4 +1,4 @@
-// 锁屏远端通道的测试假实现（FFI v1.33 的 LockScreenChannel）。
+// 锁屏远端通道的测试假实现（FFI v1.34 的 LockScreenChannel）。
 //
 // 与 privacy_fakes.dart 同一条纪律：**不模拟任何状态机**。上游是 DLL，它只说「对端回了
 // 什么」；假实现只把 emit* 原样转发出去，让「等 ack 才变」「失败原因送到界面」这些
@@ -8,7 +8,6 @@ import 'dart:async';
 
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
-import 'package:nycdesk_desktop_ui/native/lock_screen_ffi.dart';
 
 class FakeLockScreenChannel implements LockScreenChannel {
   FakeLockScreenChannel({

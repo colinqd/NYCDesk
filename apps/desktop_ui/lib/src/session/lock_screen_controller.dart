@@ -1,4 +1,4 @@
-// 锁屏远端主控端控制器（v1.33，schema_rev 12/13/32）。
+// 锁屏远端主控端控制器（v1.34，schema_rev 12/13/32）。
 //
 // 语义与 Android RemoteControlState 的锁屏那一半逐条对齐：
 //   * 锁屏是单程动作：必须二次确认；锁上之后输入失效、画面切到安全桌面，界面必须
@@ -13,8 +13,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../native/desktop_native.dart';
-import '../../native/ffi.dart' show nycdeskErrBusy, nycdeskOk;
-import '../../native/lock_screen_ffi.dart';
+import '../../native/ffi.dart';
 
 class LockScreenController extends ChangeNotifier {
   LockScreenController({

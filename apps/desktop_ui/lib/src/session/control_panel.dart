@@ -251,7 +251,7 @@ class ControlPanel extends StatefulWidget {
   /// 隐私屏（v1.32，schema_rev 12）。null = 本版本没有这条通道，整块不显示。
   final PrivacyScreenController? privacyScreen;
 
-  /// 锁屏远端（v1.33，schema_rev 12/13/32）。null = 本版本没有这条通道，整块不显示。
+  /// 锁屏远端（v1.34，schema_rev 12/13/32）。null = 本版本没有这条通道，整块不显示。
   final LockScreenController? lockScreen;
 
   /// 五条通道的本地状态（远程桌面 / 声音 / 摄像头 / 静音）：Android 会话控制页那一张
@@ -854,7 +854,7 @@ class _ControlPanelState extends State<ControlPanel> {
     );
   }
 
-  /// 远程控制：隐私屏（v1.32）+ 锁屏远端（v1.33）。动作入口在常驻工具条（与声音/静音
+  /// 远程控制：隐私屏（v1.32）+ 锁屏远端（v1.34）。动作入口在常驻工具条（与声音/静音
   /// 同一条 D2 纪律），面板这里只放读数与失败原因 —— 同一件事在界面上只有一个按钮。
   Widget _buildRemoteControl(ThemeData theme) {
     final PrivacyScreenController? privacy = widget.privacyScreen;

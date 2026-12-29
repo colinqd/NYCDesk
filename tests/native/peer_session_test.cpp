@@ -1411,7 +1411,7 @@ TEST(peer_session_privacy_screen_client_round_trip_reports_effective_state) {
   CHECK_EQ(client.unsupported_messages(), static_cast<std::uint64_t>(0));
 }
 
-// 锁屏主控端入口（v1.33）：client.SendLockScreen → host handler → ack → client handler。
+// 锁屏主控端入口（v1.34）：client.SendLockScreen → host handler → ack → client handler。
 // 判据用「请求 seq=7，ack 回 ok=true 且带 lock_error=0」：证明回包走的是 ack 分支，
 // 而不是被当成未知消息回 VERSION_UNSUPPORTED。
 TEST(peer_session_lock_screen_client_round_trip_reports_ack) {

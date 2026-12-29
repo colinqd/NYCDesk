@@ -11,7 +11,6 @@ import '../src/transfer/file_transfer_ffi.dart';
 import '../src/transfer/file_manager_ffi.dart';
 import 'ffi.dart';
 import 'frame_pull.dart';
-import 'lock_screen_ffi.dart';
 
 /// 主控端输入事件（与 `session.input` 同口径，坐标 0..10000 归一）。
 ///
@@ -467,7 +466,7 @@ abstract class PrivacyScreenChannel {
   Stream<PrivacyScreenStateEvent> get privacyScreenStateEvents;
 }
 
-/// 锁屏远端通道（v1.33，schema_rev 12/13/32）：请求被控端锁屏，并接收锁状态与
+/// 锁屏远端通道（v1.34，schema_rev 12/13/32）：请求被控端锁屏，并接收锁状态与
 /// 锁屏画面共享状态。
 ///
 /// 与隐私屏同一条纪律：`set` 只入队，界面**不得**乐观置位 —— 真实结果经
@@ -591,6 +590,7 @@ class FfiDesktopNative
         AudioChannel,
         HostAudioChannel,
         PrivacyScreenChannel,
+        LockScreenChannel,
         VideoControlChannel,
         ClipboardChannel {
   FfiDesktopNative._(this._ffi) {
@@ -806,12 +806,40 @@ class FfiDesktopNative
   Stream<PrivacyScreenStateEvent> get privacyScreenStateEvents =>
       _privacyScreenStates.stream;
 
+  // ---- v1.34 锁屏远端 ----
+
+  @override
+  bool get lockScreenSupported => _ffi.supportsLockScreen;
+
+  @override
+  bool get lockScreenAvailable =>
+      lockScreenSupported && _ffi.lockScreenAvailable(_instance) != 0;
+
+  @override
+  int lockScreenSet() => _ffi.lockScreenSet(_instance);
+
+  @override
+  LockScreenStatusSnapshot? get lockScreenStatus => _ffi.lockScreenStatus(_instance);
+
+  @override
+  String get lockScreenMessage => _ffi.lockScreenMessage(_instance);
+
+  @override
+  Stream<LockScreenStateEvent> get lockScreenStateEvents => _lockScreenStates.stream;
+
+  @override
+  Stream<LockScreenStateEvent> get lockStateEvents => _lockStateEvents.stream;
+
   final StreamController<AudioStateEvent> _audioStates =
       StreamController<AudioStateEvent>.broadcast();
   final StreamController<HostAudioStateEvent> _hostAudioStates =
       StreamController<HostAudioStateEvent>.broadcast();
   final StreamController<PrivacyScreenStateEvent> _privacyScreenStates =
       StreamController<PrivacyScreenStateEvent>.broadcast();
+  final StreamController<LockScreenStateEvent> _lockScreenStates =
+      StreamController<LockScreenStateEvent>.broadcast();
+  final StreamController<LockScreenStateEvent> _lockStateEvents =
+      StreamController<LockScreenStateEvent>.broadcast();
 
   final StreamController<CameraStateEvent> _cameraStates =
       StreamController<CameraStateEvent>.broadcast();
@@ -905,6 +933,25 @@ class FfiDesktopNative
         message: _ffi.privacyScreenMessage(_instance),
         seq: status.seq,
         pending: status.pending,
+      ));
+    } else if (kind == nycdeskEventLockScreenState) {
+      // 真实值一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
+      final LockScreenStatusSnapshot? status = _ffi.lockScreenStatus(_instance);
+      if (status == null) {
+        return;
+      }
+      _lockScreenStates.add(LockScreenStateEvent(
+        snapshot: status,
+        message: _ffi.lockScreenMessage(_instance),
+      ));
+    } else if (kind == nycdeskEventLockState) {
+      final LockScreenStatusSnapshot? status = _ffi.lockScreenStatus(_instance);
+      if (status == null) {
+        return;
+      }
+      _lockStateEvents.add(LockScreenStateEvent(
+        snapshot: status,
+        message: _ffi.lockScreenMessage(_instance),
       ));
     } else if (kind == nycdeskEventCameraState) {
       // 状态与尺寸一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
@@ -1358,6 +1405,8 @@ class FfiDesktopNative
     unawaited(_audioStates.close());
     unawaited(_hostAudioStates.close());
     unawaited(_privacyScreenStates.close());
+    unawaited(_lockScreenStates.close());
+    unawaited(_lockStateEvents.close());
   }
 
   void _ensureAlive() {

@@ -167,7 +167,7 @@ class SessionShellPage extends StatefulWidget {
   /// 隐私屏通道（v1.32，schema_rev 12）。null = 老 DLL 没有这组导出，界面不显示入口。
   final PrivacyScreenChannel? privacyScreenChannel;
 
-  /// 锁屏远端通道（v1.33，schema_rev 12/13/32）。null = 老 DLL 没有这组导出，界面不显示入口。
+  /// 锁屏远端通道（v1.34，schema_rev 12/13/32）。null = 老 DLL 没有这组导出，界面不显示入口。
   final LockScreenChannel? lockScreenChannel;
 
   /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）。「远程桌面」lane 的开/关走到
@@ -878,7 +878,7 @@ class _SessionShellPageState extends State<SessionShellPage>
             onPressed: () => unawaited(privacy.toggle()),
           ),
         ),
-      // 锁屏远端（v1.33）：单程动作，点一下先弹二次确认，确认后才发请求；已锁屏 = 绿
+      // 锁屏远端（v1.34）：单程动作，点一下先弹二次确认，确认后才发请求；已锁屏 = 绿
       // 且旁边常驻一行「已锁屏（不是断线）」—— 面板收起时用户也能看懂画面为什么变了。
       if (lock != null)
         ListenableBuilder(

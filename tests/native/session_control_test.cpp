@@ -343,7 +343,7 @@ TEST(privacy_client_mark_pending_retries_with_new_seq) {
   CHECK(client.HasAwaitingReply());
 }
 
-// 主控端锁屏请求通道（v1.33）：请求 → ack 状态机。
+// 主控端锁屏请求通道（v1.34）：请求 → ack 状态机。
 //
 // 判据与隐私屏互补：锁屏是单程动作，成功之后 locked 置 true 且不再接受第二次请求；
 // 失败保持未锁状态并带出 LockWorkStation 的 OS 错误码（排查方向只有它给得出来）。

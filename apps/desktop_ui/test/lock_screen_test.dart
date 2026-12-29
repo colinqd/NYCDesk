@@ -1,4 +1,4 @@
-// 锁屏远端：控制器语义 + 工具条入口 + 面板读数（v1.33 / schema_rev 12/13/32，NYCD-465）。
+// 锁屏远端：控制器语义 + 工具条入口 + 面板读数（v1.34 / schema_rev 12/13/32，NYCD-465）。
 //
 // 这一份守的是本功能最坏几种错法：
 //   * 请求发出就回显「已锁屏」—— 对端没锁，用户以为锁上了；
@@ -10,7 +10,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
-import 'package:nycdesk_desktop_ui/native/lock_screen_ffi.dart';
 import 'package:nycdesk_desktop_ui/src/session/lock_screen_controller.dart';
 
 import 'support/lock_screen_fakes.dart';
