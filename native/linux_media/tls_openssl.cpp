@@ -809,16 +809,7 @@ bool EnforceIdentityPermissions(const std::string& path, std::string* error) {
     }
     return false;
   }
-  if ((info.st_mode & 0777) == 0600) {
-    return true;
-  }
-  if (::chmod(path.c_str(), 0600) != 0) {
-    if (error != nullptr) {
-      *error = "身份文件权限过宽且无法收窄到 0600：" + path;
-    }
-    return false;
-  }
-  return true;
+  return openssl_detail::EnforceOwnerOnly0600(path, info, "身份文件", error);
 }
 
 // 证书+私钥一起写成 PKCS#12，口令为空（保护边界是文件权限，见上）。

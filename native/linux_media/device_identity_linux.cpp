@@ -171,16 +171,7 @@ bool EnforceKeyFilePermissions(const std::string& path, std::string* error) {
     }
     return false;
   }
-  if ((info.st_mode & 0777) == 0600) {
-    return true;
-  }
-  if (::chmod(path.c_str(), 0600) != 0) {
-    if (error != nullptr) {
-      *error = "密钥文件权限过宽且无法收窄到 0600：" + path;
-    }
-    return false;
-  }
-  return true;
+  return openssl_detail::EnforceOwnerOnly0600(path, info, "密钥文件", error);
 }
 
 // 读私钥文件。返回 nullptr 表示读不出来（原因写进 error）。
