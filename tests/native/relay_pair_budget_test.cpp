@@ -40,6 +40,7 @@
 #include "mini_test.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
+#include "poll_until.hpp"
 
 namespace {
 
@@ -52,13 +53,6 @@ using nycdesk::transport::RelayEndpoint;
 using nycdesk::transport::Socket;
 
 constexpr std::uint32_t kPeerArrivalMs = 8000;  // 对端在这之后才到（现场是 8 秒）
-
-std::uint64_t NowUnixMs() {
-  return static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::system_clock::now().time_since_epoch())
-          .count());
-}
 
 // 假中继的应答形状（实现见 tests/support/loopback_relay.hpp，与重试分类那批共用一个：
 // 两份脚手架曾经各写一遍，dup 门禁记的就是那一笔）。
@@ -75,17 +69,17 @@ void TestBudgetFormula() {
   // 没有票据寿命 → 老口径 7 秒（今天唯一还会走到这条的调用方是单测与没带 expires_at_ms 的旧服务器）。
   CHECK_EQ(nycdesk::transport::RelayPairBudgetMs(endpoint), 7000u);
   // 票据 60 秒 → 55 秒。
-  endpoint.expires_at_ms = NowUnixMs() + 60000;
+  endpoint.expires_at_ms = nycdesk::test::WallNowMs() + 60000;
   const std::uint32_t from_ticket = nycdesk::transport::RelayPairBudgetMs(endpoint);
   CHECK(from_ticket > 53000u && from_ticket <= 55000u);
   // 票据只剩 3 秒 → 0（比老口径**更短**：这一刻就没有可等的时间）。
-  endpoint.expires_at_ms = NowUnixMs() + 3000;
+  endpoint.expires_at_ms = nycdesk::test::WallNowMs() + 3000;
   CHECK_EQ(nycdesk::transport::RelayPairBudgetMs(endpoint), 0u);
   // 已过期 → 0，而不是负数回绕成一个巨大的预算。
-  endpoint.expires_at_ms = NowUnixMs() - 1000;
+  endpoint.expires_at_ms = nycdesk::test::WallNowMs() - 1000;
   CHECK_EQ(nycdesk::transport::RelayPairBudgetMs(endpoint), 0u);
   // 显式口径优先（单测复现旧行为用，生产路径永远留 0）。
-  endpoint.expires_at_ms = NowUnixMs() + 60000;
+  endpoint.expires_at_ms = nycdesk::test::WallNowMs() + 60000;
   endpoint.pair_budget_ms = 7000;
   CHECK_EQ(nycdesk::transport::RelayPairBudgetMs(endpoint), 7000u);
 }
@@ -97,7 +91,7 @@ void TestOldVersusNewBudget() {
   if (listener.get() == nullptr) {
     return;
   }
-  const std::uint64_t expires = NowUnixMs() + 60000;
+  const std::uint64_t expires = nycdesk::test::WallNowMs() + 60000;
 
   RelayEndpoint legacy = nycdesk::test::MakeLoopbackEndpoint(listener.port(), "nrt1.col248.sig", "sess-col248");
   legacy.pair_budget_ms = 7000;  // 换事件驱动之前的实际行为
@@ -177,15 +171,13 @@ void TestZeroBudgetGivesUpWithoutWaiting() {
   std::thread server = ServeFakeRelay(listener.get(), plan);
   RelayEndpoint endpoint =
       nycdesk::test::MakeLoopbackEndpoint(listener.port(), "nrt1.col248.sig", "sess-col248");
-  endpoint.expires_at_ms = NowUnixMs() + 3000;  // 剩余不足 5 秒余量 → 预算 0
+  endpoint.expires_at_ms = nycdesk::test::WallNowMs() + 3000;  // 剩余不足 5 秒余量 → 预算 0
 
   Socket* out = nullptr;
   std::string reason;
   const auto began = std::chrono::steady_clock::now();
   const Status status = nycdesk::transport::DialRelay(endpoint, &out, &reason);
-  const std::uint64_t waited_ms = static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began)
-          .count());
+  const std::uint64_t waited_ms = nycdesk::test::ElapsedMs(began);
 
   if (out != nullptr) {
     out->Close();

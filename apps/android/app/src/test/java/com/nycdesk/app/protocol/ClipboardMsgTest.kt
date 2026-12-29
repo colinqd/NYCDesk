@@ -14,11 +14,6 @@ import org.junit.Test
  */
 class ClipboardMsgTest {
 
-    private fun keys(json: String): Set<String> =
-        (Json.parse(json) as Map<*, *>).keys.map { it as String }.toSet()
-
-    private fun body(json: String): Map<*, *> = Json.parse(json) as Map<*, *>
-
     @Test
     fun `通知只带格式，不带内容`() {
         val json = ClipboardMsg.notice(

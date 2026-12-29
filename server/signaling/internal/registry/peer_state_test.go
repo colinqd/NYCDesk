@@ -232,14 +232,7 @@ func TestSweepDropsPunchEntriesOfSweptPeer(t *testing.T) {
 	hostSink, viewerSink := &peerStateSink{}, &peerStateSink{}
 	hostPeer := collectPeerWithStates("p-host", "dev-host", nil, &hostSink.events)
 	viewerPeer := collectPeerWithStates("p-view", "dev-viewer", nil, &viewerSink.events)
-	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
-		t.Fatalf("AttachPeer(host): %v", err)
-	}
-	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
-		SessionID: "sess-sweep", Target: "dev-host", Requester: viewerPeer,
-	}); err != nil {
-		t.Fatalf("ConnectWithPeer: %v", err)
-	}
+	newViewerSessionPeers(t, reg, "sess-sweep", hostPeer, viewerPeer)
 	// 旧连接交过端点：此时会话里有 p-view 的端点，对面收到 offering。
 	if _, err := reg.SubmitPunch(ctx, "sess-sweep", viewerPeer.ID, punchViewer()); err != nil {
 		t.Fatalf("SubmitPunch(viewer): %v", err)

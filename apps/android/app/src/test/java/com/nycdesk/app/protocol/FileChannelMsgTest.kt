@@ -15,9 +15,6 @@ import org.junit.Test
  */
 class FileChannelMsgTest {
 
-    private fun keys(json: String): Set<String> =
-        (Json.parse(json) as Map<*, *>).keys.map { it as String }.toSet()
-
     @Test
     fun `hello 只带 token 与 version`() {
         val json = FileChannelMsg.hello("a".repeat(64))

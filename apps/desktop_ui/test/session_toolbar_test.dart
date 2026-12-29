@@ -65,12 +65,9 @@ void main() {
 
   testWidgets('听麦克风入口：点了真的发起采集，再点关闭', (WidgetTester tester) async {
     final FakeAudioChannel audio = FakeAudioChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       audioChannel: audio,
-      enterCapture: false,
-      openDesktop: false,
     );
     expect(audio.starts, 0, reason: '前置：没有点过就不许有请求');
     await tester.tap(find.byKey(const Key('sessionToolbarMic')));
@@ -87,12 +84,9 @@ void main() {
 
   testWidgets('外放静音入口：点了真的发静音指令', (WidgetTester tester) async {
     final FakeHostAudioChannel hostAudio = FakeHostAudioChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       hostAudioChannel: hostAudio,
-      enterCapture: false,
-      openDesktop: false,
     );
     expect(hostAudio.requests, 0, reason: '前置：没有点过就不许有请求');
     await tester.tap(find.byKey(const Key('sessionToolbarMute')));
@@ -165,13 +159,10 @@ void main() {
   ) async {
     final FakeAudioChannel audio = FakeAudioChannel();
     final FakeHostAudioChannel hostAudio = FakeHostAudioChannel();
-    await pumpSessionShellPage(
+    await pumpSessionUiPage(
       tester,
-      session: sessionSummaryForTests(),
       audioChannel: audio,
       hostAudioChannel: hostAudio,
-      enterCapture: false,
-      openDesktop: false,
     );
     // reason: '一套真相：动作按钮不重复两处（D-03）'
     expectNoKey('controlPanelAudio');

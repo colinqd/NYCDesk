@@ -25,6 +25,7 @@
 
 #include "inproc_host_probe.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "poll_until.hpp"
 #include "session_probe.hpp"
 #include "stdout_capture.hpp"
 
@@ -124,9 +125,7 @@ inline HostRun RunHostUntil(session::HostConfig config, const char* log_tag, Don
     stop->store(true);
   }
   host.join();
-  run.elapsed_ms = static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began)
-          .count());
+  run.elapsed_ms = ElapsedMs(began);
   run.log = capture.Read();
   return run;
 }

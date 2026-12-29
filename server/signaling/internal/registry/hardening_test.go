@@ -90,9 +90,7 @@ func TestLookupPerCodeLimitAppliesToRepeatedSameValue(t *testing.T) {
 
 	// 合法设备的码不受影响：真实用户必须能连上。
 	reply := registerDevice(t, reg, "dev-innocent")
-	if _, lookupErr := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "198.51.100.100:1"}); lookupErr != nil {
-		t.Fatalf("合法配对码被误伤：%v", lookupErr)
-	}
+	lookupOK(t, reg, reply.PairCode, "198.51.100.100:1")
 }
 
 // TestLookupLockDoesNotLeakAcrossRequests 证明单码锁定不会误伤其他码/其他来源。
@@ -119,10 +117,7 @@ func TestLookupLockDoesNotLeakAcrossRequests(t *testing.T) {
 	}
 	// 另一个合法用户不受影响。
 	reply := registerDevice(t, reg, "dev-innocent-2")
-	lookup, err := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "198.51.100.8:1"})
-	if err != nil {
-		t.Fatalf("合法用户被误伤：%v", err)
-	}
+	lookup := lookupOK(t, reg, reply.PairCode, "198.51.100.8:1")
 	if lookup.Device.ID != "dev-innocent-2" {
 		t.Fatalf("查到的设备不对：%s", lookup.Device.ID)
 	}

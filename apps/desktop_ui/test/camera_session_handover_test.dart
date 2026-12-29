@@ -17,6 +17,7 @@ import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
 import 'support/expect_keys.dart';
 import 'support/session_page.dart';
+import 'support/window.dart';
 
 /// 起流一直悬着的网关：模拟「请求已发出、对端还没回话」的 12 秒窗口。
 class _HangingCameraGateway implements CameraGateway {
@@ -77,9 +78,7 @@ class _InstantCameraGateway implements CameraGateway {
 
 void main() {
   testWidgets('旧会话的摄像头超时回调不得改变新会话的 lane', (WidgetTester tester) async {
-    tester.view.devicePixelRatio = 1.0;
-    tester.view.physicalSize = const Size(1280, 2000);
-    addTearDown(tester.view.reset);
+    useFixedWindow(tester, const Size(1280, 2000));
 
     // PairingController 跨会话复用同一份 media（这正是 bug 的前提，不是测试为了方便）。
     final MediaLanes lanes = MediaLanes();
@@ -134,9 +133,7 @@ void main() {
   });
 
   testWidgets('关窗的 stop 还在途时换了会话：迟到回流不得关新会话 lane', (WidgetTester tester) async {
-    tester.view.devicePixelRatio = 1.0;
-    tester.view.physicalSize = const Size(1280, 2000);
-    addTearDown(tester.view.reset);
+    useFixedWindow(tester, const Size(1280, 2000));
 
     final MediaLanes lanes = MediaLanes();
     final Completer<void> stopPending = Completer<void>();
@@ -189,9 +186,7 @@ void main() {
 
   testWidgets('工具栏关摄像头的 stop 还在途时换了会话：迟到回流不得关新会话 lane',
       (WidgetTester tester) async {
-    tester.view.devicePixelRatio = 1.0;
-    tester.view.physicalSize = const Size(1280, 2000);
-    addTearDown(tester.view.reset);
+    useFixedWindow(tester, const Size(1280, 2000));
 
     final MediaLanes lanes = MediaLanes();
     final Completer<void> stopPending = Completer<void>();

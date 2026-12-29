@@ -6,16 +6,35 @@ package app_test
 
 import (
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"testing"
 	"time"
+
+	"nycdesk/signaling/internal/app"
+	"nycdesk/signaling/test/harness"
 )
 
 type healthzPayload struct {
 	Status   string `json:"status"`
 	Devices  int    `json:"devices"`
 	Sessions int    `json:"sessions"`
+}
+
+// startLogCaptureServer 起一个把日志收进 lockedLogBuffer 的真服务端（日志断言类用例共用）。
+//
+// 为什么抽出来：conncap_test 与 server_test 的几条日志用例都逐行写一遍
+// 「StartServer + cfg.Logger = log.New(&logs, ...)」，dup 门禁把它们算成重复块。
+func startLogCaptureServer(t *testing.T, logs *lockedLogBuffer, mutate func(*app.Config)) string {
+	t.Helper()
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Logger = log.New(logs, "", 0)
+		if mutate != nil {
+			mutate(cfg)
+		}
+	})
+	return addr
 }
 
 func waitHookAndFetchHealthz(t *testing.T, hookReady <-chan net.Addr) healthzPayload {

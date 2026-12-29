@@ -41,29 +41,18 @@ using nycdesk::session::FileManager;
 using nycdesk::test::CreateDirectoryJunction;
 using nycdesk::test::CreateDirectoryLink;
 using nycdesk::test::CreateFileLink;
+using nycdesk::test::PathExists;
+using nycdesk::test::ReadRawFile;
 using nycdesk::test::RemoveScratchDirectory;
 using nycdesk::test::ScratchDirectory;
 using nycdesk::test::WriteRawFile;
 
 struct Fixture : nycdesk::test::ScratchDirectory {
   explicit Fixture(const std::string& tag) : ScratchDirectory(tag) {
-    ok = ok && WriteRawFile(root / "a.txt", "12345") && WriteRawFile(root / "b.txt", "abc");
-    std::error_code ignored;
-    fs::create_directories(root / "sub", ignored);
-    fs::create_directories(root / "empty", ignored);
-    ok = ok && WriteRawFile(root / "sub" / "c.txt", "xyz");
+    ok = nycdesk::test::PopulateFixtureTree(
+        root, {{"a.txt", "12345"}, {"b.txt", "abc"}, {"sub/c.txt", "xyz"}}, {"sub", "empty"});
   }
 };
-
-bool Exists(const fs::path& path) {
-  std::error_code error;
-  return fs::exists(path, error) && !error;
-}
-
-std::string Read(const fs::path& path) {
-  std::ifstream input(path, std::ios::binary);
-  return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-}
 
 FileMkdir MakeMkdir(const std::string& path, bool parents) {
   FileMkdir request{};
@@ -149,7 +138,7 @@ TEST(file_manager_mkdir_creates_and_is_idempotent) {
   CHECK(response.ok);
   CHECK(response.reply);
   CHECK(response.error_code.empty());
-  CHECK(Exists(fixture.root / "a" / "b"));
+  CHECK(PathExists(fixture.root / "a" / "b"));
 
   // mkdir -p 的幂等：已存在且是目录 -> 成功（客户端重试安全）。
   FileMkdir again{};
@@ -182,7 +171,7 @@ TEST(file_manager_mkdir_rejects_escape_and_root) {
   manager.OnMkdir(MakeMkdir("../file-manager-escape-should-not-exist", true), &response);
   CHECK(!response.ok);
   CHECK_EQ(response.error_code, std::string("FILE_ACCESS_DENIED"));
-  CHECK(!Exists(outside));  // 判效果，不判文案
+  CHECK(!PathExists(outside));  // 判效果，不判文案
 
   FileMkdir root_response{};
   manager.OnMkdir(MakeMkdir(".", true), &root_response);
@@ -195,7 +184,7 @@ TEST(file_manager_mkdir_rejects_escape_and_root) {
   disabled.OnMkdir(MakeMkdir("should-not-exist", true), &closed);
   CHECK(!closed.ok);
   CHECK_EQ(closed.error_code, std::string("FILE_DENIED"));
-  CHECK(!Exists(fixture.root / "should-not-exist"));
+  CHECK(!PathExists(fixture.root / "should-not-exist"));
 }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +202,7 @@ TEST(file_manager_delete_requires_recursive_and_reports_counts) {
   CHECK(!response.ok);
   CHECK_EQ(response.error_code, std::string("FILE_RECURSIVE_REQUIRED"));
   CHECK(response.permanent);  // 应答必须如实说明"直接删"
-  CHECK(Exists(fixture.root / "sub" / "c.txt"));
+  CHECK(PathExists(fixture.root / "sub" / "c.txt"));
 
   // 目录 recursive=true：条目数含目录自身（sub + c.txt = 2），字节数 = 3。
   FileDelete dir_response{};
@@ -221,7 +210,7 @@ TEST(file_manager_delete_requires_recursive_and_reports_counts) {
   CHECK(dir_response.ok);
   CHECK_EQ(dir_response.entries_removed, static_cast<std::uint32_t>(2));
   CHECK_EQ(dir_response.bytes_freed, static_cast<std::uint64_t>(3));
-  CHECK(!Exists(fixture.root / "sub"));
+  CHECK(!PathExists(fixture.root / "sub"));
 
   // 单文件：条目 1，字节 = 内容长度。
   FileDelete file_response{};
@@ -229,7 +218,7 @@ TEST(file_manager_delete_requires_recursive_and_reports_counts) {
   CHECK(file_response.ok);
   CHECK_EQ(file_response.entries_removed, static_cast<std::uint32_t>(1));
   CHECK_EQ(file_response.bytes_freed, static_cast<std::uint64_t>(3));
-  CHECK(!Exists(fixture.root / "b.txt"));
+  CHECK(!PathExists(fixture.root / "b.txt"));
 
   // 删不存在的：FILE_NOT_FOUND，不是"成功"。
   FileDelete missing{};
@@ -250,7 +239,7 @@ TEST(file_manager_delete_requires_recursive_and_reports_counts) {
   manager.OnDelete(MakeDelete("../file-manager-delete-outside", false), &escape);
   CHECK(!escape.ok);
   CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
-  CHECK(Exists(outside));
+  CHECK(PathExists(outside));
   RemoveScratchDirectory(outside);
 }
 
@@ -282,9 +271,9 @@ TEST(file_manager_delete_does_not_follow_directory_links) {
   // tree + real.txt + 两条链接；字节只算真实文件 real.txt。
   CHECK_EQ(tree_response.entries_removed, static_cast<std::uint32_t>(4));
   CHECK_EQ(tree_response.bytes_freed, static_cast<std::uint64_t>(4));
-  CHECK(!Exists(fixture.root / "tree"));
-  CHECK_EQ(Read(fixture.root / "keep" / "inside.txt"), std::string("keep"));
-  CHECK_EQ(Read(outside / "secret.txt"), std::string("should survive"));
+  CHECK(!PathExists(fixture.root / "tree"));
+  CHECK_EQ(ReadRawFile(fixture.root / "keep" / "inside.txt"), std::string("keep"));
+  CHECK_EQ(ReadRawFile(outside / "secret.txt"), std::string("should survive"));
 
   // 直接删链接本身：只删链接，目标目录与内容不动。
   FileDelete link_response{};
@@ -292,8 +281,8 @@ TEST(file_manager_delete_does_not_follow_directory_links) {
   CHECK(link_response.ok);
   CHECK_EQ(link_response.entries_removed, static_cast<std::uint32_t>(1));
   CHECK_EQ(link_response.bytes_freed, static_cast<std::uint64_t>(0));
-  CHECK(!Exists(standalone));
-  CHECK_EQ(Read(fixture.root / "keep" / "inside.txt"), std::string("keep"));
+  CHECK(!PathExists(standalone));
+  CHECK_EQ(ReadRawFile(fixture.root / "keep" / "inside.txt"), std::string("keep"));
 
   RemoveScratchDirectory(outside);
 }
@@ -319,22 +308,22 @@ TEST(file_manager_delete_rejects_tree_deeper_than_limit) {
 
   // 129 层：最深目录相对目标 depth=129 > 128 → 拒绝，且整棵树原样还在。
   const fs::path too_deep_leaf = make_chain("deep", 129);
-  CHECK(Exists(too_deep_leaf));
+  CHECK(PathExists(too_deep_leaf));
   FileManager manager(fixture.utf8(), true);
   FileDelete rejected{};
   manager.OnDelete(MakeDelete("deep", true), &rejected);
   CHECK(!rejected.ok);
   CHECK_EQ(rejected.error_code, std::string("FILE_IO_ERROR"));
   CHECK(rejected.message.find("too deep") != std::string::npos);
-  CHECK(Exists(too_deep_leaf));
+  CHECK(PathExists(too_deep_leaf));
 
   // 128 层：正好在上限内 → 删干净。
   const fs::path ok_leaf = make_chain("shallow", 128);
-  CHECK(Exists(ok_leaf));
+  CHECK(PathExists(ok_leaf));
   FileDelete accepted{};
   manager.OnDelete(MakeDelete("shallow", true), &accepted);
   CHECK(accepted.ok);
-  CHECK(!Exists(fixture.root / "shallow"));
+  CHECK(!PathExists(fixture.root / "shallow"));
 }
 
 // S-18：复制枚举同样必须有深度上限（129 层拒绝、128 层正对照）。
@@ -353,7 +342,7 @@ TEST(file_manager_copy_rejects_tree_deeper_than_limit) {
     return current;
   };
   const fs::path too_deep_leaf = make_chain("deep", 129);
-  CHECK(Exists(too_deep_leaf));
+  CHECK(PathExists(too_deep_leaf));
   FileManager manager(fixture.utf8(), true);
   FileCopyStart rejected{};
   CHECK(!manager.OnCopyStart(
@@ -363,7 +352,7 @@ TEST(file_manager_copy_rejects_tree_deeper_than_limit) {
   CHECK(!manager.copy_active());
 
   const fs::path ok_leaf = make_chain("shallow", 128);
-  CHECK(Exists(ok_leaf));
+  CHECK(PathExists(ok_leaf));
   FileCopyStart accepted{};
   CHECK(manager.OnCopyStart(
       MakeCopy("copy-shallow", {"shallow"}, "dest", true, FileConflictPolicy::Fail), &accepted));
@@ -372,7 +361,7 @@ TEST(file_manager_copy_rejects_tree_deeper_than_limit) {
   CopyRun run = RunCopy(manager, &now);
   CHECK(run.finished);
   CHECK(run.done.ok);
-  CHECK(Exists(fixture.root / "dest" / "shallow" / "d" / "d"));
+  CHECK(PathExists(fixture.root / "dest" / "shallow" / "d" / "d"));
 }
 #endif
 
@@ -389,16 +378,16 @@ TEST(file_manager_move_renames_and_refuses_conflicts) {
   manager.OnMove(MakeMove("a.txt", "sub/a.txt"), &response);
   CHECK(response.ok);
   CHECK_EQ(response.mode, FileMoveMode::Rename);
-  CHECK(!Exists(fixture.root / "a.txt"));
-  CHECK_EQ(Read(fixture.root / "sub" / "a.txt"), std::string("12345"));
+  CHECK(!PathExists(fixture.root / "a.txt"));
+  CHECK_EQ(ReadRawFile(fixture.root / "sub" / "a.txt"), std::string("12345"));
 
   // 目标已存在：拒绝，**源原地不动**。
   FileMove conflict{};
   manager.OnMove(MakeMove("sub/a.txt", "sub/c.txt"), &conflict);
   CHECK(!conflict.ok);
   CHECK_EQ(conflict.error_code, std::string("FILE_EXISTS"));
-  CHECK(Exists(fixture.root / "sub" / "a.txt"));
-  CHECK_EQ(Read(fixture.root / "sub" / "c.txt"), std::string("xyz"));
+  CHECK(PathExists(fixture.root / "sub" / "a.txt"));
+  CHECK_EQ(ReadRawFile(fixture.root / "sub" / "c.txt"), std::string("xyz"));
 
   // 源不存在。
   FileMove missing{};
@@ -417,14 +406,14 @@ TEST(file_manager_move_renames_and_refuses_conflicts) {
   manager.OnMove(MakeMove("sub/a.txt", "../moved-outside.txt"), &escape);
   CHECK(!escape.ok);
   CHECK_EQ(escape.error_code, std::string("FILE_ACCESS_DENIED"));
-  CHECK(!Exists(fixture.root.parent_path() / "moved-outside.txt"));
+  CHECK(!PathExists(fixture.root.parent_path() / "moved-outside.txt"));
 
   // 改名：同目录新基名。
   FileRename renamed{};
   manager.OnRename(MakeRename("sub/a.txt", "d.txt"), &renamed);
   CHECK(renamed.ok);
   CHECK_EQ(renamed.new_path, std::string("sub/d.txt"));
-  CHECK_EQ(Read(fixture.root / "sub" / "d.txt"), std::string("12345"));
+  CHECK_EQ(ReadRawFile(fixture.root / "sub" / "d.txt"), std::string("12345"));
 
   FileRename bad_name{};
   manager.OnRename(MakeRename("sub/d.txt", "../evil"), &bad_name);
@@ -447,8 +436,8 @@ TEST(file_manager_move_renames_directory) {
   manager.OnMove(MakeMove("sub", "renamed"), &response);
   CHECK(response.ok);
   CHECK_EQ(response.mode, FileMoveMode::Rename);
-  CHECK(!Exists(fixture.root / "sub"));
-  CHECK_EQ(Read(fixture.root / "renamed" / "deep" / "leaf.txt"), std::string("leaf"));
+  CHECK(!PathExists(fixture.root / "sub"));
+  CHECK_EQ(ReadRawFile(fixture.root / "renamed" / "deep" / "leaf.txt"), std::string("leaf"));
 }
 
 // 目录跨目录移动：目标父目录已存在、且不是同一层，走的仍是同一次改名（不是复制+删源），
@@ -464,8 +453,8 @@ TEST(file_manager_move_moves_directory_between_directories) {
   manager.OnMove(MakeMove("sub", "empty/landing/sub"), &response);
   CHECK(response.ok);
   CHECK_EQ(response.mode, FileMoveMode::Rename);
-  CHECK(!Exists(fixture.root / "sub"));
-  CHECK_EQ(Read(fixture.root / "empty" / "landing" / "sub" / "c.txt"), std::string("xyz"));
+  CHECK(!PathExists(fixture.root / "sub"));
+  CHECK_EQ(ReadRawFile(fixture.root / "empty" / "landing" / "sub" / "c.txt"), std::string("xyz"));
 
   // 反例：目标位置已有同名目录，必须原样拒绝，两棵树都不动。
   std::error_code second;
@@ -474,8 +463,8 @@ TEST(file_manager_move_moves_directory_between_directories) {
   manager.OnMove(MakeMove("empty/landing/spare", "empty/landing/sub"), &conflict);
   CHECK(!conflict.ok);
   CHECK_EQ(conflict.error_code, std::string("FILE_EXISTS"));
-  CHECK(Exists(fixture.root / "empty" / "landing" / "spare"));
-  CHECK_EQ(Read(fixture.root / "empty" / "landing" / "sub" / "c.txt"), std::string("xyz"));
+  CHECK(PathExists(fixture.root / "empty" / "landing" / "spare"));
+  CHECK_EQ(ReadRawFile(fixture.root / "empty" / "landing" / "sub" / "c.txt"), std::string("xyz"));
 }
 
 // 移动符号链接 = 移动**链接本身**。link(2) 在 Linux 上不跟随链接、在别的 POSIX 上跟随，
@@ -492,12 +481,12 @@ TEST(file_manager_move_moves_symlink_itself) {
   manager.OnMove(MakeMove("link-to-a", "sub/link-to-a"), &response);
   CHECK(response.ok);
   CHECK_EQ(response.mode, FileMoveMode::Rename);
-  CHECK(!Exists(link));
+  CHECK(!PathExists(link));
   const fs::path moved = fixture.root / "sub" / "link-to-a";
   CHECK(nycdesk::test::IsLinkEntry(moved));
   // 链接的目标没被搬走，内容照旧可读。
-  CHECK(Exists(fixture.root / "a.txt"));
-  CHECK_EQ(Read(moved), std::string("12345"));
+  CHECK(PathExists(fixture.root / "a.txt"));
+  CHECK_EQ(ReadRawFile(moved), std::string("12345"));
 }
 
 // ---------------------------------------------------------------------------
@@ -572,8 +561,8 @@ TEST(file_manager_copy_files_reports_progress_and_done) {
   CHECK_EQ(run.done.bytes_total, static_cast<std::uint64_t>(8));
   CHECK_EQ(run.done.bytes_done, static_cast<std::uint64_t>(8));
   CHECK(run.done.failures.empty());
-  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
-  CHECK_EQ(Read(fixture.root / "dest" / "b.txt"), std::string("abc"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "b.txt"), std::string("abc"));
 
   CHECK(!run.progress.empty());
   std::uint32_t last_entries = 0;
@@ -622,8 +611,8 @@ TEST(file_manager_copy_directory_keeps_completed_entries_and_reports_partial) {
     CHECK_EQ(run.done.failures[0].error_code, std::string("FILE_EXISTS"));
   }
   // 失败条目不动、已完成条目保留：one.txt 还是旧内容，nested/two.txt 已经到位。
-  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "one.txt"), std::string("OLD"));
-  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "nested" / "two.txt"), std::string("2222"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "tree" / "one.txt"), std::string("OLD"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "tree" / "nested" / "two.txt"), std::string("2222"));
 }
 
 TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
@@ -640,7 +629,7 @@ TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
       MakeCopy("copy-deny", {"sub"}, "dest", false, FileConflictPolicy::Fail), &rejected));
   CHECK(!rejected.ok);
   CHECK_EQ(rejected.error_code, std::string("FILE_RECURSIVE_REQUIRED"));
-  CHECK(!Exists(fixture.root / "dest" / "sub"));
+  CHECK(!PathExists(fixture.root / "dest" / "sub"));
 
   // Fail：目标已存在的文件逐条失败，done 不是 ok。
   FileCopyStart accepted{};
@@ -650,7 +639,7 @@ TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
   CopyRun fail_run = RunCopy(manager, &now);
   CHECK(!fail_run.done.ok);
   CHECK_EQ(fail_run.done.failures.size(), static_cast<std::size_t>(1));
-  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("OLD"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a.txt"), std::string("OLD"));
 
   // Overwrite：内容真的被替换。
   CHECK(manager.OnCopyStart(
@@ -658,7 +647,7 @@ TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
       &accepted));
   CopyRun over_run = RunCopy(manager, &now);
   CHECK(over_run.done.ok);
-  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a.txt"), std::string("12345"));
 
   // Skip：目标内容不变，done 仍然 ok（用户选择了跳过）。
   CHECK(WriteRawFile(fixture.root / "a.txt", "NEW"));
@@ -666,7 +655,7 @@ TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
       MakeCopy("copy-skip", {"a.txt"}, "dest", false, FileConflictPolicy::Skip), &accepted));
   CopyRun skip_run = RunCopy(manager, &now);
   CHECK(skip_run.done.ok);
-  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a.txt"), std::string("12345"));
 
   // Rename：自动后缀，目标不被覆盖。
   CHECK(manager.OnCopyStart(
@@ -674,8 +663,8 @@ TEST(file_manager_copy_requires_recursive_and_applies_conflict_policy) {
       &accepted));
   CopyRun rename_run = RunCopy(manager, &now);
   CHECK(rename_run.done.ok);
-  CHECK(Exists(fixture.root / "dest" / "a (1).txt"));
-  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK(PathExists(fixture.root / "dest" / "a (1).txt"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a.txt"), std::string("12345"));
 
   // 复制进自己的子树：拒绝（否则枚举与写入会互相看见）。
   FileCopyStart into_self{};
@@ -749,19 +738,19 @@ TEST(file_manager_copy_overwrite_does_not_follow_target_links) {
   CHECK(run.done.ok);
   CHECK(run.done.failures.empty());
 
-  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a.txt"), std::string("12345"));
   CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "dest" / "a.txt"));
-  CHECK_EQ(Read(outside / "victim.txt"), std::string("victim"));
-  CHECK_EQ(Read(fixture.root / "dest" / "b.txt"), std::string("abc"));
+  CHECK_EQ(ReadRawFile(outside / "victim.txt"), std::string("victim"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "b.txt"), std::string("abc"));
   CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "dest" / "b.txt"));
-  CHECK(!Exists(outside / "created.txt"));
-  CHECK_EQ(Read(fixture.root / "dest" / "c.txt"), std::string("ccc"));
+  CHECK(!PathExists(outside / "created.txt"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "c.txt"), std::string("ccc"));
   CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "dest" / "c.txt"));
-  CHECK(!Exists(outside / "tree-target" / "c.txt"));
-  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "one.txt"), std::string("one"));
+  CHECK(!PathExists(outside / "tree-target" / "c.txt"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "tree" / "one.txt"), std::string("one"));
   CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "dest" / "tree"));
-  CHECK(!Exists(outside / "tree-target" / "one.txt"));
-  CHECK_EQ(Read(outside / "tree-target" / "marker.txt"), std::string("keep"));
+  CHECK(!PathExists(outside / "tree-target" / "one.txt"));
+  CHECK_EQ(ReadRawFile(outside / "tree-target" / "marker.txt"), std::string("keep"));
 
   RemoveScratchDirectory(outside);
 }
@@ -790,16 +779,16 @@ TEST(file_manager_copy_dangling_link_conflict_policies) {
     CHECK_EQ(fail_run.done.failures[0].error_code, std::string("FILE_EXISTS"));
   }
   CHECK(nycdesk::test::IsLinkEntry(fixture.root / "dest" / "a.txt"));
-  CHECK(!Exists(outside / "missing.txt"));
+  CHECK(!PathExists(outside / "missing.txt"));
 
   CHECK(manager.OnCopyStart(
       MakeCopy("copy-dangling-rename", {"a.txt"}, "dest", false, FileConflictPolicy::Rename),
       &accepted));
   CopyRun rename_run = RunCopy(manager, &now);
   CHECK(rename_run.done.ok);
-  CHECK_EQ(Read(fixture.root / "dest" / "a (1).txt"), std::string("12345"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a (1).txt"), std::string("12345"));
   CHECK(nycdesk::test::IsLinkEntry(fixture.root / "dest" / "a.txt"));
-  CHECK(!Exists(outside / "missing.txt"));
+  CHECK(!PathExists(outside / "missing.txt"));
   RemoveScratchDirectory(outside);
 }
 
@@ -875,10 +864,10 @@ TEST(file_manager_copy_refuses_symlink_leaving_the_root) {
     CHECK_EQ(failure.error_code, std::string("FILE_ACCESS_DENIED"));
   }
   // 判效果：根外那份内容没有落到目标目录里。
-  CHECK(!Exists(fixture.root / "dest" / "tree" / "secret.txt"));
-  CHECK(!Exists(fixture.root / "dest" / "tree" / "outside-dir"));
-  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inside.txt"), std::string("abc"));
-  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inner.txt"), std::string("inner"));
+  CHECK(!PathExists(fixture.root / "dest" / "tree" / "secret.txt"));
+  CHECK(!PathExists(fixture.root / "dest" / "tree" / "outside-dir"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "tree" / "inside.txt"), std::string("abc"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "tree" / "inner.txt"), std::string("inner"));
 
   fs::remove(escape_link, ignored);
   fs::remove(inside_link, ignored);
@@ -914,8 +903,8 @@ TEST(file_manager_copy_refuses_directory_link_cycle) {
     CHECK_EQ(run.done.failures[0].path, std::string("tree/loop"));
     CHECK_EQ(run.done.failures[0].error_code, std::string("FILE_ACCESS_DENIED"));
   }
-  CHECK(!Exists(fixture.root / "dest" / "tree" / "loop"));
-  CHECK_EQ(Read(fixture.root / "dest" / "tree" / "inner.txt"), std::string("inner"));
+  CHECK(!PathExists(fixture.root / "dest" / "tree" / "loop"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "tree" / "inner.txt"), std::string("inner"));
 
   fs::remove(cycle, ignored);
 }
@@ -945,7 +934,7 @@ TEST(file_manager_copy_from_directory_link_keeps_real_children) {
   CHECK(run.finished);
   CHECK(run.done.ok);
   CHECK(run.done.failures.empty());
-  CHECK_EQ(Read(fixture.root / "dest" / "src" / "sub" / "deep.txt"), std::string("deep"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "src" / "sub" / "deep.txt"), std::string("deep"));
 
   fs::remove(source_link, ignored);
 }
@@ -972,8 +961,8 @@ TEST(file_manager_move_across_volumes_copies_tree_and_refuses_links) {
       fixture.utf8(), (fixture.root / "src").u8string(), (fixture.root / "dst").u8string(),
       &detail);
   CHECK(nycdesk::IsOk(status));
-  CHECK_EQ(Read(fixture.root / "dst" / "nested" / "two.txt"), std::string("two"));
-  CHECK(!Exists(fixture.root / "src"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dst" / "nested" / "two.txt"), std::string("two"));
+  CHECK(!PathExists(fixture.root / "src"));
 
   fs::create_directories(fixture.root / "linked", ignored);
   CHECK(WriteRawFile(fixture.root / "linked" / "real.txt", "real"));
@@ -984,11 +973,11 @@ TEST(file_manager_move_across_volumes_copies_tree_and_refuses_links) {
       fixture.utf8(), (fixture.root / "linked").u8string(), (fixture.root / "moved").u8string(),
       &detail);
   CHECK(status == nycdesk::Status::AccessDenied);
-  CHECK(!Exists(fixture.root / "moved" / "link-in"));
-  CHECK(!Exists(fixture.root / "moved" / "link-out"));
-  CHECK(Exists(fixture.root / "linked" / "real.txt"));
-  CHECK_EQ(Read(fixture.root / "keep" / "inside.txt"), std::string("keep"));
-  CHECK_EQ(Read(outside / "secret.txt"), std::string("should not be copied"));
+  CHECK(!PathExists(fixture.root / "moved" / "link-in"));
+  CHECK(!PathExists(fixture.root / "moved" / "link-out"));
+  CHECK(PathExists(fixture.root / "linked" / "real.txt"));
+  CHECK_EQ(ReadRawFile(fixture.root / "keep" / "inside.txt"), std::string("keep"));
+  CHECK_EQ(ReadRawFile(outside / "secret.txt"), std::string("should not be copied"));
 
   // 源本身就是目录链接：同样拒绝，不能把目标内容搬走再删掉。
   const fs::path source_link = fixture.root / "source-link";
@@ -998,9 +987,9 @@ TEST(file_manager_move_across_volumes_copies_tree_and_refuses_links) {
       fixture.utf8(), source_link.u8string(), (fixture.root / "source-link-dst").u8string(),
       &detail);
   CHECK(status == nycdesk::Status::AccessDenied);
-  CHECK(!Exists(fixture.root / "source-link-dst"));
-  CHECK(Exists(source_link));
-  CHECK_EQ(Read(fixture.root / "keep" / "inside.txt"), std::string("keep"));
+  CHECK(!PathExists(fixture.root / "source-link-dst"));
+  CHECK(PathExists(source_link));
+  CHECK_EQ(ReadRawFile(fixture.root / "keep" / "inside.txt"), std::string("keep"));
 
   // 根外文件链接拒绝；根内文件链接按目标内容复制（与 EnumerateTree 同一口径），
   // 删源时只删链接本身，目标文件还在。
@@ -1011,8 +1000,8 @@ TEST(file_manager_move_across_volumes_copies_tree_and_refuses_links) {
       fixture.utf8(), (fixture.root / "files").u8string(),
       (fixture.root / "files-dst").u8string(), &detail);
   CHECK(status == nycdesk::Status::AccessDenied);
-  CHECK(!Exists(fixture.root / "files-dst" / "escape.txt"));
-  CHECK(Exists(fixture.root / "files" / "escape.txt"));
+  CHECK(!PathExists(fixture.root / "files-dst" / "escape.txt"));
+  CHECK(PathExists(fixture.root / "files" / "escape.txt"));
 
   fs::create_directories(fixture.root / "filelink-src", ignored);
   CHECK(CreateFileLink(fixture.root / "filelink-src" / "alias.txt", fixture.root / "a.txt"));
@@ -1021,10 +1010,10 @@ TEST(file_manager_move_across_volumes_copies_tree_and_refuses_links) {
       fixture.utf8(), (fixture.root / "filelink-src").u8string(),
       (fixture.root / "filelink-dst").u8string(), &detail);
   CHECK(nycdesk::IsOk(status));
-  CHECK_EQ(Read(fixture.root / "filelink-dst" / "alias.txt"), std::string("12345"));
+  CHECK_EQ(ReadRawFile(fixture.root / "filelink-dst" / "alias.txt"), std::string("12345"));
   CHECK(!nycdesk::test::IsLinkEntry(fixture.root / "filelink-dst" / "alias.txt"));
-  CHECK(!Exists(fixture.root / "filelink-src"));
-  CHECK_EQ(Read(fixture.root / "a.txt"), std::string("12345"));
+  CHECK(!PathExists(fixture.root / "filelink-src"));
+  CHECK_EQ(ReadRawFile(fixture.root / "a.txt"), std::string("12345"));
 
   RemoveScratchDirectory(outside);
 }
@@ -1078,8 +1067,8 @@ TEST(file_manager_cancel_after_completed_item_keeps_finished_file) {
   if (!run.progress.empty()) {
     CHECK_EQ(run.progress.back().current, std::string("a.txt"));
   }
-  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
-  CHECK(!Exists(fixture.root / "dest" / "b.txt"));
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK(!PathExists(fixture.root / "dest" / "b.txt"));
 }
 
 // 取消在途文件：半成品目标必须删掉并记一条 copy cancelled，源文件不受影响。
@@ -1108,7 +1097,7 @@ TEST(file_manager_cancel_in_flight_removes_only_partial_file) {
         run.finished = true;
       });
   CHECK(manager.copy_active());
-  CHECK(Exists(fixture.root / "dest" / "big.bin"));
+  CHECK(PathExists(fixture.root / "dest" / "big.bin"));
   manager.CancelCopy(
       [&run](const FileCopyProgress& progress) { run.progress.push_back(progress); },
       [&run](const FileCopyDone& done) {
@@ -1125,8 +1114,8 @@ TEST(file_manager_cancel_in_flight_removes_only_partial_file) {
     CHECK_EQ(run.done.failures[0].path, std::string("big.bin"));
     CHECK_EQ(run.done.failures[0].message, std::string("copy cancelled"));
   }
-  CHECK(!Exists(fixture.root / "dest" / "big.bin"));
-  CHECK_EQ(Read(fixture.root / "big.bin").size(), payload.size());
+  CHECK(!PathExists(fixture.root / "dest" / "big.bin"));
+  CHECK_EQ(ReadRawFile(fixture.root / "big.bin").size(), payload.size());
 }
 
 // 宿主在 peer_bye / 通道关闭出口直接 return，不会调 CancelCopy；析构必须兜底删掉在途
@@ -1154,12 +1143,12 @@ TEST(file_manager_destructor_cleans_in_flight_partial) {
           run.finished = true;
         });
     CHECK(manager.copy_active());
-    CHECK(Exists(fixture.root / "dest" / "a.txt"));
-    CHECK(Exists(fixture.root / "dest" / "big.bin"));
+    CHECK(PathExists(fixture.root / "dest" / "a.txt"));
+    CHECK(PathExists(fixture.root / "dest" / "big.bin"));
   }
-  CHECK_EQ(Read(fixture.root / "dest" / "a.txt"), std::string("12345"));
-  CHECK(!Exists(fixture.root / "dest" / "big.bin"));
-  CHECK_EQ(Read(fixture.root / "big.bin").size(), payload.size());
+  CHECK_EQ(ReadRawFile(fixture.root / "dest" / "a.txt"), std::string("12345"));
+  CHECK(!PathExists(fixture.root / "dest" / "big.bin"));
+  CHECK_EQ(ReadRawFile(fixture.root / "big.bin").size(), payload.size());
 }
 
 // ---------------------------------------------------------------------------

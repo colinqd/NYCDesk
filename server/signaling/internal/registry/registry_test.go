@@ -130,6 +130,26 @@ func assertPairCodeInvalid(t *testing.T, reg Registry, code PairCode, why string
 	}
 }
 
+// lookupOK 做一次应成功的 Lookup（失败即终止用例）。
+// 为什么抽出来：注册/换码/重启几族用例都要「查一次并断言 err == nil」，各写一遍
+// 会被 dup 门禁算成重复块，而失败措辞只有一处需要维护。
+func lookupOK(t *testing.T, reg Registry, code PairCode, remoteAddr string) LookupReply {
+	t.Helper()
+	reply, err := reg.Lookup(context.Background(), LookupRequest{Code: code, RemoteAddr: remoteAddr})
+	if err != nil {
+		t.Fatalf("Lookup(%s, %s) 失败：%v", code, remoteAddr, err)
+	}
+	return reply
+}
+
+// mustConnect 用默认来源建一条会话（失败即终止用例）。
+func mustConnect(t *testing.T, reg Registry, sessionID SessionID, deviceID DeviceID) {
+	t.Helper()
+	if err := reg.Connect(context.Background(), sessionID, deviceID, ""); err != nil {
+		t.Fatalf("Connect(%s, %s) 失败：%v", sessionID, deviceID, err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 注册
 // ---------------------------------------------------------------------------
@@ -145,9 +165,7 @@ func TestRegisterAcceptsPresetPairCode(t *testing.T) {
 		t.Fatalf("DeviceID 不一致：%q", reply.DeviceID)
 	}
 	// 注册后码必须真能用（不是"回执好看"）。
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.200:9000"}); err != nil {
-		t.Fatalf("自设码注册后应可查询：%v", err)
-	}
+	lookupOK(t, reg, reply.PairCode, "203.0.113.200:9000")
 }
 
 func TestRegisterEmptyDeviceIDIsRejected(t *testing.T) {
@@ -185,9 +203,7 @@ func TestRegisterAgainKeepsSessionAndReplacesOldCode(t *testing.T) {
 	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: first.PairCode, RemoteAddr: "203.0.113.103:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("旧码应失效（PAIR_CODE_INVALID），实际 %v", err)
 	}
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: changed, RemoteAddr: "203.0.113.103:9001"}); err != nil {
-		t.Fatalf("新码应可用：%v", err)
-	}
+	lookupOK(t, reg, changed, "203.0.113.103:9001")
 
 	// 会话不能被「重新注册」解绑
 	if err := reg.ExchangeCandidate(context.Background(), "sess-1", Candidate{Addr: "1.2.3.4", Port: 9, Proto: "udp"}); err != nil {
@@ -199,10 +215,7 @@ func TestLookupIsReusable(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 	reply := registerDevice(t, reg, "dev-a")
 
-	lookup, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "10.0.0.9"})
-	if err != nil {
-		t.Fatalf("首次 Lookup 失败：%v", err)
-	}
+	lookup := lookupOK(t, reg, reply.PairCode, "10.0.0.9")
 	if lookup.Device.ID != "dev-a" {
 		t.Fatalf("查询到的设备不对：%q", lookup.Device.ID)
 	}
@@ -212,9 +225,7 @@ func TestLookupIsReusable(t *testing.T) {
 
 	// 自设码长期有效：第二次（以及第 n 次）必须照样能查。
 	// 一次性语义在 rev 19 已随随机码一起删除 —— 它和「自己定一个一直用」直接冲突。
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "10.0.0.9"}); err != nil {
-		t.Fatalf("自设码应可重复查询：%v", err)
-	}
+	lookupOK(t, reg, reply.PairCode, "10.0.0.9")
 }
 
 func TestLookupRejectsUnknownAndEmptyCode(t *testing.T) {
@@ -269,9 +280,7 @@ func TestLookupSuccessResetsFailureCounter(t *testing.T) {
 	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "999999", RemoteAddr: requester}); err == nil {
 		t.Fatal("错误码应失败")
 	}
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: requester}); err != nil {
-		t.Fatalf("成功查询应被允许（并把失败计数清零）：%v", err)
-	}
+	lookupOK(t, reg, reply.PairCode, requester)
 	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "999999", RemoteAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("成功后计数应清零，不该立刻限流：%v", err)
 	}
@@ -307,9 +316,7 @@ func TestConnectRejectsSecondDeviceOnSameSession(t *testing.T) {
 func TestExchangeCandidateDeduplicates(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 	registerDevice(t, reg, "dev-a")
-	if err := reg.Connect(context.Background(), "sess-1", "dev-a", ""); err != nil {
-		t.Fatalf("Connect 失败：%v", err)
-	}
+	mustConnect(t, reg, "sess-1", "dev-a")
 
 	ctx := context.Background()
 	first := Candidate{Addr: "10.0.0.1", Port: 5000, Proto: "udp", Kind: "host", Priority: 100}
@@ -331,9 +338,7 @@ func TestExchangeCandidateDeduplicates(t *testing.T) {
 func TestRelayGrantIsIssuedPerSession(t *testing.T) {
 	reg, clock := newTestRegistry(t, withRelay)
 	registerDevice(t, reg, "dev-a")
-	if err := reg.Connect(context.Background(), "sess-1", "dev-a", ""); err != nil {
-		t.Fatalf("Connect 失败：%v", err)
-	}
+	mustConnect(t, reg, "sess-1", "dev-a")
 
 	grant, err := reg.Relay(context.Background(), "sess-1")
 	if err != nil {
@@ -356,9 +361,7 @@ func TestRelayGrantIsIssuedPerSession(t *testing.T) {
 	// 未启用中继的服务器：明确拒，而不是发占位票。
 	plain, _ := newTestRegistry(t, nil)
 	registerDevice(t, plain, "dev-b")
-	if err := plain.Connect(context.Background(), "sess-p", "dev-b", ""); err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
+	mustConnect(t, plain, "sess-p", "dev-b")
 	if _, err := plain.Relay(context.Background(), "sess-p"); !errors.Is(err, protocol.ErrorRelayRequired) {
 		t.Fatalf("未配置中继应返回 RELAY_REQUIRED，实际 %v", err)
 	}
@@ -448,9 +451,7 @@ func TestHeartbeatRefreshesLastSeen(t *testing.T) {
 func TestSweepRemovesTimedOutDeviceAndItsSession(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
 	reply := registerDevice(t, reg, "dev-a")
-	if err := reg.Connect(context.Background(), "sess-1", "dev-a", ""); err != nil {
-		t.Fatalf("Connect 失败：%v", err)
-	}
+	mustConnect(t, reg, "sess-1", "dev-a")
 
 	window := heartbeatWindow(t, reg)
 	clock.Advance(window - time.Second)

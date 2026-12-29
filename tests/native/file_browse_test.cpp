@@ -49,12 +49,10 @@ std::string Normalized(const std::string& input) {
 // 一棵固定的夹具树：a.txt(5B) / B.txt(3B) / sub/c.txt(1B) / zdir（空目录）。
 struct Fixture : nycdesk::test::ScratchDirectory {
   Fixture() : ScratchDirectory("file-browse") {
-    ok = ok && WriteRawFile(root / "a.txt", "12345") &&
-         WriteRawFile(root / "B.txt", "abc") && WriteRawFile(root / "c.txt", "x");
-    std::error_code ignored;
-    fs::create_directories(root / "sub", ignored);
-    fs::create_directories(root / "zdir", ignored);
-    ok = ok && WriteRawFile(root / "sub" / "c.txt", "y");
+    ok = nycdesk::test::PopulateFixtureTree(
+        root,
+        {{"a.txt", "12345"}, {"B.txt", "abc"}, {"c.txt", "x"}, {"sub/c.txt", "y"}},
+        {"sub", "zdir"});
   }
 };
 

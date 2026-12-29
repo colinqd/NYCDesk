@@ -14,11 +14,6 @@ import org.junit.Test
  */
 class UiPaletteTest {
 
-    private val white = 0xFFFFFFFF.toInt()
-    private val black = 0xFF000000.toInt()
-
-    private fun pct(value: Double): String = String.format(java.util.Locale.US, "%.2f:1", value)
-
     private fun onSurface(ink: Int, backdrop: Int): Double =
         MousePanelPalette.contrastOn(ink, UiPalette.SURFACE_ARGB, backdrop)
 
