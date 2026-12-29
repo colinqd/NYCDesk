@@ -25,6 +25,7 @@ import '../../native/ffi.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
 import 'lock_screen_controller.dart';
+import 'privacy_mute_link.dart';
 import 'privacy_screen_controller.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
@@ -192,6 +193,7 @@ class ControlPanel extends StatefulWidget {
     this.audio,
     this.hostAudio,
     this.privacyScreen,
+    this.privacyMuteLink,
     this.lockScreen,
     this.media,
     this.onToggleLane,
@@ -250,6 +252,9 @@ class ControlPanel extends StatefulWidget {
 
   /// 隐私屏（v1.32，schema_rev 12）。null = 本版本没有这条通道，整块不显示。
   final PrivacyScreenController? privacyScreen;
+
+  /// 隐私屏 ↔ 被控端外放静音联动（NYCD-468）。null = 没有静音通道（不显示联动开关）。
+  final PrivacyMuteLink? privacyMuteLink;
 
   /// 锁屏远端（v1.34，schema_rev 12/13/32）。null = 本版本没有这条通道，整块不显示。
   final LockScreenController? lockScreen;
@@ -858,6 +863,7 @@ class _ControlPanelState extends State<ControlPanel> {
   /// 同一条 D2 纪律），面板这里只放读数与失败原因 —— 同一件事在界面上只有一个按钮。
   Widget _buildRemoteControl(ThemeData theme) {
     final PrivacyScreenController? privacy = widget.privacyScreen;
+    final PrivacyMuteLink? muteLink = widget.privacyMuteLink;
     final LockScreenController? lock = widget.lockScreen;
     if (privacy == null && lock == null) {
       return const SizedBox.shrink();
@@ -875,6 +881,13 @@ class _ControlPanelState extends State<ControlPanel> {
           ListenableBuilder(
             listenable: privacy,
             builder: (BuildContext context, Widget? _) => _buildPrivacyRow(theme, privacy),
+          ),
+        ],
+        if (privacy != null && muteLink != null) ...<Widget>[
+          const SizedBox(height: 4),
+          ListenableBuilder(
+            listenable: muteLink,
+            builder: (BuildContext context, Widget? _) => _buildPrivacyMuteLinkRow(theme, muteLink),
           ),
         ],
         if (lock != null) ...<Widget>[
@@ -922,6 +935,56 @@ class _ControlPanelState extends State<ControlPanel> {
             key: const Key('controlPanelPrivacyMessage'),
             style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
           ),
+        Row(
+          children: <Widget>[
+            const Expanded(child: Text('禁用本地键鼠')),
+            Switch(
+              key: const Key('controlPanelPrivacyBlockInput'),
+              value: privacy.blockInput,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: privacy.available && !privacy.pending
+                  ? (bool value) => unawaited(privacy.setBlockInput(value))
+                  : null,
+            ),
+          ],
+        ),
+        Text(
+          privacy.inputBlockStatusText,
+          key: const Key('controlPanelPrivacyInputBlockStatus'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 11,
+            color: privacy.inputBlocked ? kOkText : theme.colorScheme.outline,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 隐私屏时静音被控端：开关默认开，读数以 host_audio_state.muted 为准（与「对方外放」
+  /// 那一行同源，不另存一份状态）。
+  Widget _buildPrivacyMuteLinkRow(ThemeData theme, PrivacyMuteLink link) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            const Expanded(child: Text('隐私屏时静音被控端')),
+            Switch(
+              key: const Key('controlPanelPrivacyMuteLink'),
+              value: link.enabled,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: (bool value) => link.setEnabled(value),
+            ),
+          ],
+        ),
+        Text(
+          link.statusText,
+          key: const Key('controlPanelPrivacyMuteLinkStatus'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 11,
+            color: link.muted ? kOkText : theme.colorScheme.outline,
+          ),
+        ),
       ],
     );
   }

@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 /**
  * 「记住锁屏密码」（功能 1）：用户输入一次，之后点解锁按钮直接发送。

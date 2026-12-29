@@ -101,8 +101,8 @@ object SettingsCatalog {
         ),
         Item(
             GENERAL_UNLOCK_REMEMBER,
-            com.nycdesk.app.session.UnlockSecretSettings.TITLE,
-            com.nycdesk.app.session.UnlockSecretSettings.NOTE,
+            com.nycdesk.app.session.state.UnlockSecretSettings.TITLE,
+            com.nycdesk.app.session.state.UnlockSecretSettings.NOTE,
             Group.GENERAL, UNLOCK,
         ),
         Item(

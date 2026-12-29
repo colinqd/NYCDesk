@@ -199,6 +199,26 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
   宿主审计行 `privacy_screen requested ... block_input=… input_blocked=…` 同时记录请求值与
   实际值。
 
+### 5.7.1 主控端 UI 口径（NYCD-468：桌面 + Android）
+
+两端都在隐私屏那一行旁边补了两个开关，**默认都开**：
+
+* **「禁用本地键鼠」**：默认开，隐私屏请求一律带 `block_input=true`（`enabled=false` 也带当前
+  值）。隐私屏开着时切这个开关会立刻重发一条 `enabled=true` + 新 `block_input` 的请求；隐私屏
+  关着时只记偏好。界面状态文案以 ack 的 `input_blocked` 为准，不是开关值：`input_blocked=true`
+  →「本地键鼠已禁用」；请求了禁用但 ack 回 `input_blocked=false` →「本地键鼠未禁用（被控端
+  未能拦截）」；开关关着 →「本地键鼠未禁用」；失败时保持远端实际状态。老被控端 ack 不带
+  `input_blocked` 时按 false（未能拦截）显示。桌面端老 DLL 缺 `nycdesk_privacy_screen_set_ex`
+  时返回 `NYCDESK_ERR_UNSUPPORTED` 并提示更新桌面组件，**不静默降级成只遮罩**；Android 直接
+  发 `block_input` 字段，老被控端忽略该字段、ack 缺 `input_blocked` 时显示「未能拦截」。
+* **「隐私屏时静音被控端」**：默认开。联动只看 ack 之后的实际隐私屏状态（不是点击）：隐私屏
+  变开时，`host_audio_state` 已知未静音 → 发 `host_audio mute` 并记为本端联动；已知已静音 →
+  不动；状态未知/在途 → 等 `host_audio_state` 回执再决定。隐私屏关、开关关掉、会话结束/断开
+  时只恢复**本端联动静音的那一次**（发 `host_audio unmute`）；被控端本来就静音的不动，关屏
+  也不取消。隐私屏还开着时用户手动取消静音（或静音未生效）会清掉「本端联动」标记，关屏不再
+  补发 unmute。桌面端走已有 `nycdesk_host_audio_set_muted` 导出，Android 走已有 `host_audio`
+  消息，均不新增协议/FFI 导出。
+
 自定义隐私画面（被控端本地配置）：`host-settings.json` 的 `privacy_text` / `privacy_image`
 （PNG/JPG 本地路径），或宿主 CLI `--privacy-text` / `--privacy-image` 覆盖（仅本次运行）。
 有图片 → WIC 解码居中按比例缩放绘制；无图片有文本 → 绘制多行文本；都没有 → 默认纯黑、

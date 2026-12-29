@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 /**
  * 画面页的解码器与光标通道声明状态（纯 Kotlin，零 `android.*`）。

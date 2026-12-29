@@ -219,7 +219,7 @@ class SessionClientWriteThreadTest {
         waitUntil("第一条输入帧落到写线程上") { out.payloads.size == 1 }
         client.close()
         try {
-            client.setPrivacyScreen(1, enabled = true)
+            client.setPrivacyScreen(1, enabled = true, blockInput = true)
             fail("控制帧丢了就是「用户以为做了、其实没做」，必须抛")
         } catch (e: IOException) {
             assertTrue("消息要说明是会话已关闭：${e.message}", e.message!!.contains("已关闭"))

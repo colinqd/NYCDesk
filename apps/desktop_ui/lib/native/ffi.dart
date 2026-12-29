@@ -1165,7 +1165,8 @@ class NycdeskFfi {
   // v1.32 隐私屏；老 DLL 没有这组导出 → null（界面不显示入口）。
   _Int32InstanceDart? _privacyScreenAvailable;
   _PrivacyScreenSetDart? _privacyScreenSet;
-  // v1.33：带 block_input 的新导出；老 DLL 缺符号时退回老 set（block_input=false）。
+  // v1.33：带 block_input 的新导出；老 DLL 缺符号时 block_input=false 退回老 set，
+  // block_input=true 返回 unsupported（不静默降级）。
   _PrivacyScreenSetExDart? _privacyScreenSetEx;
   _PrivacyScreenStatusDart? _privacyScreenStatus;
   _CharPtrInstanceDart? _privacyScreenMessage;

@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 /**
  * 远程解锁入口的可用性（用户 2026-12-05：底栏「详情」那一格换成「远程解锁」）。

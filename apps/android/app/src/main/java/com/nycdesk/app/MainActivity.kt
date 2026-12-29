@@ -19,6 +19,7 @@ import com.nycdesk.app.net.*
 import com.nycdesk.app.net.host.*
 import com.nycdesk.app.protocol.*
 import com.nycdesk.app.session.*
+import com.nycdesk.app.session.state.*
 import com.nycdesk.app.view.*
 import java.util.*
 import java.util.concurrent.*
@@ -205,6 +206,10 @@ class MainActivity : Activity() {
 
     /** 每一行右侧的系统开关（通道状态只认回执，这里只反映状态）。 */
     internal val controlSwitches = mutableMapOf<ControlLane, android.widget.Switch>()
+
+    /** 「更多」抽屉里隐私屏区的两枚开关（NYCD-468）：默认开，状态由状态机刷新。 */
+    internal var privacyBlockInputSwitch: android.widget.Switch? = null
+    internal var privacyMuteLinkSwitch: android.widget.Switch? = null
 
     // 远端目录（schema_rev 30，NYCD-234）：控制页「文件」卡里的浏览区。
     // barButton 返回的是 TextView（自绘圆角按钮），所以这里不能声明成 Button。
@@ -855,7 +860,7 @@ class MainActivity : Activity() {
     /**
      * 会话生命周期状态机：切后台要不要保活、回来该重绘还是报断开、断线后界面显示什么。
      *
-     * 纯 Kotlin（[com.nycdesk.app.session.SessionLifecycle]），JVM 单测覆盖；这里只按它返回的
+     * 纯 Kotlin（[com.nycdesk.app.session.state.SessionLifecycle]），JVM 单测覆盖；这里只按它返回的
      * 动作去碰 Service / 界面。把判断抽出去的理由见那个类：Android 12+ 从后台起前台服务
      * 会被直接拒绝，所以「什么时候起服务」必须精确到 Activity 还可见的那一刻。
      */

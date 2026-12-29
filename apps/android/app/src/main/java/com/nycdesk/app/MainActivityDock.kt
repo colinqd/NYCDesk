@@ -16,6 +16,7 @@ import android.widget.*
 import com.nycdesk.app.input.*
 import com.nycdesk.app.net.*
 import com.nycdesk.app.session.*
+import com.nycdesk.app.session.state.*
 import com.nycdesk.app.view.*
 import java.util.*
 import kotlin.math.*
@@ -643,10 +644,15 @@ internal fun MainActivity.buildMoreSheet(): LinearLayout {
             group = row.group
             body.addView(groupHeader(group))
         }
-        if (row.id == SessionDock.ROW_SENSITIVITY) {
-            body.addView(buildSensitivityRow())
-        } else {
-            body.addView(buildDrawerRow(row))
+        when (row.id) {
+            SessionDock.ROW_SENSITIVITY -> body.addView(buildSensitivityRow())
+            SessionDock.ROW_PRIVACY_BLOCK_INPUT -> body.addView(
+                buildPrivacySwitchRow(row) { onPrivacyBlockInputToggled(it) },
+            )
+            SessionDock.ROW_PRIVACY_MUTE_LINK -> body.addView(
+                buildPrivacySwitchRow(row) { onPrivacyMuteLinkToggled(it) },
+            )
+            else -> body.addView(buildDrawerRow(row))
         }
     }
     sheet.addView(scrollBody(body), LinearLayout.LayoutParams(
@@ -699,6 +705,59 @@ internal fun MainActivity.buildDrawerRow(row: SessionDock.Row): View {
     container.addView(value)
     dockRows[row.id] = container
     dockRowValues[row.id] = value
+    return container
+}
+
+/** 隐私屏区的开关行（NYCD-468）：名字 + 当前状态 + 系统开关；整行可点（开关自己不接监听）。 */
+internal fun MainActivity.buildPrivacySwitchRow(
+    row: SessionDock.Row,
+    onToggle: (Boolean) -> Unit,
+): View {
+    val container = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(12), 0, dp(12), 0)
+        isClickable = true
+        isFocusable = true
+        contentDescription = row.description
+        background = barButtonBackground()
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+        ).apply { topMargin = dp(UiPalette.GRID_DP) }
+    }
+    container.addView(TextView(this).apply {
+        text = row.label
+        textSize = 13f
+        setTextColor(UiPalette.INK_ARGB)
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    })
+    val status = TextView(this).apply {
+        text = ""
+        textSize = 11f
+        setTextColor(UiPalette.INK_MUTED_ARGB)
+        gravity = Gravity.END
+        setPadding(0, 0, dp(8), 0)
+    }
+    container.addView(status)
+    val toggle = android.widget.Switch(this).apply {
+        isClickable = false
+        isFocusable = false
+        isChecked = when (row.id) {
+            SessionDock.ROW_PRIVACY_BLOCK_INPUT -> remoteControl.blockInputEnabled
+            else -> sessionControl.muteLink.enabled
+        }
+    }
+    when (row.id) {
+        SessionDock.ROW_PRIVACY_BLOCK_INPUT -> privacyBlockInputSwitch = toggle
+        SessionDock.ROW_PRIVACY_MUTE_LINK -> privacyMuteLinkSwitch = toggle
+    }
+    container.addView(toggle)
+    dockRows[row.id] = container
+    dockRowValues[row.id] = status
+    container.setOnClickListener {
+        toggle.isChecked = !toggle.isChecked
+        onToggle(toggle.isChecked)
+    }
     return container
 }
 

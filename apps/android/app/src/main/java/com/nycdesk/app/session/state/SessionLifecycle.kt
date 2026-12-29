@@ -1,4 +1,4 @@
-package com.nycdesk.app.session
+package com.nycdesk.app.session.state
 
 /**
  * 会话生命周期状态机（纯 Kotlin，不碰 android.*）。

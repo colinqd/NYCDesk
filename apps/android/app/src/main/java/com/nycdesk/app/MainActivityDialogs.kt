@@ -13,6 +13,7 @@ import android.window.*
 import com.nycdesk.app.connect.DialogImeGuard
 import com.nycdesk.app.net.*
 import com.nycdesk.app.session.*
+import com.nycdesk.app.session.state.*
 import com.nycdesk.app.view.*
 import java.util.concurrent.*
 import java.util.concurrent.atomic.*

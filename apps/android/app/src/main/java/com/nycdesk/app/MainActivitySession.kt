@@ -17,6 +17,7 @@ import android.widget.*
 import com.nycdesk.app.net.*
 import com.nycdesk.app.protocol.*
 import com.nycdesk.app.session.*
+import com.nycdesk.app.session.state.*
 import com.nycdesk.app.view.*
 import java.util.*
 
@@ -40,8 +41,10 @@ internal fun MainActivity.clearErrorIfMedia() {
  */
 internal fun MainActivity.onHostAudioState(state: RemoteControlInbound.HostAudioState) {
     // 控制页那一枚静音按钮只认这条回执：不支持/失败当场变灰并写明原因，不许转圈。
-    sessionControl.onHostAudioState(state.ok, state.muted, state.errorCode, state.message)
+    sessionControl.onHostAudioState(state.ok, state.muted, state.errorCode, state.message, controlLink)
     applyControlUi()
+    // 隐私屏联动开关那一行的读数以 host_audio_state.muted 为准。
+    applyRemoteControlUi()
 }
 
 /**
@@ -471,7 +474,6 @@ internal fun MainActivity.sendLockScreenRequest(s: SessionClient) {
 }
 
 /** 隐私屏开关：开关类操作不需要二次确认，点一下切一次。 */
-@Suppress("TooGenericExceptionCaught") // 隐私屏切换失败只影响这一次操作，异常统一转成可见提示。
 internal fun MainActivity.onPrivacyScreenTapped() {
     val s = session
     if (s == null) {
@@ -479,11 +481,20 @@ internal fun MainActivity.onPrivacyScreenTapped() {
         return
     }
     val request = remoteControl.privacyTap() ?: return
+    sendPrivacyRequest(s, request)
+}
+
+/** 隐私屏请求的唯一发送点：开/关与「禁用本地键鼠」开关都走这里。 */
+@Suppress("TooGenericExceptionCaught") // 隐私屏切换失败只影响这一次操作，异常统一转成可见提示。
+internal fun MainActivity.sendPrivacyRequest(
+    s: SessionClient,
+    request: RemoteControlState.PrivacyRequest,
+) {
     applyRemoteControlUi()
     scheduleRemoteControlTimeout(request.seq)
     inputExecutor.execute {
         try {
-            s.setPrivacyScreen(request.seq, request.enabled)
+            s.setPrivacyScreen(request.seq, request.enabled, request.blockInput)
         } catch (e: Exception) {
             runOnUiThread {
                 remoteControl.onSendFailed(request.seq, e.message ?: e.javaClass.simpleName)
@@ -491,6 +502,29 @@ internal fun MainActivity.onPrivacyScreenTapped() {
             }
         }
     }
+}
+
+/** 「禁用本地键鼠」开关（默认开）：隐私屏关着时只记偏好；开着时立刻重发一次 privacy_screen。 */
+internal fun MainActivity.onPrivacyBlockInputToggled(enabled: Boolean) {
+    val request = remoteControl.setBlockInput(enabled)
+    if (request == null) {
+        applyRemoteControlUi()
+        return
+    }
+    val s = session
+    if (s == null) {
+        remoteControl.onSendFailed(request.seq, "尚未连接")
+        applyRemoteControlUi()
+        return
+    }
+    sendPrivacyRequest(s, request)
+}
+
+/** 「隐私屏时静音被控端」开关（默认开）：关掉时立刻恢复本端联动静音。 */
+internal fun MainActivity.onPrivacyMuteLinkToggled(enabled: Boolean) {
+    sessionControl.muteLink.setEnabled(enabled, controlLink)
+    applyRemoteControlUi()
+    applyControlUi()
 }
 
 /**
@@ -515,17 +549,23 @@ internal fun MainActivity.handleControlAck(ack: SessionControlAck) {
             message = ack.message,
             lockError = ack.lockError,
         )
-        is SessionControlAck.PrivacyScreen -> remoteControl.onPrivacyAck(
-            seq = ack.seq,
-            ok = ack.ok,
-            enabled = ack.enabled,
-            captureExcluded = ack.captureExcluded,
-            errorCode = ack.errorCode,
-            message = ack.message,
-        )
+        is SessionControlAck.PrivacyScreen -> {
+            remoteControl.onPrivacyAck(
+                seq = ack.seq,
+                ok = ack.ok,
+                enabled = ack.enabled,
+                captureExcluded = ack.captureExcluded,
+                inputBlocked = ack.inputBlocked,
+                errorCode = ack.errorCode,
+                message = ack.message,
+            )
+            // 联动判据是 ack 之后的真值（privacyOn），不是点击。
+            sessionControl.muteLink.onPrivacyScreenState(remoteControl.privacyOn, controlLink)
+        }
         is SessionControlAck.Unlock -> onUnlockAck(ack)
     }
     applyRemoteControlUi()
+    applyControlUi()
 }
 
 /**
@@ -595,6 +635,13 @@ internal fun MainActivity.applyRemoteControlUi() {
     )
     setDockRowValue(SessionDock.ROW_PRIVACY, snapshot.privacyLabel)
     setDockRowEnabled(SessionDock.ROW_PRIVACY, !snapshot.privacyBusy)
+    privacyBlockInputSwitch?.isChecked = snapshot.blockInputEnabled
+    privacyBlockInputSwitch?.isEnabled = !snapshot.privacyBusy
+    setDockRowValue(SessionDock.ROW_PRIVACY_BLOCK_INPUT, remoteControl.inputBlockStatusText())
+    setDockRowEnabled(SessionDock.ROW_PRIVACY_BLOCK_INPUT, !snapshot.privacyBusy)
+    privacyMuteLinkSwitch?.isChecked = sessionControl.muteLink.enabled
+    setDockRowValue(SessionDock.ROW_PRIVACY_MUTE_LINK, sessionControl.muteLink.statusText())
+    setDockRowEnabled(SessionDock.ROW_PRIVACY_MUTE_LINK, sessionControl.live)
     applyUnlockUi()
 }
 
@@ -737,7 +784,7 @@ internal fun MainActivity.leaveSession() {
     mediaSwitches.stopAll(session)
     stopAudioPlayback("leave_session")
     // 控制页的五条通道一起回到不可用：上一场「开着」的状态带进下一场就是骗人。
-    sessionControl.onSessionEnded()
+    sessionControl.onSessionEnded(controlLink)
     pictureSession.onUserDisconnected()
     applyMediaUi()
     closeSessionResources()
@@ -814,6 +861,7 @@ internal fun MainActivity.closeSessionResources() {
     // 表现是「画面明明锁着、按钮写可控制」（NYCD-322 实测）。状态机的清理不许看界面。
     remoteControl.onSessionEnded()
     remoteUnlock.onSessionEnded()
+    sessionControl.onSessionEnded(controlLink)
     applyRemoteControlUi()
     applyUnlockUi()
     connected = false
@@ -871,7 +919,7 @@ internal fun MainActivity.sessionDropped(reason: String) {
     // 会话在控制页（没进画面）上死掉时，断线浮层在画面那一层里，用户看不到：
     // 控制页自己说出原因，并让五条通道一起变灰 —— 否则按钮还写着「关」，点了只会收到
     // 「尚未连接」这种对一个刚断的会话没有意义的回答。
-    sessionControl.onSessionEnded()
+    sessionControl.onSessionEnded(controlLink)
     if (isControlPaneInitialized()) {
         controlNotice.text = notice.title + "：" + reason + "\n" + notice.guidance
         controlNotice.visibility = View.VISIBLE

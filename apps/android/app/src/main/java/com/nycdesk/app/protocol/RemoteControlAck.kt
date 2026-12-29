@@ -31,6 +31,8 @@ sealed class SessionControlAck {
         override val ok: Boolean,
         val enabled: Boolean,
         val captureExcluded: Boolean,
+        /** schema_rev 38：本地键鼠是否**实际**被禁用（钩子装没装上）；缺省按 false。 */
+        val inputBlocked: Boolean,
         override val errorCode: String,
         override val message: String,
     ) : SessionControlAck()
@@ -39,7 +41,7 @@ sealed class SessionControlAck {
      * `session.unlock_ack`（id=21，schema_rev 14）。
      *
      * ok=true **只**表示被控端以 WTSSessionInfoEx 确认会话已解锁；false 时 [errorCode] 决定
-     * 用户的下一步动作（见 [com.nycdesk.app.session.RemoteUnlockState.messageFor]）：
+     * 用户的下一步动作（见 [com.nycdesk.app.session.state.RemoteUnlockState.messageFor]）：
      * 改密码 / 等解锁 / 去开启服务 / 看日志。合成一句「解锁失败」会让用户去重试一个
      * 永远不会成功的口令，而 Windows 的账户锁定策略会把重试变成事故。
      */
@@ -77,6 +79,7 @@ sealed class SessionControlAck {
                     ok = ok,
                     enabled = root["enabled"] as? Boolean ?: false,
                     captureExcluded = root["capture_excluded"] as? Boolean ?: false,
+                    inputBlocked = root["input_blocked"] as? Boolean ?: false,
                     errorCode = errorCode,
                     message = message,
                 )
@@ -152,7 +155,7 @@ sealed class RemoteControlInbound {
      *
      * 为什么必须有它：共享起不来时远端只有**黑屏**，用户的第一反应是「断线了」去重连。
      * [reason] 的四个取值对应四个完全不同的下一步（装/启动服务、等一下、重装、看被控端
-     * 日志），文案在 [com.nycdesk.app.session.RemoteControlState.onLockShareState]。
+     * 日志），文案在 [com.nycdesk.app.session.state.RemoteControlState.onLockShareState]。
      *
      * 判别键是 `action=LockShareState`（不是 `state` 取值）：camera_state 也带 state，
      * 靠取值不相交来分是脆的。缺 reason / 未知取值一律当无关帧，绝不猜成「共享中」。
