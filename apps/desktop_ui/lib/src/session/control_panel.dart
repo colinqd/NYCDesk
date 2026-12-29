@@ -24,6 +24,7 @@ import 'package:flutter/material.dart';
 import '../../native/ffi.dart';
 import '../media/audio_player_win.dart';
 import '../pairing/pairing_gateway.dart';
+import 'lock_screen_controller.dart';
 import 'privacy_screen_controller.dart';
 import '../shell/info_tip.dart';
 import '../settings/desktop_settings.dart';
@@ -191,6 +192,7 @@ class ControlPanel extends StatefulWidget {
     this.audio,
     this.hostAudio,
     this.privacyScreen,
+    this.lockScreen,
     this.media,
     this.onToggleLane,
     this.mediaEnabled = false,
@@ -248,6 +250,9 @@ class ControlPanel extends StatefulWidget {
 
   /// 隐私屏（v1.32，schema_rev 12）。null = 本版本没有这条通道，整块不显示。
   final PrivacyScreenController? privacyScreen;
+
+  /// 锁屏远端（v1.34，schema_rev 12/13/32）。null = 本版本没有这条通道，整块不显示。
+  final LockScreenController? lockScreen;
 
   /// 五条通道的本地状态（远程桌面 / 声音 / 摄像头 / 静音）：Android 会话控制页那一张
   /// 「通道」卡在桌面上的对应物。null = 这个网关没有媒体通道（测试/模拟会话）。
@@ -367,7 +372,7 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildTextSection(theme),
                               const SizedBox(height: 10),
                               _buildChannels(theme),
-                              if (widget.privacyScreen != null) ...<Widget>[
+                              if (widget.privacyScreen != null || widget.lockScreen != null) ...<Widget>[
                                 const SizedBox(height: 10),
                                 _buildRemoteControl(theme),
                               ],
@@ -849,58 +854,117 @@ class _ControlPanelState extends State<ControlPanel> {
     );
   }
 
-  /// 远程控制：隐私屏（v1.32）。动作入口在常驻工具条（与声音/静音同一条 D2 纪律），
-  /// 面板这里只放读数与失败原因 —— 同一件事在界面上只有一个按钮。
+  /// 远程控制：隐私屏（v1.32）+ 锁屏远端（v1.34）。动作入口在常驻工具条（与声音/静音
+  /// 同一条 D2 纪律），面板这里只放读数与失败原因 —— 同一件事在界面上只有一个按钮。
   Widget _buildRemoteControl(ThemeData theme) {
     final PrivacyScreenController? privacy = widget.privacyScreen;
-    if (privacy == null) {
+    final LockScreenController? lock = widget.lockScreen;
+    if (privacy == null && lock == null) {
       return const SizedBox.shrink();
     }
-    return ListenableBuilder(
-      listenable: privacy,
-      builder: (BuildContext context, Widget? _) {
-        final String? message = privacy.message;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          '远程控制',
+          key: const Key('controlPanelRemoteControl'),
+          style: theme.textTheme.labelLarge,
+        ),
+        if (privacy != null) ...<Widget>[
+          const SizedBox(height: 4),
+          ListenableBuilder(
+            listenable: privacy,
+            builder: (BuildContext context, Widget? _) => _buildPrivacyRow(theme, privacy),
+          ),
+        ],
+        if (lock != null) ...<Widget>[
+          const SizedBox(height: 6),
+          ListenableBuilder(
+            listenable: lock,
+            builder: (BuildContext context, Widget? _) => _buildLockScreenRow(theme, lock),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPrivacyRow(ThemeData theme, PrivacyScreenController privacy) {
+    final String? message = privacy.message;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
           children: <Widget>[
-            Text(
-              '远程控制',
-              key: const Key('controlPanelRemoteControl'),
-              style: theme.textTheme.labelLarge,
+            Icon(
+              privacy.degraded ? Icons.visibility_off : Icons.privacy_tip_outlined,
+              size: 16,
+              color: privacy.on
+                  ? (privacy.degraded ? const Color(0xFFF59E0B) : kSuccess)
+                  : privacy.available
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.outline,
             ),
-            const SizedBox(height: 4),
-            Row(
-              children: <Widget>[
-                Icon(
-                  privacy.degraded ? Icons.visibility_off : Icons.privacy_tip_outlined,
-                  size: 16,
-                  color: privacy.on
-                      ? (privacy.degraded ? const Color(0xFFF59E0B) : kSuccess)
-                      : privacy.available
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.outline,
-                ),
-                const SizedBox(width: 6),
-                const Text('隐私屏'),
-              ],
-            ),
-            Text(
-              privacy.statusText,
-              key: const Key('controlPanelPrivacyStatus'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontSize: 11,
-                color: privacy.on ? kOkText : theme.colorScheme.outline,
-              ),
-            ),
-            if (message != null && message.isNotEmpty)
-              Text(
-                message,
-                key: const Key('controlPanelPrivacyMessage'),
-                style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
-              ),
+            const SizedBox(width: 6),
+            const Text('隐私屏'),
           ],
-        );
-      },
+        ),
+        Text(
+          privacy.statusText,
+          key: const Key('controlPanelPrivacyStatus'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 11,
+            color: privacy.on ? kOkText : theme.colorScheme.outline,
+          ),
+        ),
+        if (message != null && message.isNotEmpty)
+          Text(
+            message,
+            key: const Key('controlPanelPrivacyMessage'),
+            style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
+          ),
+      ],
+    );
+  }
+
+  /// 锁屏远端：已锁屏时读数必须写清「不是断线」，共享失败时把原因与下一步送到这里
+  /// （画面这时可能是黑的，用户唯一能看到的解释就在面板里）。
+  Widget _buildLockScreenRow(ThemeData theme, LockScreenController lock) {
+    final String? message = lock.message;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Icon(
+              lock.lockRequested ? Icons.lock : Icons.lock_outline,
+              size: 16,
+              color: lock.lockRequested
+                  ? kSuccess
+                  : lock.available
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.outline,
+            ),
+            const SizedBox(width: 6),
+            const Text('锁屏远端'),
+          ],
+        ),
+        Text(
+          lock.statusText,
+          key: const Key('controlPanelLockScreenStatus'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 11,
+            color: lock.lockRequested ? kOkText : theme.colorScheme.outline,
+          ),
+        ),
+        if (message != null && message.isNotEmpty)
+          Text(
+            message,
+            key: const Key('controlPanelLockScreenMessage'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: lock.warning ? theme.colorScheme.error : theme.colorScheme.outline,
+            ),
+          ),
+      ],
     );
   }
 

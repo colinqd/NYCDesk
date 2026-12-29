@@ -3,6 +3,8 @@
 // 为什么集中放这里：连接页与 TOFU 的用例需要同一套替身，而复制门禁（dupcheck.py）会把
 // 每个文件里再贴一遍的骨架算成重复。夹具本身不产生新断言。
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
@@ -125,6 +127,26 @@ class ReconnectPairingGateway extends FakePairingGateway {
         ReconnectStep.live(SessionLiveState(sessionRunning: true)),
         ReconnectStep.live(SessionLiveState(sessionRunning: true)),
       ]);
+
+  /// 连上后断开、重连结果由 [second] 决定：第一次连接成功并置 live 为运行中。
+  factory ReconnectPairingGateway.connectThen(
+    Future<PairingResult> Function() second,
+  ) {
+    final ReconnectPairingGateway gateway =
+        ReconnectPairingGateway(<Future<PairingResult> Function()>[]);
+    gateway.responses.addAll(<Future<PairingResult> Function()>[
+      () async {
+        gateway.live.value = const SessionLiveState(sessionRunning: true);
+        return PairingSuccess(sessionSummaryForTests());
+      },
+      second,
+    ]);
+    return gateway;
+  }
+
+  /// 连上后断开、重连拨号挂起：第二次返回 [pending]。
+  factory ReconnectPairingGateway.pendingReconnect(Completer<PairingResult> pending) =>
+      ReconnectPairingGateway.connectThen(() => pending.future);
 
   final ValueNotifier<SessionLiveState> live =
       ValueNotifier<SessionLiveState>(const SessionLiveState());

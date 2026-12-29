@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 32
+#define NYCDESK_FFI_VERSION_MINOR 34
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -81,8 +81,18 @@ extern "C" {
    v1.32：隐私屏（schema_rev 12 的 privacy_screen / privacy_screen_ack，NYCD-462）。协议与
    宿主侧早就有，缺的是桌面主控端入口。新增 §3.14 的 nycdesk_privacy_screen_* 一组导出、
    NycdeskPrivacyScreenStatus 快照与 NYCDESK_EVENT_PRIVACY_SCREEN_STATE 事件；老导出与
-   老事件一个都没动。 */
-#define NYCDESK_FFI_ABI 0x00010020
+   老事件一个都没动。
+   v1.33：隐私屏补强（schema_rev 38，NYCD-463）。新增 nycdesk_privacy_screen_set_ex
+   (instance, enabled, block_input) —— **新增导出而不是改 nycdesk_privacy_screen_set 签名**：
+   老 DLL 有同名导出，加参数没法用符号缺失探测能力，旧调用方会把寄存器/栈上的垃圾当
+   block_input 传进来（与 v1.30 nycdesk_audio_start_ex 同一条理由）；_ex 缺符号时绑定退回
+   老 set（block_input=false）。NycdeskPrivacyScreenStatus 末尾追加 input_blocked 字段
+   （struct_size 校验拒绝旧布局，不会越界写）；老 DLL 没有该字段时按未禁用解释。
+   v1.34：锁屏远端（schema_rev 12/13/32，NYCD-465）。协议与宿主侧早就有（lock_screen /
+   lock_screen_ack / lock_state / lock_share_state），缺的是桌面主控端入口。新增 §3.15 的
+   nycdesk_lock_screen_* 一组导出、NycdeskLockState 快照与 NYCDESK_EVENT_LOCK_SCREEN_STATE /
+   NYCDESK_EVENT_LOCK_STATE 两个事件；老导出与老事件一个都没动。 */
+#define NYCDESK_FFI_ABI 0x00010022
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -940,19 +950,93 @@ typedef struct NycdeskPrivacyScreenStatus {
   int32_t error_code;        /* NYCDESK_PRIVACY_ERR_* */
   uint32_t seq;              /* 最近一次 ack 回显的请求序号 */
   int32_t pending;           /* 1 = 请求已登记/已发出、在等 ack */
+  int32_t input_blocked;     /* v1.33：本地键鼠是否实际被禁用（以 ack 为准） */
 } NycdeskPrivacyScreenStatus;
 
 /* 隐私屏通道是否可用：常驻会话在跑 + 本构建有这条通道。
    0 = 界面不显示开关（宁可没有入口，也不要一个按下去永远失败的按钮）。 */
 NYCDESK_FFI_API int32_t nycdesk_privacy_screen_available(NycdeskInstance* instance);
 /* 请求开启/关闭被控端隐私屏（只入队）。界面**不得**在这里改按钮状态：
-   真实状态经 PRIVACY_SCREEN_STATE 事件回来。 */
+   真实状态经 PRIVACY_SCREEN_STATE 事件回来。老行为：block_input=false（只遮罩）。 */
 NYCDESK_FFI_API int32_t nycdesk_privacy_screen_set(NycdeskInstance* instance, int32_t enabled);
+/* v1.33：同 nycdesk_privacy_screen_set，另带 block_input（true = 同时禁用被控端本地键鼠，
+   只吞本地物理输入、远程注入照常；缺省/0 = 老行为）。**新增导出而不是改旧签名**：老 DLL
+   有同名导出，加参数没法用符号缺失探测能力；_ex 缺符号时绑定退回老 set（block_input=false）。
+   实际是否禁上以 ack 的 input_blocked 为准（钩子可能装不上）。 */
+NYCDESK_FFI_API int32_t nycdesk_privacy_screen_set_ex(NycdeskInstance* instance, int32_t enabled,
+                                                      int32_t block_input);
 /* 状态快照。没有会话时返回全零，不返回错误。 */
 NYCDESK_FFI_API int32_t nycdesk_privacy_screen_status(NycdeskInstance* instance,
                                                       NycdeskPrivacyScreenStatus* out);
 /* 最近一次失败/降级说明（空串 = 没有说明）。线程私有副本，下次同线程调用或 destroy 后失效。 */
 NYCDESK_FFI_API const char* nycdesk_privacy_screen_message(NycdeskInstance* instance);
+
+/* ------------------------------------------------------------------------- */
+/* §3.15 锁屏远端（v1.34，schema_rev 12/13/32 / NYCD-465）                      */
+/* ------------------------------------------------------------------------- */
+/* 锁屏是单程动作：锁上之后被控端输入失效、画面切到 Windows 锁屏桌面，直到有人在被控端
+   本机解锁（或在锁屏画面里直接输入密码）。真实状态以 lock_screen_ack 与宿主推送为唯一
+   真相：界面不得乐观置位，也不得在已锁屏/在途时重复请求。 */
+
+/* 锁屏结果（lock_screen_ack 到达）。payload = 12 字节小端：int32 ok、int32 lock_error、
+   uint32 seq。真实值一律取 nycdesk_lock_screen_status 快照。 */
+#define NYCDESK_EVENT_LOCK_SCREEN_STATE 18
+
+/* 宿主推送的锁相关状态（lock_state 或 lock_share_state 到达；新会话重置也走这条）。
+   payload = 12 字节小端：int32 kind（0 = lock_state，1 = lock_share_state）、int32 value
+   （lock_state：1 = 锁着、0 = 解锁；lock_share_state：NYCDESK_LOCK_SHARE_*）、uint32 seq。
+   真实值一律取快照。 */
+#define NYCDESK_EVENT_LOCK_STATE 19
+
+#define NYCDESK_LOCK_ERR_NONE 0
+#define NYCDESK_LOCK_ERR_UNSUPPORTED 1 /* CAPABILITY_UNSUPPORTED / VERSION_UNSUPPORTED：被控端本版没有实现 */
+#define NYCDESK_LOCK_ERR_FAILED 2      /* INTERNAL / 其它：看 message 与 lock_error */
+
+/* 锁屏画面共享状态（与协议 LockSharePhase 同值）。 */
+#define NYCDESK_LOCK_SHARE_STOPPED 0
+#define NYCDESK_LOCK_SHARE_SHARING 1
+#define NYCDESK_LOCK_SHARE_FAILED 2
+
+/* 锁屏画面共享失败原因（与协议 LockShareReason 同值）。四条对应四个不同的下一步：
+   ServiceUnavailable = 到被控端装/启解锁服务；ServiceBusy = 等一会或重连重试；
+   ServiceTooOld = 重装解锁服务；Local = 被控端本侧起不来（看 message）。 */
+#define NYCDESK_LOCK_SHARE_REASON_OK 0
+#define NYCDESK_LOCK_SHARE_REASON_SERVICE_UNAVAILABLE 1
+#define NYCDESK_LOCK_SHARE_REASON_SERVICE_BUSY 2
+#define NYCDESK_LOCK_SHARE_REASON_SERVICE_TOO_OLD 3
+#define NYCDESK_LOCK_SHARE_REASON_LOCAL 4
+
+/* 锁屏远端状态快照。调用方先置 struct_size = sizeof(NycdeskLockState)；只写 struct_size
+   覆盖到的字段（老调用方传旧 size 时后面的字段不会被碰）。说明文字不嵌在结构体里，走
+   nycdesk_lock_screen_message（与隐私屏/静音同一条纪律）。 */
+typedef struct NycdeskLockState {
+  uint32_t struct_size;
+  int32_t have_state;        /* 1 = 收到过 lock_screen_ack */
+  int32_t ok;                /* 最近一次 ack 是否成功 */
+  int32_t locked;            /* 1 = 远端此刻锁着（ack ok 或 lock_state=Locked） */
+  int32_t lock_error;        /* LockWorkStation 失败时的 GetLastError；0 = 无 */
+  int32_t error_code;        /* NYCDESK_LOCK_ERR_* */
+  uint32_t seq;              /* 最近一次 ack 回显的请求序号 */
+  int32_t pending;           /* 1 = 请求已登记/已发出、在等 ack */
+  int32_t have_lock_state;   /* 1 = 收到过 lock_state 推送 */
+  uint32_t lock_state_seq;   /* 最近一次 lock_state 的 seq（宿主实例内单调，宿主重启归零） */
+  int32_t lock_share_state;  /* NYCDESK_LOCK_SHARE_* */
+  int32_t lock_share_reason; /* NYCDESK_LOCK_SHARE_REASON_* */
+  uint32_t lock_share_seq;   /* 最近一次 lock_share_state 的 seq */
+} NycdeskLockState;
+
+/* 锁屏远端通道是否可用：常驻会话在跑 + 本构建有这条通道。
+   0 = 界面不显示入口（宁可没有入口，也不要一个按下去永远失败的按钮）。 */
+NYCDESK_FFI_API int32_t nycdesk_lock_screen_available(NycdeskInstance* instance);
+/* 请求锁屏被控端（只入队，单程动作）。界面**不得**在这里改状态：真实结果经
+   LOCK_SCREEN_STATE 事件回来。已在途或已锁屏时返回 NYCDESK_ERR_BUSY（不重复发第二条）。 */
+NYCDESK_FFI_API int32_t nycdesk_lock_screen_set(NycdeskInstance* instance);
+/* 状态快照。没有会话时返回全零，不返回错误。 */
+NYCDESK_FFI_API int32_t nycdesk_lock_screen_status(NycdeskInstance* instance,
+                                                   NycdeskLockState* out);
+/* 最近一次 ack 或 lock_share_state 的说明（空串 = 没有说明）。
+   线程私有副本，下次同线程调用或 destroy 后失效。 */
+NYCDESK_FFI_API const char* nycdesk_lock_screen_message(NycdeskInstance* instance);
 
 /* ------------------------------------------------------------------------- */
 /* §3.x 剪贴板（v1.27，schema_rev 34 / NYCD-328 阶段二）                       */

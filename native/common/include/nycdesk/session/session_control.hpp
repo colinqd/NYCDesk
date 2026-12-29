@@ -24,6 +24,7 @@
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/auto_unlock.hpp"
+#include "nycdesk/session/privacy_screen_content.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -47,6 +48,9 @@ struct PrivacyScreenResult {
   // 平台层的原始错误码（Windows 是 GetLastError；其它平台 0）。
   // 单独带出来是因为「排除失败」在日志里不加这个数字就只剩一句「降级了」。
   std::uint32_t os_error{0};
+  // 本地键鼠是否**实际**被禁用（钩子装没装上）。与请求的 block_input 分开：
+  // 钩子可能因权限/策略/平台不支持装不上，主控端必须知道实际状态而不是回显请求。
+  bool input_blocked{false};
 };
 
 // 远程解锁的结论（schema_rev 14）。与 Status 分开：这五种失败对用户的**下一步动作**
@@ -223,8 +227,14 @@ class SessionControlBackend {
   // 那是 Winlogon 安全桌面的架构事实，不是本实现能绕过的。
   virtual Status LockScreen(std::uint32_t* os_error) = 0;
 
-  // 显示 / 撤掉隐私遮罩。必须幂等：同值重复调用不叠加窗口、不报错。
-  virtual Status SetPrivacyScreen(bool enabled, PrivacyScreenResult* result) = 0;
+  // 显示 / 撤掉隐私遮罩，并按 block_input 装/撤本地键鼠低级钩子（schema_rev 38）。
+  // 必须幂等：同值重复调用不叠加窗口、不报错；enabled=false 时一律撤钩子。
+  // result->input_blocked 回**实际**钩子状态（装没装上），不是回显入参。
+  virtual Status SetPrivacyScreen(bool enabled, bool block_input, PrivacyScreenResult* result) = 0;
+
+  // 自定义隐私画面（被控端本地配置，schema_rev 38 的体验补强）：文本与图片路径（UTF-8）。
+  // 默认空实现 = 不支持自定义画面的平台继续用默认纯黑画面。只读本地文件，不做网络拉取。
+  virtual void SetPrivacyScreenContent(const PrivacyScreenContent& /*content*/) {}
 
   // 「本机会话被锁/被解锁」的观察通道（schema_rev 13）。
   //
@@ -303,6 +313,10 @@ class PrivacyScreenControl {
     bool ok{false};
     bool enabled{false};
     bool capture_excluded{false};
+    // 请求里的 block_input（原样带出，日志据此区分「没要求」与「要求了但没装上」）。
+    bool block_input{false};
+    // 本地键鼠是否**实际**被禁用（钩子装没装上）。
+    bool input_blocked{false};
     std::uint32_t os_error{0};
     PrivacyScreenOutcome outcome{PrivacyScreenOutcome::Unsupported};
   };
@@ -314,19 +328,25 @@ class PrivacyScreenControl {
   PrivacyScreenControl(const PrivacyScreenControl&) = delete;
   PrivacyScreenControl& operator=(const PrivacyScreenControl&) = delete;
 
-  Update Set(bool enabled);
+  // block_input 缺省 false = 老行为（只遮罩不禁键鼠）；新主控端默认发 true。
+  // 语义：enabled=true && block_input=true → 遮罩 + 钩子；enabled=true && block_input=false
+  // → 只遮罩（若之前装过钩子则撤掉）；enabled=false → 撤遮罩 + 撤钩子。
+  Update Set(bool enabled, bool block_input = false);
 
-  // 会话结束 / 进程收尾：还开着就撤掉。幂等。
+  // 会话结束 / 进程收尾：还开着（遮罩或钩子任一在）就撤掉。幂等。
   void Shutdown();
 
   bool active() const noexcept { return active_; }
   // 上一次成功应用的结果。「远端也会黑」的降级状态要留到关掉为止，便于 UI/日志说明。
   bool capture_excluded() const noexcept { return capture_excluded_; }
+  // 本地键鼠钩子当前是否实际装着（会话结束/断开/进程退出必须自动撤掉）。
+  bool input_blocked() const noexcept { return input_blocked_; }
 
  private:
   SessionControlBackend* backend_{nullptr};
   bool active_{false};
   bool capture_excluded_{false};
+  bool input_blocked_{false};
 };
 
 // 主控端隐私屏请求通道（schema_rev 12 的 privacy_screen / privacy_screen_ack，v1.32）。
@@ -335,14 +355,15 @@ class PrivacyScreenControl {
 // 界面不做乐观置位 —— 降级（capture_excluded=false）与失败必须能分开。
 class PrivacyScreenClient {
  public:
-  // UI 线程：登记一次切换请求（enabled = 目标状态）。
-  void Request(bool enabled);
+  // UI 线程：登记一次切换请求（enabled = 目标状态；block_input = 是否同时禁用本地键鼠）。
+  void Request(bool enabled, bool block_input = false);
   // 会话线程：取走待发请求并分配 seq；false = 没有待发的。
   bool TakePending(protocol::PrivacyScreen* out);
   // 发送失败（通道忙/未 Active）：挂回去下一拍重发。
   void MarkPending();
   // 会话线程：收到 privacy_screen_ack。只接受与在途请求同 seq 的回包（迟到的旧 ack
-  // 不覆盖当前状态）；回包里的 enabled/capture_excluded 是**实际**状态，不是回显请求。
+  // 不覆盖当前状态）；回包里的 enabled/capture_excluded/input_blocked 是**实际**状态，
+  // 不是回显请求。
   void OnAck(const protocol::PrivacyScreenAck& ack);
   // 老被控端回的 VERSION_UNSUPPORTED / CAPABILITY_UNSUPPORTED：翻成本功能的失败结论，
   // 否则界面要等满超时才显示「远端没有响应」。返回 false = 没有在等回包（不抢别人的错）。
@@ -354,6 +375,7 @@ class PrivacyScreenClient {
     bool ok{false};
     bool enabled{false};
     bool capture_excluded{false};
+    bool input_blocked{false};
     std::string error_code;
     std::string message;
     std::uint32_t seq{0};
@@ -365,9 +387,71 @@ class PrivacyScreenClient {
   mutable std::mutex mutex_;
   bool pending_{false};
   bool pending_enabled_{false};
+  bool pending_block_input_{false};
   bool awaiting_reply_{false};
   std::uint32_t pending_seq_{0};
   std::uint32_t next_seq_{1};
+  Snapshot state_{};
+};
+
+// 主控端锁屏请求通道（schema_rev 12 的 lock_screen / lock_screen_ack + 13 的 lock_state
+// + 32 的 lock_share_state，v1.33）。
+//
+// 锁屏是**单程动作**：被控端锁上之后输入失效、画面切到安全桌面，直到有人在本机解锁。
+// 与 PrivacyScreenClient 同形（UI 线程登记、会话线程发送、ack 是唯一真相），但有三处不同：
+//   1. 没有目标状态：一次请求只发一条 lock_screen，同一时刻只允许一个在途请求；
+//   2. 成功（ack.ok）之后 locked 置 true，直到 lock_state 推来 Unlocked 才清；
+//   3. lock_state 的 seq 只在宿主实例内单调（宿主重启归零），按「不重复」去重，
+//      不能按「更大」判（NYCD-322 教训）。
+class LockScreenClient {
+ public:
+  // UI 线程：登记一次锁屏请求。已在途或已锁定时忽略（返回 false）。
+  bool Request();
+  // 会话线程：取走待发请求并分配 seq；false = 没有待发的。
+  bool TakePending(protocol::LockScreen* out);
+  // 发送失败（通道忙/未 Active）：挂回去下一拍重发。
+  void MarkPending();
+  // 会话线程：收到 lock_screen_ack。只接受与在途请求同 seq 的回包（迟到的旧 ack
+  // 不覆盖当前状态）；成功才把 locked 置 true，失败保持原状态。
+  void OnAck(const protocol::LockScreenAck& ack);
+  // 老被控端回的 VERSION_UNSUPPORTED / CAPABILITY_UNSUPPORTED：翻成本功能的失败结论，
+  // 否则界面要等满超时才显示「远端没有响应」。返回 false = 没有在等回包（不抢别人的错）。
+  bool FailUnsupported(const std::string& message, protocol::LockScreenAck* out);
+  bool HasAwaitingReply() const;
+  // 会话线程：收到 lock_state 推送。按「不重复 seq」去重（宿主重启归零，不能比大小）；
+  // 同值重复推送不改状态。返回 true = 状态真的变了。
+  bool OnLockState(const protocol::LockState& state);
+  // 会话线程：收到 lock_share_state 推送。seq 在同一宿主实例内单调，丢弃旧值；
+  // 返回 true = 状态真的变了。
+  bool OnLockShareState(const protocol::LockShareState& state);
+
+  struct Snapshot {
+    bool have_state{false};        // 收到过 lock_screen_ack
+    bool ok{false};                // 最近一次 ack 是否成功
+    bool locked{false};            // 远端此刻锁着（ack ok 或 lock_state=Locked）
+    std::uint32_t lock_error{0};   // LockWorkStation 失败时的 GetLastError
+    std::string error_code;
+    std::string message;           // 最近一次 ack 的说明
+    std::uint32_t seq{0};          // 最近一次 ack 回显的请求序号
+    bool pending{false};           // 请求已登记或已发出、在等 ack
+    bool have_lock_state{false};   // 收到过 lock_state 推送
+    std::uint32_t lock_state_seq{0};
+    protocol::LockSharePhase lock_share_state{protocol::LockSharePhase::Stopped};
+    protocol::LockShareReason lock_share_reason{protocol::LockShareReason::Ok};
+    std::uint32_t lock_share_seq{0};
+    std::string lock_share_message;
+  };
+  Snapshot snapshot() const;
+
+ private:
+  mutable std::mutex mutex_;
+  bool pending_{false};
+  bool awaiting_reply_{false};
+  std::uint32_t pending_seq_{0};
+  std::uint32_t next_seq_{1};
+  bool have_lock_state_{false};
+  std::uint32_t last_lock_state_seq_{0};
+  std::uint32_t last_lock_share_seq_{0};
   Snapshot state_{};
 };
 

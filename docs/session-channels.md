@@ -10,7 +10,7 @@ scope: 一条 TLS 会话上的发送档位、媒体流与光标通道；协议�
 本文按 **2026-12-10 的代码**重写，只写能在代码里核对的东西。协议字段与消息号以
 `protocol/schema/protocol.toml` 为唯一事实源，生成物由 `python protocol/codegen/gen.py` 产出；
 本文不复制 schema 的完整字段表（那份表由 `protocol/gen/manifest.json` 与三语言生成物共同校验）。
-当前 `schema_rev=37`、`protocol_version=2`，会话消息 68 条（id 1–68）、信令消息 15 条（101–115）。
+当前 `schema_rev=38`、`protocol_version=2`，会话消息 68 条（id 1–68）、信令消息 15 条（101–115）。
 
 ## 1. 为什么需要「档位」而不是多条 TCP 连接
 
@@ -180,6 +180,30 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 机身的摄像头隐私开关/挡板」，解除后自动消失。老被控端不带 `occluded` 时按未遮挡解释。
 起流/停流/失败都重置遮挡状态；已 streaming 且同设备的幂等 `camera_start` 保留当前遮挡
 状态（响应带当前 `occluded`，不清覆盖层）；失败态不携带旧遮挡状态。
+
+## 5.7 隐私屏补强（schema_rev 38，NYCD-463）
+
+`session.privacy_screen` 增加两个可选字段，`session.privacy_screen_ack` 增加一个：
+
+* `block_input`（bool，缺省 false = 老行为）：true = 同时禁用被控端本地键鼠。被控端用
+  `WH_KEYBOARD_LL` + `WH_MOUSE_LL` 低级钩子只吞**非注入**事件（无 `LLKHF_INJECTED` /
+  `LLMHF_INJECTED` / `LOWER_IL_INJECTED` 标志），远程 `SendInput` 注入照常放行。
+  `enabled=false` 时一律撤钩子；`enabled=true` 且 `block_input` 从 true 改 false 只撤钩子、
+  遮罩保留。钩子装在遮罩线程（已有 `GetMessageW` 循环），随遮罩同一 RAII 在会话结束/断开/
+  进程退出时自动撤掉。逃生口：Ctrl+Alt+Del（SAS）由系统直接送到 Winlogon 安全桌面，低级
+  钩子不跨桌面，拦不了 —— 这是天然逃生口。局限：Raw Input / 驱动级输入可能绕过钩子；
+  触摸/笔转鼠标事件是否带 INJECTED 标志需真机验证。
+* `monitors`（`list<u32>`，预留）：只遮这些显示器 id；缺省/空 = 全部。**当前实现恒覆盖
+  整块虚拟桌面**（多显示器选择本批只留接口不实现），字段为后续扩展预留。
+* `input_blocked`（bool，ack）：本地键鼠是否**实际**被禁用（钩子装没装上），不是回显请求。
+  宿主审计行 `privacy_screen requested ... block_input=… input_blocked=…` 同时记录请求值与
+  实际值。
+
+自定义隐私画面（被控端本地配置）：`host-settings.json` 的 `privacy_text` / `privacy_image`
+（PNG/JPG 本地路径），或宿主 CLI `--privacy-text` / `--privacy-image` 覆盖（仅本次运行）。
+有图片 → WIC 解码居中按比例缩放绘制；无图片有文本 → 绘制多行文本；都没有 → 默认纯黑、
+不画任何文字；图片加载失败保持纯黑并打一行日志
+（`privacy_screen image_fallback path=… hr=…`）。只读本地文件，不做网络拉取。
 
 ## 6. 视频画质的可观测面
 

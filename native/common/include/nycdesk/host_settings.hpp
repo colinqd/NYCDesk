@@ -34,6 +34,10 @@ namespace host {
 struct HostSettings {
   // 空 = 没设过自设码；否则已经是 NormalizePairCode 的规范形式（读进来时就转好了）。
   std::string pair_code;
+  // 自定义隐私画面（schema_rev 38，NYCD-463）：被控端本地配置的遮罩文本与图片路径
+  // （PNG/JPG）。空 = 未配置（隐私屏默认纯黑、无文字）。只读本地文件，不做网络拉取。
+  std::string privacy_text{};
+  std::string privacy_image{};
 };
 
 enum class HostSettingsLoad {

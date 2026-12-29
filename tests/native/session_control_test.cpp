@@ -12,12 +12,15 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "nycdesk/session/input_block.hpp"
 #include "nycdesk/session/lock_share_report.hpp"
+#include "nycdesk/session/privacy_screen_content.hpp"
 #include "nycdesk/session/session_control.hpp"
 
 namespace {
 
 using nycdesk::Status;
+using nycdesk::session::LockScreenClient;
 using nycdesk::session::PrivacyScreenClient;
 using nycdesk::session::PrivacyScreenControl;
 using nycdesk::session::PrivacyScreenOutcome;
@@ -35,13 +38,16 @@ class FakeBackend final : public SessionControlBackend {
     return lock_status;
   }
 
-  Status SetPrivacyScreen(bool enabled, PrivacyScreenResult* result) override {
+  Status SetPrivacyScreen(bool enabled, bool block_input, PrivacyScreenResult* result) override {
     ++privacy_calls;
     privacy_log.push_back(enabled);
+    block_input_log.push_back(block_input);
     last_enabled = enabled;
+    last_block_input = block_input;
     if (result != nullptr) {
       result->outcome = outcome;
       result->os_error = privacy_error;
+      result->input_blocked = input_blocked_result && enabled && block_input;
     }
     return privacy_status;
   }
@@ -49,13 +55,17 @@ class FakeBackend final : public SessionControlBackend {
   int lock_calls{0};
   int privacy_calls{0};
   bool last_enabled{false};
+  bool last_block_input{false};
   std::vector<bool> privacy_log;
+  std::vector<bool> block_input_log;
 
   Status lock_status{Status::Ok};
   std::uint32_t lock_error{0};
   Status privacy_status{Status::Ok};
   PrivacyScreenOutcome outcome{PrivacyScreenOutcome::Applied};
   std::uint32_t privacy_error{0};
+  // 模拟钩子装得上（默认）；置 false 模拟权限/策略导致装不上。
+  bool input_blocked_result{true};
 };
 
 }  // namespace
@@ -331,6 +341,370 @@ TEST(privacy_client_mark_pending_retries_with_new_seq) {
   CHECK_EQ(second.seq, first.seq + 1);
   CHECK(second.enabled);
   CHECK(client.HasAwaitingReply());
+}
+
+// 主控端锁屏请求通道（v1.34）：请求 → ack 状态机。
+//
+// 判据与隐私屏互补：锁屏是单程动作，成功之后 locked 置 true 且不再接受第二次请求；
+// 失败保持未锁状态并带出 LockWorkStation 的 OS 错误码（排查方向只有它给得出来）。
+TEST(lock_screen_client_request_is_not_optimistic) {
+  LockScreenClient client;
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.HasAwaitingReply());
+
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen request{};
+  CHECK(client.TakePending(&request));
+  CHECK(request.action == nycdesk::protocol::ControlAction::LockScreen);
+  CHECK_EQ(request.seq, std::uint32_t{1});
+  CHECK(client.HasAwaitingReply());
+  // ★ 请求发出、ack 未到：不许乐观显示已锁屏。
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.snapshot().locked);
+  CHECK(client.snapshot().pending);
+
+  nycdesk::protocol::LockScreenAck ack{};
+  ack.action = nycdesk::protocol::ControlAction::LockScreen;
+  ack.seq = 1;
+  ack.ok = true;
+  client.OnAck(ack);
+  const LockScreenClient::Snapshot locked = client.snapshot();
+  CHECK(locked.have_state);
+  CHECK(locked.ok);
+  CHECK(locked.locked);
+  CHECK(!locked.pending);
+  CHECK(!client.HasAwaitingReply());
+  // 已经锁上：再点一次不许再发（单程动作，重复请求只会产生第二条 ack）。
+  CHECK(!client.Request());
+}
+
+TEST(lock_screen_client_failure_keeps_unlocked_and_carries_os_error) {
+  LockScreenClient client;
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen request{};
+  CHECK(client.TakePending(&request));
+
+  nycdesk::protocol::LockScreenAck failed{};
+  failed.action = nycdesk::protocol::ControlAction::LockScreen;
+  failed.seq = request.seq;
+  failed.ok = false;
+  failed.lock_error = 5;  // ERROR_ACCESS_DENIED
+  failed.error_code = "INTERNAL";
+  failed.message = "LockWorkStation failed on this host";
+  client.OnAck(failed);
+  const LockScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(!snapshot.ok);
+  CHECK(!snapshot.locked);
+  CHECK_EQ(snapshot.lock_error, std::uint32_t{5});
+  CHECK_EQ(snapshot.error_code, std::string("INTERNAL"));
+  CHECK_EQ(snapshot.message, std::string("LockWorkStation failed on this host"));
+  // 失败后可以再试一次（与「已锁屏」不同）。
+  CHECK(client.Request());
+}
+
+TEST(lock_screen_client_late_ack_with_stale_seq_is_ignored) {
+  LockScreenClient client;
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen request{};
+  CHECK(client.TakePending(&request));
+
+  nycdesk::protocol::LockScreenAck stale{};
+  stale.seq = request.seq + 99;
+  stale.ok = true;
+  client.OnAck(stale);
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.snapshot().locked);
+  CHECK(client.HasAwaitingReply());
+
+  nycdesk::protocol::LockScreenAck fresh{};
+  fresh.seq = request.seq;
+  fresh.ok = true;
+  client.OnAck(fresh);
+  CHECK(client.snapshot().have_state);
+  CHECK(client.snapshot().locked);
+}
+
+TEST(lock_screen_client_unsupported_error_fails_awaiting_request) {
+  LockScreenClient client;
+  CHECK(!client.FailUnsupported("x", nullptr));
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen request{};
+  CHECK(client.TakePending(&request));
+
+  nycdesk::protocol::LockScreenAck rejected{};
+  CHECK(client.FailUnsupported("被控端这一版不支持锁屏", &rejected));
+  CHECK(!rejected.ok);
+  CHECK_EQ(rejected.seq, request.seq);
+  CHECK_EQ(rejected.error_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(rejected.message, std::string("被控端这一版不支持锁屏"));
+  const LockScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(!snapshot.ok);
+  CHECK(!snapshot.locked);
+  CHECK(!client.HasAwaitingReply());
+  // 已经不在等回包：第二条错误不许再抢这个结论。
+  CHECK(!client.FailUnsupported("again", nullptr));
+}
+
+TEST(lock_screen_client_mark_pending_retries_with_new_seq) {
+  LockScreenClient client;
+  CHECK(client.Request());
+  nycdesk::protocol::LockScreen first{};
+  CHECK(client.TakePending(&first));
+  client.MarkPending();
+  CHECK(!client.HasAwaitingReply());
+  CHECK(client.snapshot().pending);
+
+  nycdesk::protocol::LockScreen second{};
+  CHECK(client.TakePending(&second));
+  CHECK_EQ(second.seq, first.seq + 1);
+  CHECK(client.HasAwaitingReply());
+}
+
+// lock_state 的 seq 只在宿主实例内单调（宿主重启归零）：按「不重复」去重，不能按「更大」判。
+// 按「更大」判会把新实例的第一条状态丢掉（NYCD-322 实测：重启宿主后画面锁着、按钮写可控制）。
+TEST(lock_screen_client_lock_state_dedupes_by_non_repeat_seq) {
+  LockScreenClient client;
+  nycdesk::protocol::LockState locked{};
+  locked.action = nycdesk::protocol::ControlAction::LockState;
+  locked.seq = 1;
+  locked.state = nycdesk::protocol::SessionLockState::Locked;
+  CHECK(client.OnLockState(locked));
+  CHECK(client.snapshot().have_lock_state);
+  CHECK(client.snapshot().locked);
+  CHECK_EQ(client.snapshot().lock_state_seq, std::uint32_t{1});
+
+  // 同一个 seq 的重传丢弃；同值不同 seq 也不改状态。
+  CHECK(!client.OnLockState(locked));
+  nycdesk::protocol::LockState repeat{};
+  repeat.action = nycdesk::protocol::ControlAction::LockState;
+  repeat.seq = 2;
+  repeat.state = nycdesk::protocol::SessionLockState::Locked;
+  CHECK(!client.OnLockState(repeat));
+
+  nycdesk::protocol::LockState unlocked{};
+  unlocked.action = nycdesk::protocol::ControlAction::LockState;
+  unlocked.seq = 3;
+  unlocked.state = nycdesk::protocol::SessionLockState::Unlocked;
+  CHECK(client.OnLockState(unlocked));
+  CHECK(!client.snapshot().locked);
+
+  // 宿主重启把 seq 打回 1：这是新实例的第一条状态，必须接受。
+  nycdesk::protocol::LockState restarted{};
+  restarted.action = nycdesk::protocol::ControlAction::LockState;
+  restarted.seq = 1;
+  restarted.state = nycdesk::protocol::SessionLockState::Locked;
+  CHECK(client.OnLockState(restarted));
+  CHECK(client.snapshot().locked);
+  // 同一个 seq 的重传仍然丢弃。
+  nycdesk::protocol::LockState duplicate{};
+  duplicate.action = nycdesk::protocol::ControlAction::LockState;
+  duplicate.seq = 1;
+  duplicate.state = nycdesk::protocol::SessionLockState::Unlocked;
+  CHECK(!client.OnLockState(duplicate));
+  CHECK(client.snapshot().locked);
+}
+
+// lock_share_state：失败原因必须原样保留（服务未装/忙/过旧/本地失败），旧 seq 丢弃。
+TEST(lock_screen_client_lock_share_state_dedupes_and_keeps_reason) {
+  LockScreenClient client;
+  nycdesk::protocol::LockShareState failed{};
+  failed.action = nycdesk::protocol::ControlAction::LockShareState;
+  failed.seq = 1;
+  failed.state = nycdesk::protocol::LockSharePhase::Failed;
+  failed.reason = nycdesk::protocol::LockShareReason::ServiceUnavailable;
+  failed.message = "service not installed";
+  CHECK(client.OnLockShareState(failed));
+  LockScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.lock_share_state == nycdesk::protocol::LockSharePhase::Failed);
+  CHECK(snapshot.lock_share_reason == nycdesk::protocol::LockShareReason::ServiceUnavailable);
+  CHECK_EQ(snapshot.lock_share_seq, std::uint32_t{1});
+  CHECK_EQ(snapshot.lock_share_message, std::string("service not installed"));
+
+  nycdesk::protocol::LockShareState sharing{};
+  sharing.action = nycdesk::protocol::ControlAction::LockShareState;
+  sharing.seq = 2;
+  sharing.state = nycdesk::protocol::LockSharePhase::Sharing;
+  sharing.reason = nycdesk::protocol::LockShareReason::Ok;
+  CHECK(client.OnLockShareState(sharing));
+  snapshot = client.snapshot();
+  CHECK(snapshot.lock_share_state == nycdesk::protocol::LockSharePhase::Sharing);
+  CHECK(snapshot.lock_share_reason == nycdesk::protocol::LockShareReason::Ok);
+
+  // 迟到的旧状态（seq 更小）不能把「已恢复」覆盖回失败。
+  nycdesk::protocol::LockShareState stale{};
+  stale.action = nycdesk::protocol::ControlAction::LockShareState;
+  stale.seq = 1;
+  stale.state = nycdesk::protocol::LockSharePhase::Failed;
+  stale.reason = nycdesk::protocol::LockShareReason::ServiceBusy;
+  CHECK(!client.OnLockShareState(stale));
+  CHECK(client.snapshot().lock_share_state == nycdesk::protocol::LockSharePhase::Sharing);
+
+  nycdesk::protocol::LockShareState stopped{};
+  stopped.action = nycdesk::protocol::ControlAction::LockShareState;
+  stopped.seq = 3;
+  stopped.state = nycdesk::protocol::LockSharePhase::Stopped;
+  stopped.reason = nycdesk::protocol::LockShareReason::Ok;
+  CHECK(client.OnLockShareState(stopped));
+  CHECK(client.snapshot().lock_share_state == nycdesk::protocol::LockSharePhase::Stopped);
+}
+
+// schema_rev 38：本地键鼠过滤判定（纯函数）。注入事件放行、本地物理输入吞掉 ——
+// 写反的表现是远程控制完全失灵或本地键鼠完全锁死，两种都只能在真机上撞到。
+TEST(input_block_filter_swallows_physical_and_passes_injected) {
+  using nycdesk::session::IsInjectedInputFlags;
+  using nycdesk::session::ShouldSwallowLocalInput;
+  CHECK(ShouldSwallowLocalInput(false));  // 本地物理输入：吞掉
+  CHECK(!ShouldSwallowLocalInput(true));  // 远程注入：放行
+  // 键盘：LLKHF_INJECTED=0x10 / LLKHF_LOWER_IL_INJECTED=0x02
+  CHECK(IsInjectedInputFlags(0x10, 0x10 | 0x02));
+  CHECK(IsInjectedInputFlags(0x02, 0x10 | 0x02));
+  CHECK(!IsInjectedInputFlags(0x00, 0x10 | 0x02));
+  // 鼠标：LLMHF_INJECTED=0x01 / LLMHF_LOWER_IL_INJECTED=0x02
+  CHECK(IsInjectedInputFlags(0x01, 0x01 | 0x02));
+  CHECK(!IsInjectedInputFlags(0x00, 0x01 | 0x02));
+}
+
+// schema_rev 38：block_input 状态机转换（开/关/只撤钩子/钩子装不上）。
+TEST(session_control_privacy_block_input_state_machine) {
+  FakeBackend backend;
+  PrivacyScreenControl control(&backend);
+  // enabled=true + block_input=true → 遮罩 + 钩子
+  const PrivacyScreenControl::Update on = control.Set(true, true);
+  CHECK(on.ok);
+  CHECK(on.enabled);
+  CHECK(on.block_input);
+  CHECK(on.input_blocked);
+  CHECK(control.active());
+  CHECK(control.input_blocked());
+  CHECK(backend.last_enabled);
+  CHECK(backend.last_block_input);
+
+  // enabled=true + block_input=false → 只撤钩子，遮罩保留
+  const PrivacyScreenControl::Update unblocked = control.Set(true, false);
+  CHECK(unblocked.ok);
+  CHECK(unblocked.enabled);
+  CHECK(!unblocked.block_input);
+  CHECK(!unblocked.input_blocked);
+  CHECK(control.active());
+  CHECK(!control.input_blocked());
+  CHECK(backend.last_enabled);
+  CHECK(!backend.last_block_input);
+
+  // 再开钩子，然后 enabled=false（即使请求里还带 block_input=true）→ 两者一起撤
+  CHECK(control.Set(true, true).input_blocked);
+  const PrivacyScreenControl::Update off = control.Set(false, true);
+  CHECK(off.ok);
+  CHECK(!off.enabled);
+  CHECK(!off.input_blocked);
+  CHECK(!control.active());
+  CHECK(!control.input_blocked());
+  CHECK(!backend.last_enabled);
+  CHECK(!backend.last_block_input);
+}
+
+// 钩子装不上：遮罩照常 Applied，但 input_blocked 必须如实为 false（不能回显请求）。
+TEST(session_control_privacy_block_input_hook_failure_is_reported) {
+  FakeBackend backend;
+  backend.input_blocked_result = false;
+  PrivacyScreenControl control(&backend);
+  const PrivacyScreenControl::Update update = control.Set(true, true);
+  CHECK(update.ok);
+  CHECK(update.enabled);
+  CHECK(update.block_input);
+  CHECK(!update.input_blocked);
+  CHECK(control.active());
+  CHECK(!control.input_blocked());
+}
+
+// RAII：会话结束（析构）时钩子与遮罩一起撤掉。
+TEST(session_control_privacy_block_input_reverted_on_destroy) {
+  FakeBackend backend;
+  {
+    PrivacyScreenControl control(&backend);
+    CHECK(control.Set(true, true).input_blocked);
+    CHECK_EQ(backend.privacy_calls, 1);
+  }
+  CHECK_EQ(backend.privacy_calls, 2);
+  CHECK(!backend.last_enabled);
+  CHECK(!backend.last_block_input);
+}
+
+// ack 的 input_blocked：请求带 block_input、回包带实际状态；失败保持原状态。
+TEST(privacy_client_block_input_request_and_ack) {
+  PrivacyScreenClient client;
+  client.Request(true, true);
+  nycdesk::protocol::PrivacyScreen request{};
+  CHECK(client.TakePending(&request));
+  CHECK(request.block_input);
+
+  nycdesk::protocol::PrivacyScreenAck ack{};
+  ack.seq = request.seq;
+  ack.ok = true;
+  ack.enabled = true;
+  ack.capture_excluded = true;
+  ack.input_blocked = true;
+  client.OnAck(ack);
+  CHECK(client.snapshot().input_blocked);
+
+  // 失败时保持原状态（仍显示远端实际还禁着键鼠）。
+  client.Request(false, false);
+  CHECK(client.TakePending(&request));
+  CHECK(!request.block_input);
+  nycdesk::protocol::PrivacyScreenAck failed{};
+  failed.seq = request.seq;
+  failed.ok = false;
+  client.OnAck(failed);
+  CHECK(client.snapshot().input_blocked);
+
+  // 老被控端不支持：FailUnsupported 也带出实际状态。
+  client.Request(true, true);
+  CHECK(client.TakePending(&request));
+  nycdesk::protocol::PrivacyScreenAck rejected{};
+  CHECK(client.FailUnsupported("x", &rejected));
+  CHECK(rejected.input_blocked);
+}
+
+// schema_rev 38：自定义隐私画面的内容选择与居中按比例缩放矩形（纯逻辑）。
+TEST(privacy_screen_content_mode_and_fit_rect) {
+  using nycdesk::session::FallbackPrivacyScreenContentMode;
+  using nycdesk::session::FitPrivacyImageRect;
+  using nycdesk::session::PrivacyImageRect;
+  using nycdesk::session::PrivacyScreenContent;
+  using nycdesk::session::PrivacyScreenContentMode;
+  using nycdesk::session::SelectPrivacyScreenContentMode;
+
+  PrivacyScreenContent content;
+  CHECK(SelectPrivacyScreenContentMode(content) == PrivacyScreenContentMode::Default);
+  content.text = "hello";
+  CHECK(SelectPrivacyScreenContentMode(content) == PrivacyScreenContentMode::Text);
+  content.image_path = "C:/x.png";
+  CHECK(SelectPrivacyScreenContentMode(content) == PrivacyScreenContentMode::Image);
+  CHECK(FallbackPrivacyScreenContentMode() == PrivacyScreenContentMode::Default);
+
+  // 16:9 图片放进 1920x1080：满屏居中。
+  PrivacyImageRect rect = FitPrivacyImageRect(1920, 1080, 1920, 1080);
+  CHECK_EQ(rect.x, 0);
+  CHECK_EQ(rect.y, 0);
+  CHECK_EQ(rect.width, 1920u);
+  CHECK_EQ(rect.height, 1080u);
+  // 100x50 放进 1000x1000：宽度受限，上下居中。
+  rect = FitPrivacyImageRect(100, 50, 1000, 1000);
+  CHECK_EQ(rect.width, 1000u);
+  CHECK_EQ(rect.height, 500u);
+  CHECK_EQ(rect.x, 0);
+  CHECK_EQ(rect.y, 250);
+  // 50x100 放进 1000x1000：高度受限，左右居中。
+  rect = FitPrivacyImageRect(50, 100, 1000, 1000);
+  CHECK_EQ(rect.width, 500u);
+  CHECK_EQ(rect.height, 1000u);
+  CHECK_EQ(rect.x, 250);
+  CHECK_EQ(rect.y, 0);
+  // 零尺寸：返回全 0（调用方据此跳过绘制）。
+  rect = FitPrivacyImageRect(0, 100, 1000, 1000);
+  CHECK_EQ(rect.width, 0u);
+  CHECK_EQ(rect.height, 0u);
 }
 
 // 锁屏共享失败分类 → 线上原因码（schema_rev 32 的 LockShareReason）。

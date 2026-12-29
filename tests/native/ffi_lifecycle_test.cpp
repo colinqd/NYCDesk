@@ -88,9 +88,50 @@ int main() {
                                                 sizeof(int32_t));
     Check(nycdesk_privacy_screen_status(instance, &privacy) == NYCDESK_OK,
           "privacy_screen_status 接受最小前缀");
+    // v1.33：旧布局（到 pending 为止）不写 input_blocked；完整布局才写。
+    privacy.input_blocked = 7;
+    privacy.struct_size = static_cast<uint32_t>(offsetof(NycdeskPrivacyScreenStatus, pending) +
+                                                sizeof(int32_t));
+    Check(nycdesk_privacy_screen_status(instance, &privacy) == NYCDESK_OK,
+          "privacy_screen_status 接受 v1.32 布局");
+    Check(privacy.input_blocked == 7, "privacy_screen_status 不写旧调用方没有的 input_blocked");
+    privacy.struct_size = sizeof(NycdeskPrivacyScreenStatus);
+    Check(nycdesk_privacy_screen_status(instance, &privacy) == NYCDESK_OK,
+          "privacy_screen_status 完整布局");
+    Check(privacy.input_blocked == 0, "privacy_screen_status 写 input_blocked");
     privacy.struct_size = 4;
     Check(nycdesk_privacy_screen_status(instance, &privacy) == NYCDESK_ERR_INVALID_ARGUMENT,
           "privacy_screen_status 拒绝过小 struct_size");
+
+    NycdeskLockState lock{};
+    lock.struct_size = sizeof(NycdeskLockState) + 8;
+    Check(nycdesk_lock_screen_status(instance, &lock) == NYCDESK_OK,
+          "lock_screen_status 接受更大 struct_size");
+    lock.struct_size = static_cast<uint32_t>(offsetof(NycdeskLockState, error_code) +
+                                             sizeof(int32_t));
+    Check(nycdesk_lock_screen_status(instance, &lock) == NYCDESK_OK,
+          "lock_screen_status 接受最小前缀");
+    // 只写到 error_code 为止：尾部字段（seq/pending/...）不能被碰。
+    lock.seq = 77;
+    lock.pending = 7;
+    lock.lock_share_seq = 55;
+    lock.struct_size = static_cast<uint32_t>(offsetof(NycdeskLockState, error_code) +
+                                             sizeof(int32_t));
+    Check(nycdesk_lock_screen_status(instance, &lock) == NYCDESK_OK,
+          "lock_screen_status 最小前缀可重复调用");
+    Check(lock.seq == 77 && lock.pending == 7 && lock.lock_share_seq == 55,
+          "lock_screen_status 不写最小前缀之外的尾部字段");
+    lock.struct_size = sizeof(NycdeskLockState);
+    Check(nycdesk_lock_screen_status(instance, &lock) == NYCDESK_OK,
+          "lock_screen_status 完整布局");
+    Check(lock.have_state == 0 && lock.locked == 0 && lock.seq == 0 && lock.pending == 0 &&
+              lock.have_lock_state == 0 && lock.lock_state_seq == 0 &&
+              lock.lock_share_state == NYCDESK_LOCK_SHARE_STOPPED &&
+              lock.lock_share_reason == NYCDESK_LOCK_SHARE_REASON_OK && lock.lock_share_seq == 0,
+          "lock_screen_status 无会话时全零");
+    lock.struct_size = 4;
+    Check(nycdesk_lock_screen_status(instance, &lock) == NYCDESK_ERR_INVALID_ARGUMENT,
+          "lock_screen_status 拒绝过小 struct_size");
   }
 
   // N-14：渲染器 create/destroy 走平台 C 入口，成对释放不崩。
@@ -106,6 +147,11 @@ int main() {
     Check(nycdesk_privacy_screen_available(instance) == 0, "无会话 privacy_screen_available=0");
     Check(nycdesk_privacy_screen_set(instance, 1) == NYCDESK_ERR_UNSUPPORTED,
           "无会话 privacy_screen_set 拒绝");
+    Check(nycdesk_privacy_screen_set_ex(instance, 1, 1) == NYCDESK_ERR_UNSUPPORTED,
+          "无会话 privacy_screen_set_ex 拒绝");
+    Check(nycdesk_lock_screen_available(instance) == 0, "无会话 lock_screen_available=0");
+    Check(nycdesk_lock_screen_set(instance) == NYCDESK_ERR_UNSUPPORTED,
+          "无会话 lock_screen_set 拒绝");
     Check(nycdesk_file_available(instance) == 0, "无会话 file_available=0");
     Check(nycdesk_file_list(instance, "/", nullptr) == NYCDESK_ERR_NOT_FOUND,
           "无会话 file_list 拒绝");
@@ -121,6 +167,9 @@ int main() {
       nycdesk_disconnect(host);
       Check(nycdesk_session_running(host) == 0, "disconnect 后 session_running=0");
       Check(nycdesk_file_available(host) == 0, "会话结束后 file_available=0");
+      Check(nycdesk_lock_screen_available(host) == 0, "会话结束后 lock_screen_available=0");
+      Check(nycdesk_lock_screen_set(host) == NYCDESK_ERR_UNSUPPORTED,
+            "会话结束后 lock_screen_set 拒绝");
       Check(nycdesk_file_list(host, "/", nullptr) == NYCDESK_ERR_NOT_FOUND,
             "会话结束后 file_list 拒绝");
       Check(nycdesk_file_delete(host, "/tmp/x", 0) == NYCDESK_ERR_NOT_FOUND,

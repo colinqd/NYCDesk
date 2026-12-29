@@ -12,7 +12,11 @@
 
 #include "session_control_win.hpp"
 
+#include "input_block_win.hpp"
+#include "win_text.hpp"
+
 #include "nycdesk/common/attempt_thread.hpp"
+#include "nycdesk/session/privacy_screen_content.hpp"
 #include "nycdesk/unlock/auto_unlock.hpp"
 #include "nycdesk/unlock/auto_unlock_win.hpp"
 #include "nycdesk/unlock/keyfile.hpp"
@@ -27,13 +31,17 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include <wtsapi32.h>
 
 #include <atomic>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace nycdesk {
 namespace platform {
@@ -50,10 +58,12 @@ std::mutex g_unlock_gate;
 
 constexpr wchar_t kOverlayClass[] = L"NYCDeskPrivacyOverlayWindow";
 constexpr wchar_t kOverlayTitle[] = L"NYCDesk 隐私屏";
-// 提示语写两行、字小、颜色暗：遮罩的用途是「不让旁人看见」，不是「摆一块提示牌」。
-// 这行字只是为了让机主回来时知道屏幕没坏。
-constexpr wchar_t kOverlayHint[] = L"远程会话进行中\nRemote session in progress";
+// 自定义文本的颜色：遮罩的用途是「不让旁人看见」，文字只在用户主动配置时出现，
+// 默认画面不画任何文字（用户口径：隐私屏屏幕上不需要任何提示）。
 constexpr COLORREF kOverlayText = RGB(96, 96, 96);
+// 遮罩线程上的自定义消息：低级钩子必须装在带消息循环的线程上（见 input_block_win.hpp）。
+constexpr UINT kMsgInstallInputBlock = WM_APP + 0x101;
+constexpr UINT kMsgUninstallInputBlock = WM_APP + 0x102;
 
 // 遮罩窗口的跨线程状态。跨线程只通过 SendMessage/HWND 触碰（同步，等价于一把锁），
 // 原子量只用于「另一条线程读一眼」的布尔/句柄。
@@ -61,6 +71,12 @@ struct OverlayWindow {
   std::atomic<HWND> hwnd{nullptr};
   std::atomic<DWORD> last_error{0};
   std::atomic<bool> capture_excluded{false};
+  std::atomic<bool> input_blocked{false};
+  std::atomic<DWORD> input_block_error{0};
+  std::atomic<bool> image_failure_logged{false};
+  std::mutex content_mutex;
+  std::wstring content_text;
+  std::wstring content_image;
   std::shared_ptr<AttemptThread> attempt;
 };
 
@@ -69,6 +85,115 @@ struct OverlayWindow {
 // 快速失败，看起来像内存越界，其实是「terminate 一个可 join 的 thread」）。
 // 走进程级泄漏：窗口与线程跟进程一起被 OS 收掉，退出路径上不多一个会崩的点。
 OverlayWindow& g_overlay = *new OverlayWindow();
+
+void DrawOverlayText(HDC dc, const RECT& client, const std::wstring& text) {
+  if (text.empty()) {
+    return;
+  }
+  HGDIOBJ previous = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+  SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, kOverlayText);
+  // 多行文本：先量高度再垂直居中（DT_VCENTER 只对单行有效）。
+  RECT measure = client;
+  DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &measure,
+            DT_CALCRECT | DT_CENTER | DT_NOPREFIX | DT_WORDBREAK);
+  const int text_height = measure.bottom - measure.top;
+  RECT target = client;
+  target.top = client.top + ((client.bottom - client.top) - text_height) / 2;
+  if (target.top < client.top) {
+    target.top = client.top;
+  }
+  target.bottom = target.top + text_height;
+  DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &target,
+            DT_CENTER | DT_NOPREFIX | DT_WORDBREAK);
+  SelectObject(dc, previous);
+}
+
+// 图片加载失败：打一行日志（不静默），画面保持纯黑。
+void LogImageFailure(const std::wstring& path, HRESULT hr) {
+  if (g_overlay.image_failure_logged.exchange(true)) {
+    return;
+  }
+  const std::string utf8 = win::Utf8FromWide(path);
+  std::fprintf(stderr, "privacy_screen image_fallback path=%s hr=0x%08lX\n",
+               utf8.empty() ? "?" : utf8.c_str(), static_cast<unsigned long>(hr));
+  std::fflush(stderr);
+}
+
+// WIC 解码本地图片（PNG/JPG）并居中按比例缩放绘制。返回 false = 加载/解码失败
+// （画面保持纯黑）。只读本地文件，不做网络拉取。
+bool DrawPrivacyImage(HDC dc, const RECT& client, const std::wstring& path) {
+  using Microsoft::WRL::ComPtr;
+  ComPtr<IWICImagingFactory> factory;
+  HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&factory));
+  if (FAILED(hr)) {
+    LogImageFailure(path, hr);
+    return false;
+  }
+  ComPtr<IWICBitmapDecoder> decoder;
+  hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                          WICDecodeMetadataCacheOnLoad, &decoder);
+  if (FAILED(hr)) {
+    LogImageFailure(path, hr);
+    return false;
+  }
+  ComPtr<IWICBitmapFrameDecode> frame;
+  hr = decoder->GetFrame(0, &frame);
+  if (FAILED(hr)) {
+    LogImageFailure(path, hr);
+    return false;
+  }
+  UINT width = 0;
+  UINT height = 0;
+  hr = frame->GetSize(&width, &height);
+  if (FAILED(hr) || width == 0 || height == 0) {
+    LogImageFailure(path, FAILED(hr) ? hr : E_FAIL);
+    return false;
+  }
+  ComPtr<IWICFormatConverter> converter;
+  hr = factory->CreateFormatConverter(&converter);
+  if (FAILED(hr)) {
+    LogImageFailure(path, hr);
+    return false;
+  }
+  hr = converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGR,
+                             WICBitmapDitherTypeNone, nullptr, 0.0,
+                             WICBitmapPaletteTypeCustom);
+  if (FAILED(hr)) {
+    LogImageFailure(path, hr);
+    return false;
+  }
+  const UINT stride = width * 4;
+  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(stride) * height);
+  hr = converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data());
+  if (FAILED(hr)) {
+    LogImageFailure(path, hr);
+    return false;
+  }
+  const int client_width = client.right - client.left;
+  const int client_height = client.bottom - client.top;
+  const session::PrivacyImageRect rect = session::FitPrivacyImageRect(
+      width, height, static_cast<std::uint32_t>(client_width),
+      static_cast<std::uint32_t>(client_height));
+  if (rect.width == 0 || rect.height == 0) {
+    return false;
+  }
+  BITMAPINFO info{};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = static_cast<LONG>(width);
+  info.bmiHeader.biHeight = -static_cast<LONG>(height);
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  SetStretchBltMode(dc, HALFTONE);
+  SetBrushOrgEx(dc, 0, 0, nullptr);
+  StretchDIBits(dc, client.left + rect.x, client.top + rect.y,
+                static_cast<int>(rect.width), static_cast<int>(rect.height), 0, 0,
+                static_cast<int>(width), static_cast<int>(height), pixels.data(), &info,
+                DIB_RGB_COLORS, SRCCOPY);
+  return true;
+}
 
 void PaintOverlay(HWND hwnd) {
   PAINTSTRUCT paint{};
@@ -80,12 +205,21 @@ void PaintOverlay(HWND hwnd) {
   GetClientRect(hwnd, &client);
   FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
 
-  HGDIOBJ previous = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-  SetBkMode(dc, TRANSPARENT);
-  SetTextColor(dc, kOverlayText);
-  RECT text = client;
-  DrawTextW(dc, kOverlayHint, -1, &text, DT_CENTER | DT_VCENTER | DT_NOPREFIX);
-  SelectObject(dc, previous);
+  std::wstring text;
+  std::wstring image_path;
+  {
+    std::lock_guard<std::mutex> guard(g_overlay.content_mutex);
+    text = g_overlay.content_text;
+    image_path = g_overlay.content_image;
+  }
+  // 内容优先级：有图片 → WIC 解码居中按比例绘制；无图片有文本 → 绘制文本（支持多行）；
+  // 都没有 → 保持纯黑、不画任何文字（默认画面不是提示牌）。
+  // 图片加载失败保持纯黑（不是回退到自定义文本），失败日志由 DrawPrivacyImage 打。
+  if (!image_path.empty()) {
+    (void)DrawPrivacyImage(dc, client, image_path);
+  } else if (!text.empty()) {
+    DrawOverlayText(dc, client, text);
+  }
   EndPaint(hwnd, &paint);
 }
 
@@ -102,8 +236,10 @@ bool ApplyCaptureExclusion(HWND hwnd, DWORD* os_error) {
   return false;
 }
 
-// 覆盖整块虚拟桌面（所有显示器）。每次显示都重新量：会话途中插一块屏是常见事。
-void CoverVirtualDesktop(HWND hwnd) {
+// 覆盖范围（schema_rev 38 预留接口）：monitor_ids 非空 = 只遮这些显示器 id。
+// **当前实现忽略列表、恒覆盖整块虚拟桌面**（多显示器选择本批只留接口不实现）。
+void CoverVirtualDesktop(HWND hwnd, const std::vector<std::uint32_t>& monitor_ids) {
+  (void)monitor_ids;  // 预留，未实现：后续按显示器 id 取矩形并合并/分窗覆盖
   const int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
   const int y = GetSystemMetrics(SM_YVIRTUALSCREEN);
   const int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -112,7 +248,7 @@ void CoverVirtualDesktop(HWND hwnd) {
 }
 
 void ShowOverlayNow(HWND hwnd) {
-  CoverVirtualDesktop(hwnd);
+  CoverVirtualDesktop(hwnd, {});
   DWORD error = 0;
   const bool excluded = ApplyCaptureExclusion(hwnd, &error);
   g_overlay.capture_excluded.store(excluded);
@@ -139,10 +275,22 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_DISPLAYCHANGE:
       // 显示器变化后窗口尺寸必须跟着变，否则遮罩只盖住旧的那一块。
       if (IsWindowVisible(hwnd) != FALSE) {
-        CoverVirtualDesktop(hwnd);
+        CoverVirtualDesktop(hwnd, {});
         InvalidateRect(hwnd, nullptr, TRUE);
       }
       return 0;
+    case kMsgInstallInputBlock: {
+      DWORD error = 0;
+      const bool installed = InstallInputBlockHooks(&error);
+      g_overlay.input_blocked.store(installed);
+      g_overlay.input_block_error.store(installed ? 0 : error);
+      return installed ? 1 : 0;
+    }
+    case kMsgUninstallInputBlock:
+      UninstallInputBlockHooks();
+      g_overlay.input_blocked.store(false);
+      g_overlay.input_block_error.store(0);
+      return 1;
     case WM_CLOSE:
       ::DestroyWindow(hwnd);
       return 0;
@@ -159,6 +307,8 @@ void RunOverlayThread(std::shared_ptr<AttemptThread> attempt) {
   // 线程级 DPI 感知：不设的话，125%/150% 缩放的机器上 GetSystemMetrics 给的是逻辑像素，
   // 窗口只能盖住屏幕的一部分（右下角会漏出真实画面）。
   (void)SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  // WIC 解码需要 COM（遮罩线程自己初始化/反初始化，不依赖调用方线程的套间）。
+  const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   HINSTANCE instance = GetModuleHandleW(nullptr);
   WNDCLASSEXW window_class{};
   window_class.cbSize = sizeof(window_class);
@@ -195,10 +345,18 @@ void RunOverlayThread(std::shared_ptr<AttemptThread> attempt) {
     TranslateMessage(&message);
     DispatchMessageW(&message);
   }
+  // 线程退出前撤钩子：低级钩子随安装线程消失，但显式撤掉并清状态，避免状态机读到
+  // 「还装着」的陈旧值。
+  UninstallInputBlockHooks();
+  g_overlay.input_blocked.store(false);
+  g_overlay.input_block_error.store(0);
   if (IsWindow(hwnd) != FALSE) {
     ::DestroyWindow(hwnd);
   }
   g_overlay.hwnd.store(nullptr);
+  if (SUCCEEDED(com_hr)) {
+    CoUninitialize();
+  }
 }
 
 // 收掉当前遮罩线程（失败重试 / 线程已退出但未 join 时）。带超时兜底：线程卡在
@@ -214,6 +372,23 @@ void StopOverlayThread() {
     }, 1000);
   }
   g_overlay.attempt.reset();
+  // 线程已停：低级钩子随线程消失，状态机不许再读到「还装着」。
+  g_overlay.input_blocked.store(false);
+  g_overlay.input_block_error.store(0);
+}
+
+// 在遮罩线程上装/撤低级钩子（同步 SendMessage）。返回 true = 钩子实际装着。
+// 低级钩子要求安装它的线程泵消息，所以不能在会话线程上直接 SetWindowsHookEx。
+bool SetInputBlockOnOverlayThread(HWND hwnd, bool block) {
+  if (hwnd == nullptr) {
+    return false;
+  }
+  if (block) {
+    const LRESULT result = SendMessageW(hwnd, kMsgInstallInputBlock, 0, 0);
+    return result != 0 && g_overlay.input_blocked.load();
+  }
+  SendMessageW(hwnd, kMsgUninstallInputBlock, 0, 0);
+  return false;
 }
 
 // 启动遮罩线程并等它建好窗口（或失败）。返回 false 时 last_error 有原因。
@@ -434,19 +609,29 @@ class WinSessionControl final : public session::SessionControlBackend {
     return Status::Internal;
   }
 
-  Status SetPrivacyScreen(bool enabled, session::PrivacyScreenResult* result) override {
+  Status SetPrivacyScreen(bool enabled, bool block_input,
+                          session::PrivacyScreenResult* result) override {
     session::PrivacyScreenResult local{};
     session::PrivacyScreenResult* out = result != nullptr ? result : &local;
     *out = session::PrivacyScreenResult{};
     if (!EnsureOverlayWindow()) {
       out->outcome = session::PrivacyScreenOutcome::Failed;
       out->os_error = g_overlay.last_error.load();
+      out->input_blocked = false;
+      g_overlay.input_blocked.store(false);
       return Status::Internal;
     }
     const HWND hwnd = g_overlay.hwnd.load();
     if (enabled) {
       // 同值重复开启是幂等的：重量一次位置再显示，不叠加第二个窗口。
       ShowOverlayNow(hwnd);
+      // 本地键鼠钩子：enabled=true 且 block_input=true 才装；block_input=false 时撤掉
+      // （从 true 改 false 只撤钩子，遮罩保留）。
+      const bool installed = SetInputBlockOnOverlayThread(hwnd, block_input);
+      out->input_blocked = installed;
+      if (!installed && block_input) {
+        out->os_error = g_overlay.input_block_error.load();
+      }
       if (g_overlay.capture_excluded.load()) {
         out->outcome = session::PrivacyScreenOutcome::Applied;
         return Status::Ok;
@@ -456,9 +641,23 @@ class WinSessionControl final : public session::SessionControlBackend {
       out->os_error = g_overlay.last_error.load();
       return Status::Ok;
     }
+    // enabled=false：撤遮罩 + 撤钩子（无论请求里 block_input 是什么）。
+    SetInputBlockOnOverlayThread(hwnd, false);
     HideOverlayNow(hwnd);
+    out->input_blocked = false;
     out->outcome = session::PrivacyScreenOutcome::Applied;
     return Status::Ok;
+  }
+
+  void SetPrivacyScreenContent(const session::PrivacyScreenContent& content) override {
+    std::lock_guard<std::mutex> guard(g_overlay.content_mutex);
+    g_overlay.content_text = win::WideFromUtf8(content.text);
+    g_overlay.content_image = win::WideFromUtf8(content.image_path);
+    g_overlay.image_failure_logged.store(false);
+    const HWND hwnd = g_overlay.hwnd.load();
+    if (hwnd != nullptr) {
+      InvalidateRect(hwnd, nullptr, TRUE);
+    }
   }
 
   Status WatchLockState(session::SessionControlBackend::LockStateListener listener) override {

@@ -63,20 +63,28 @@ PrivacyScreenControl::~PrivacyScreenControl() {
   Shutdown();
 }
 
-PrivacyScreenControl::Update PrivacyScreenControl::Set(bool enabled) {
+PrivacyScreenControl::Update PrivacyScreenControl::Set(bool enabled, bool block_input) {
   Update update;
   update.enabled = active_;
+  update.block_input = block_input;
+  update.input_blocked = input_blocked_;
   if (backend_ == nullptr) {
     // 没有平台实现时**不能**假装成功：主控端会据此显示「隐私屏已开启」，
     // 而被控端屏幕上一片正常 —— 用户以为防住了旁人，其实什么都没有。
     update.ok = !enabled;
     update.outcome = enabled ? PrivacyScreenOutcome::Unsupported : PrivacyScreenOutcome::Applied;
     update.enabled = false;
+    update.input_blocked = false;
+    active_ = false;
+    capture_excluded_ = false;
+    input_blocked_ = false;
     return update;
   }
 
   PrivacyScreenResult result{};
-  const Status applied = backend_->SetPrivacyScreen(enabled, &result);
+  // enabled=false 时 block_input 一律按 false 下传：撤遮罩必须同时撤钩子，
+  // 不能因为请求里还带着 block_input=true 就把用户锁在无遮罩的键鼠禁用态里。
+  const Status applied = backend_->SetPrivacyScreen(enabled, enabled && block_input, &result);
   update.outcome = result.outcome;
   update.os_error = result.os_error;
   if (enabled) {
@@ -87,16 +95,21 @@ PrivacyScreenControl::Update PrivacyScreenControl::Set(bool enabled) {
     active_ = IsOk(applied) && (result.outcome == PrivacyScreenOutcome::Applied ||
                                 result.outcome == PrivacyScreenOutcome::Degraded);
     capture_excluded_ = IsOk(applied) && result.outcome == PrivacyScreenOutcome::Applied;
+    // 钩子只在遮罩真的上屏时才算数：遮罩失败时后端必须把钩子撤掉（否则用户既看不见
+    // 又被锁住键鼠），状态机这里再兜一层，不把失败记成「键鼠已禁用」。
+    input_blocked_ = active_ && result.input_blocked;
     update.ok = active_;
   } else {
     // 撤掉失败也要把本端的事实改掉：用户要求的是「不要遮罩」，平台层撤不掉是它的
     // 错误（会原样传给调用方），但本端不能因此继续认为「遮罩应该在」。
     active_ = false;
     capture_excluded_ = false;
+    input_blocked_ = false;
     update.ok = IsOk(applied) && result.outcome == PrivacyScreenOutcome::Applied;
   }
   update.enabled = active_;
   update.capture_excluded = capture_excluded_;
+  update.input_blocked = input_blocked_;
   return update;
 }
 
@@ -146,20 +159,26 @@ void SessionLockMonitor::Stop() {
 }
 
 void PrivacyScreenControl::Shutdown() {
-  if (!active_ || backend_ == nullptr) {
+  // 遮罩与钩子任一还在就必须走一次后端：只撤遮罩不撤钩子会把用户锁在键鼠禁用态里，
+  // 只撤钩子不撤遮罩会留一层黑窗。两者由同一次 SetPrivacyScreen(false, false) 收掉。
+  if ((!active_ && !input_blocked_) || backend_ == nullptr) {
     active_ = false;
+    capture_excluded_ = false;
+    input_blocked_ = false;
     return;
   }
   PrivacyScreenResult result{};
-  (void)backend_->SetPrivacyScreen(false, &result);
+  (void)backend_->SetPrivacyScreen(false, false, &result);
   active_ = false;
   capture_excluded_ = false;
+  input_blocked_ = false;
 }
 
-void PrivacyScreenClient::Request(bool enabled) {
+void PrivacyScreenClient::Request(bool enabled, bool block_input) {
   std::lock_guard<std::mutex> lock(mutex_);
   pending_ = true;
   pending_enabled_ = enabled;
+  pending_block_input_ = block_input;
 }
 
 bool PrivacyScreenClient::TakePending(protocol::PrivacyScreen* out) {
@@ -174,6 +193,7 @@ bool PrivacyScreenClient::TakePending(protocol::PrivacyScreen* out) {
     out->action = protocol::ControlAction::PrivacyScreen;
     out->seq = pending_seq_;
     out->enabled = pending_enabled_;
+    out->block_input = pending_block_input_;
   }
   return true;
 }
@@ -201,6 +221,7 @@ void PrivacyScreenClient::OnAck(const protocol::PrivacyScreenAck& ack) {
     // 失败时保持原状态：界面显示的必须是远端**实际**的状态，不是我们想要的。
     state_.enabled = ack.enabled;
     state_.capture_excluded = ack.enabled && ack.capture_excluded;
+    state_.input_blocked = ack.enabled && ack.input_blocked;
   }
 }
 
@@ -223,6 +244,7 @@ bool PrivacyScreenClient::FailUnsupported(const std::string& message,
     out->ok = false;
     out->enabled = state_.enabled;
     out->capture_excluded = state_.capture_excluded;
+    out->input_blocked = state_.input_blocked;
     out->error_code = state_.error_code;
     out->message = message;
   }
@@ -235,6 +257,121 @@ bool PrivacyScreenClient::HasAwaitingReply() const {
 }
 
 PrivacyScreenClient::Snapshot PrivacyScreenClient::snapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Snapshot copy = state_;
+  copy.pending = awaiting_reply_ || pending_;
+  return copy;
+}
+
+bool LockScreenClient::Request() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (pending_ || awaiting_reply_ || state_.locked) {
+    return false;
+  }
+  pending_ = true;
+  return true;
+}
+
+bool LockScreenClient::TakePending(protocol::LockScreen* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!pending_) {
+    return false;
+  }
+  pending_ = false;
+  awaiting_reply_ = true;
+  pending_seq_ = next_seq_++;
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::LockScreen;
+    out->seq = pending_seq_;
+  }
+  return true;
+}
+
+void LockScreenClient::MarkPending() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  pending_ = true;
+  // 没发出去就不算「在等回包」：否则一条无关的 VERSION_UNSUPPORTED 会被记到这次请求上。
+  awaiting_reply_ = false;
+}
+
+void LockScreenClient::OnAck(const protocol::LockScreenAck& ack) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_ || ack.seq != pending_seq_) {
+    return;
+  }
+  awaiting_reply_ = false;
+  state_.have_state = true;
+  state_.ok = ack.ok;
+  state_.lock_error = ack.lock_error;
+  state_.error_code = ack.error_code;
+  state_.message = ack.message;
+  state_.seq = ack.seq;
+  state_.pending = false;
+  if (ack.ok) {
+    // 失败时保持原状态：界面显示的必须是远端**实际**的状态，不是我们想要的。
+    state_.locked = true;
+  }
+}
+
+bool LockScreenClient::FailUnsupported(const std::string& message,
+                                        protocol::LockScreenAck* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!awaiting_reply_) {
+    return false;
+  }
+  awaiting_reply_ = false;
+  state_.have_state = true;
+  state_.ok = false;
+  state_.error_code = "CAPABILITY_UNSUPPORTED";
+  state_.message = message;
+  state_.seq = pending_seq_;
+  state_.pending = false;
+  if (out != nullptr) {
+    out->action = protocol::ControlAction::LockScreen;
+    out->seq = pending_seq_;
+    out->ok = false;
+    out->error_code = state_.error_code;
+    out->message = message;
+  }
+  return true;
+}
+
+bool LockScreenClient::HasAwaitingReply() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return awaiting_reply_;
+}
+
+bool LockScreenClient::OnLockState(const protocol::LockState& state) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  // 按「不重复」去重而不是「更大」：seq 只在宿主实例内单调，宿主重启会归零，
+  // 按「更大」判会把新实例的第一条状态丢掉（NYCD-322 实测）。
+  if (state.seq == last_lock_state_seq_) {
+    return false;
+  }
+  last_lock_state_seq_ = state.seq;
+  const bool locked = state.state == protocol::SessionLockState::Locked;
+  const bool changed = !have_lock_state_ || state_.locked != locked;
+  have_lock_state_ = true;
+  state_.have_lock_state = true;
+  state_.lock_state_seq = state.seq;
+  state_.locked = locked;
+  return changed;
+}
+
+bool LockScreenClient::OnLockShareState(const protocol::LockShareState& state) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state.seq <= last_lock_share_seq_) {
+    return false;
+  }
+  last_lock_share_seq_ = state.seq;
+  state_.lock_share_seq = state.seq;
+  state_.lock_share_state = state.state;
+  state_.lock_share_reason = state.reason;
+  state_.lock_share_message = state.message;
+  return true;
+}
+
+LockScreenClient::Snapshot LockScreenClient::snapshot() const {
   std::lock_guard<std::mutex> lock(mutex_);
   Snapshot copy = state_;
   copy.pending = awaiting_reply_ || pending_;

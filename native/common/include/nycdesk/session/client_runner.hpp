@@ -524,6 +524,12 @@ struct ClientConfig {
   // 行为逐字节不变。
   std::shared_ptr<PrivacyScreenClient> privacy_screen_control;
   std::function<void(const protocol::PrivacyScreenAck&)> on_privacy_screen_ack;
+  // 锁屏远端（schema_rev 12/13/32，v1.33）：主控端请求通道 + ack/推送回调。留空时
+  // CLI/一次性会话行为逐字节不变。
+  std::shared_ptr<LockScreenClient> lock_screen_control;
+  std::function<void(const protocol::LockScreenAck&)> on_lock_screen_ack;
+  std::function<void(const protocol::LockState&)> on_lock_state;
+  std::function<void(const protocol::LockShareState&)> on_lock_share_state;
   // 画面开关（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关。
   // 留空时（CLI/一次性会话）行为逐字节不变 —— 画面跟着会话走，没有独立开关。
   std::shared_ptr<VideoEnableControl> video_enable_control;

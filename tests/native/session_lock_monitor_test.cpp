@@ -24,7 +24,8 @@ using nycdesk::session::SessionLockMonitor;
 class FakeLockBackend final : public SessionControlBackend {
  public:
   Status LockScreen(std::uint32_t* /*os_error*/) override { return Status::Ok; }
-  Status SetPrivacyScreen(bool /*enabled*/, PrivacyScreenResult* /*result*/) override {
+  Status SetPrivacyScreen(bool /*enabled*/, bool /*block_input*/,
+                          PrivacyScreenResult* /*result*/) override {
     return Status::Ok;
   }
 

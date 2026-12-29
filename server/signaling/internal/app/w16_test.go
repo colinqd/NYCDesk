@@ -16,7 +16,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"net/http"
 	"runtime"
 	"strings"
 	"testing"
@@ -311,34 +310,12 @@ func TestHookAddrServesHealthz(t *testing.T) {
 		})
 	}()
 
-	var hookAddr net.Addr
 	select {
 	case <-ready:
 	case <-time.After(3 * time.Second):
 		t.Fatal("服务端未在 3s 内就绪")
 	}
-	select {
-	case hookAddr = <-hookReady:
-	case <-time.After(3 * time.Second):
-		t.Fatal("hook 未在 3s 内就绪")
-	}
-
-	resp, err := http.Get("http://" + hookAddr.String() + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz 失败：%v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("/healthz 状态码 = %d，期望 200", resp.StatusCode)
-	}
-	var payload struct {
-		Status   string `json:"status"`
-		Devices  int    `json:"devices"`
-		Sessions int    `json:"sessions"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		t.Fatalf("/healthz 不是合法 JSON：%v", err)
-	}
+	payload := waitHookAndFetchHealthz(t, hookReady)
 	if payload.Status != "ok" {
 		t.Fatalf("/healthz.status = %q，期望 ok", payload.Status)
 	}
