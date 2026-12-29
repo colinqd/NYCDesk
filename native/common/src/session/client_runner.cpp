@@ -341,29 +341,43 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 会话层先回调、再按 PeerError 结束，两条路径共用这一个上报点。
   session.SetErrorHandler([&event_sink, &config](const protocol::Error& error) {
     ReportPeerError(event_sink, "client", error);
-    // 老被控端（rev 28 及以前）不认识 host_audio，回的是 VERSION_UNSUPPORTED /
-    // CAPABILITY_UNSUPPORTED，而不是 host_audio_state。按钮只认 host_audio_state，
+    // 老被控端（rev 28 及以前）不认识 host_audio / privacy_screen，回的是
+    // VERSION_UNSUPPORTED / CAPABILITY_UNSUPPORTED，而不是对应的 ack。按钮只认 ack，
     // 不回包就永远停在「等待被控端…」—— 所以这里把这条通用错误翻成本功能的结论：
-    // 被控端这一版没有静音，重试无用。只在"确实有一条请求在等回包"时翻，避免把别的
-    // 能力缺失记到静音头上。
-    if (config.host_audio_control == nullptr || !config.host_audio_control->HasAwaitingReply()) {
+    // 被控端这一版没有这个能力，重试无用。只在"确实有一条请求在等回包"时翻，避免把别的
+    // 能力缺失记到这两个功能头上。
+    const bool unsupported =
+        error.code == std::string(protocol::ErrorCodeName(protocol::ErrorCode::VersionUnsupported)) ||
+        error.code == std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+    if (!unsupported) {
       return;
     }
-    if (error.code != std::string(protocol::ErrorCodeName(protocol::ErrorCode::VersionUnsupported)) &&
-        error.code != std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported))) {
-      return;
+    if (config.host_audio_control != nullptr && config.host_audio_control->HasAwaitingReply()) {
+      protocol::HostAudioState rejected{};
+      rejected.ok = false;
+      rejected.muted = false;
+      rejected.error_code =
+          std::string(protocol::ErrorCodeName(protocol::ErrorCode::HostAudioUnsupported));
+      rejected.message = error.message.empty() ? "被控端这一版不支持外放静音" : error.message;
+      config.host_audio_control->OnState(rejected);
+      if (config.on_host_audio_state) {
+        try {
+          config.on_host_audio_state(rejected);
+        } catch (...) {
+        }
+      }
     }
-    protocol::HostAudioState rejected{};
-    rejected.ok = false;
-    rejected.muted = false;
-    rejected.error_code =
-        std::string(protocol::ErrorCodeName(protocol::ErrorCode::HostAudioUnsupported));
-    rejected.message = error.message.empty() ? "被控端这一版不支持外放静音" : error.message;
-    config.host_audio_control->OnState(rejected);
-    if (config.on_host_audio_state) {
-      try {
-        config.on_host_audio_state(rejected);
-      } catch (...) {
+    if (config.privacy_screen_control != nullptr &&
+        config.privacy_screen_control->HasAwaitingReply()) {
+      protocol::PrivacyScreenAck rejected{};
+      const std::string message =
+          error.message.empty() ? "被控端这一版不支持隐私屏" : error.message;
+      if (config.privacy_screen_control->FailUnsupported(message, &rejected) &&
+          config.on_privacy_screen_ack) {
+        try {
+          config.on_privacy_screen_ack(rejected);
+        } catch (...) {
+        }
       }
     }
   });
@@ -680,6 +694,23 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     if (config.on_host_audio_state) {
       try {
         config.on_host_audio_state(state);
+      } catch (...) {
+      }
+    }
+  });
+  // 隐私屏的实际状态（privacy_screen_ack，schema_rev 12 / v1.32）。与 host_audio_state
+  // 同一条纪律：ack 是唯一真相，界面不做乐观置位；降级位 capture_excluded 必须原样交出。
+  session.SetPrivacyScreenAckHandler([&config](const protocol::PrivacyScreenAck& ack) {
+    std::printf("privacy_screen_ack seq=%u ok=%d enabled=%d capture_excluded=%d error_code=%s\n",
+                static_cast<unsigned>(ack.seq), ack.ok ? 1 : 0, ack.enabled ? 1 : 0,
+                ack.capture_excluded ? 1 : 0, ack.error_code.c_str());
+    std::fflush(stdout);
+    if (config.privacy_screen_control != nullptr) {
+      config.privacy_screen_control->OnAck(ack);
+    }
+    if (config.on_privacy_screen_ack) {
+      try {
+        config.on_privacy_screen_ack(ack);
       } catch (...) {
       }
     }
@@ -1446,6 +1477,20 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           std::printf("host_audio_sent action=%s seq=%u\n",
                       std::string(protocol::HostAudioActionName(mute_request.action)).c_str(),
                       static_cast<unsigned>(mute_request.seq));
+          std::fflush(stdout);
+        }
+      }
+    }
+    // 隐私屏（schema_rev 12，v1.32）：UI 线程登记、会话线程发出；发不出去挂回去下一拍重发。
+    if (config.privacy_screen_control != nullptr) {
+      protocol::PrivacyScreen privacy_request{};
+      if (config.privacy_screen_control->TakePending(&privacy_request)) {
+        if (!IsOk(session.SendPrivacyScreen(privacy_request))) {
+          config.privacy_screen_control->MarkPending();
+        } else {
+          std::printf("privacy_screen_sent seq=%u enabled=%d\n",
+                      static_cast<unsigned>(privacy_request.seq),
+                      privacy_request.enabled ? 1 : 0);
           std::fflush(stdout);
         }
       }

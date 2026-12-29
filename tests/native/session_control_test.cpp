@@ -18,6 +18,7 @@
 namespace {
 
 using nycdesk::Status;
+using nycdesk::session::PrivacyScreenClient;
 using nycdesk::session::PrivacyScreenControl;
 using nycdesk::session::PrivacyScreenOutcome;
 using nycdesk::session::PrivacyScreenResult;
@@ -170,6 +171,166 @@ TEST(session_control_without_backend_never_claims_success) {
   CHECK(off.ok);
   CHECK(!off.enabled);
   CHECK(!control.active());
+}
+
+// 主控端隐私屏请求通道（v1.32）：请求 → ack 状态机。
+//
+// 判据与宿主侧互补：这里守的是「界面不做乐观置位」与「降级/失败/迟到 ack 各自处置」。
+TEST(privacy_client_request_is_not_optimistic) {
+  PrivacyScreenClient client;
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.HasAwaitingReply());
+
+  client.Request(true);
+  nycdesk::protocol::PrivacyScreen request{};
+  CHECK(client.TakePending(&request));
+  CHECK(request.action == nycdesk::protocol::ControlAction::PrivacyScreen);
+  CHECK_EQ(request.seq, std::uint32_t{1});
+  CHECK(request.enabled);
+  CHECK(client.HasAwaitingReply());
+  // ★ 请求发出、ack 未到：状态仍是「还没收到过」，不许乐观显示已开启。
+  CHECK(!client.snapshot().have_state);
+  CHECK(!client.snapshot().enabled);
+  CHECK(client.snapshot().pending);
+
+  nycdesk::protocol::PrivacyScreenAck ack{};
+  ack.action = nycdesk::protocol::ControlAction::PrivacyScreen;
+  ack.seq = 1;
+  ack.ok = true;
+  ack.enabled = true;
+  ack.capture_excluded = true;
+  client.OnAck(ack);
+  const PrivacyScreenClient::Snapshot on = client.snapshot();
+  CHECK(on.have_state);
+  CHECK(on.ok);
+  CHECK(on.enabled);
+  CHECK(on.capture_excluded);
+  CHECK(!on.pending);
+  CHECK(!client.HasAwaitingReply());
+}
+
+// 降级：遮罩在（enabled=true）但没从捕获排除（capture_excluded=false）—— 远端也会黑。
+// 这两个位必须原样保留，折叠成「成功」或「失败」都会让界面说错话。
+TEST(privacy_client_degraded_keeps_capture_excluded_false) {
+  PrivacyScreenClient client;
+  client.Request(true);
+  nycdesk::protocol::PrivacyScreen request{};
+  CHECK(client.TakePending(&request));
+
+  nycdesk::protocol::PrivacyScreenAck ack{};
+  ack.seq = request.seq;
+  ack.ok = true;
+  ack.enabled = true;
+  ack.capture_excluded = false;
+  client.OnAck(ack);
+  const PrivacyScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(snapshot.ok);
+  CHECK(snapshot.enabled);
+  CHECK(!snapshot.capture_excluded);
+}
+
+// 失败时保持原状态：界面显示的必须是远端实际状态，不是我们想要的。
+TEST(privacy_client_failure_keeps_previous_state) {
+  PrivacyScreenClient client;
+  client.Request(true);
+  nycdesk::protocol::PrivacyScreen request{};
+  CHECK(client.TakePending(&request));
+  nycdesk::protocol::PrivacyScreenAck on{};
+  on.seq = request.seq;
+  on.ok = true;
+  on.enabled = true;
+  on.capture_excluded = true;
+  client.OnAck(on);
+
+  client.Request(false);
+  CHECK(client.TakePending(&request));
+  CHECK(!request.enabled);
+  nycdesk::protocol::PrivacyScreenAck failed{};
+  failed.seq = request.seq;
+  failed.ok = false;
+  failed.enabled = false;
+  failed.error_code = "INTERNAL";
+  failed.message = "privacy screen could not be applied";
+  client.OnAck(failed);
+  const PrivacyScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(!snapshot.ok);
+  CHECK(snapshot.enabled);  // 失败时仍显示远端实际还开着
+  CHECK(snapshot.capture_excluded);
+  CHECK_EQ(snapshot.error_code, std::string("INTERNAL"));
+  CHECK_EQ(snapshot.message, std::string("privacy screen could not be applied"));
+}
+
+// 迟到的旧 ack（seq 对不上在途请求）不许覆盖当前状态。
+TEST(privacy_client_late_ack_with_stale_seq_is_ignored) {
+  PrivacyScreenClient client;
+  client.Request(true);
+  nycdesk::protocol::PrivacyScreen first{};
+  CHECK(client.TakePending(&first));
+  client.Request(false);
+  nycdesk::protocol::PrivacyScreen second{};
+  CHECK(client.TakePending(&second));
+  CHECK_EQ(second.seq, first.seq + 1);
+
+  nycdesk::protocol::PrivacyScreenAck stale{};
+  stale.seq = first.seq;
+  stale.ok = true;
+  stale.enabled = true;
+  stale.capture_excluded = true;
+  client.OnAck(stale);
+  CHECK(!client.snapshot().have_state);
+  CHECK(client.HasAwaitingReply());
+
+  nycdesk::protocol::PrivacyScreenAck fresh{};
+  fresh.seq = second.seq;
+  fresh.ok = true;
+  fresh.enabled = false;
+  client.OnAck(fresh);
+  CHECK(client.snapshot().have_state);
+  CHECK(!client.snapshot().enabled);
+}
+
+// 老被控端回的 VERSION_UNSUPPORTED / CAPABILITY_UNSUPPORTED 翻成本功能的失败结论：
+// 没有它界面要等满 3s 超时才显示「远端没有响应」，而真实原因是「远端版本不支持」。
+TEST(privacy_client_unsupported_error_fails_awaiting_request) {
+  PrivacyScreenClient client;
+  CHECK(!client.FailUnsupported("x", nullptr));
+  client.Request(true);
+  nycdesk::protocol::PrivacyScreen request{};
+  CHECK(client.TakePending(&request));
+
+  nycdesk::protocol::PrivacyScreenAck rejected{};
+  CHECK(client.FailUnsupported("被控端这一版不支持隐私屏", &rejected));
+  CHECK(!rejected.ok);
+  CHECK_EQ(rejected.seq, request.seq);
+  CHECK_EQ(rejected.error_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(rejected.message, std::string("被控端这一版不支持隐私屏"));
+  const PrivacyScreenClient::Snapshot snapshot = client.snapshot();
+  CHECK(snapshot.have_state);
+  CHECK(!snapshot.ok);
+  CHECK(!snapshot.enabled);
+  CHECK_EQ(snapshot.error_code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK(!client.HasAwaitingReply());
+  // 已经不在等回包：第二条错误不许再抢这个结论。
+  CHECK(!client.FailUnsupported("again", nullptr));
+}
+
+// 发送失败挂回去：下一拍重发并分配新 seq；挂回去期间不算「在等回包」。
+TEST(privacy_client_mark_pending_retries_with_new_seq) {
+  PrivacyScreenClient client;
+  client.Request(true);
+  nycdesk::protocol::PrivacyScreen first{};
+  CHECK(client.TakePending(&first));
+  client.MarkPending();
+  CHECK(!client.HasAwaitingReply());
+  CHECK(client.snapshot().pending);
+
+  nycdesk::protocol::PrivacyScreen second{};
+  CHECK(client.TakePending(&second));
+  CHECK_EQ(second.seq, first.seq + 1);
+  CHECK(second.enabled);
+  CHECK(client.HasAwaitingReply());
 }
 
 // 锁屏共享失败分类 → 线上原因码（schema_rev 32 的 LockShareReason）。

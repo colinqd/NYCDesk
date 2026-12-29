@@ -558,6 +558,17 @@ Status PeerSession::SendHostAudio(const protocol::HostAudio& request) {
       "host_audio");
 }
 
+Status PeerSession::SendPrivacyScreen(const protocol::PrivacyScreen& request) {
+  // 与 host_audio 同一条前置：只有在会话真正 Active 之后才谈得上控制对端屏幕。
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodePrivacyScreen(request);
+  return LogSendFailure(
+      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      "privacy_screen");
+}
+
 Status PeerSession::SendHostAudioState(const protocol::HostAudioState& state) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -1924,11 +1935,28 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     (void)SendUnlockServiceState(state);
     return;
   }
-  // 收到对端的控制应答：本端没有控制面板消费者（控制端是 Android / 桌面 Dart），
-  // 所以只计数、不回调。**必须在这里吃掉**：落到兜底分支会把一条正常 ack 当未知消息
+  // 收到对端的控制应答：**必须在这里吃掉**，落到兜底分支会把一条正常 ack 当未知消息
   // 回一条 VERSION_UNSUPPORTED，两端从此互刷错误，看起来像协议坏了。
-  if (protocol::IsLockScreenAckJson(root) || protocol::IsPrivacyScreenAckJson(root) ||
-      protocol::IsUnlockAckJson(root) || protocol::IsUnlockServiceStateJson(root)) {
+  //
+  // privacy_screen_ack 单独一条分支（v1.32）：桌面主控端要拿它更新隐私屏状态（含降级位
+  // capture_excluded），其余三条仍只计数 —— 锁屏/解锁/解锁服务在桌面端还没有消费者。
+  if (protocol::IsPrivacyScreenAckJson(root)) {
+    protocol::PrivacyScreenAck ack{};
+    if (!protocol::DecodePrivacyScreenAck(body, &ack)) {
+      LogDecodeDropped("privacy_screen_ack", root);
+      return;
+    }
+    ++control_acks_received_;
+    if (privacy_screen_ack_handler_) {
+      try {
+        privacy_screen_ack_handler_(ack);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsLockScreenAckJson(root) || protocol::IsUnlockAckJson(root) ||
+      protocol::IsUnlockServiceStateJson(root)) {
     ++control_acks_received_;
     return;
   }

@@ -33,6 +33,7 @@ import 'key_repeat.dart';
 import 'letterbox_fit.dart';
 import 'media_lanes.dart';
 import 'mouse_lock.dart';
+import 'privacy_screen_controller.dart';
 import 'scan_code_map.dart';
 import 'session_fullscreen.dart';
 
@@ -109,6 +110,7 @@ class SessionShellPage extends StatefulWidget {
     this.cameraParams = const CameraStreamParams(),
     this.audioChannel,
     this.hostAudioChannel,
+    this.privacyScreenChannel,
     this.videoChannel,
     this.visible = true,
     this.reconnecting = false,
@@ -159,6 +161,9 @@ class SessionShellPage extends StatefulWidget {
 
   /// 被控端外放静音通道（v1.22）。与声音**独立**：本端没有扬声器照样能请对端静音。
   final HostAudioChannel? hostAudioChannel;
+
+  /// 隐私屏通道（v1.32，schema_rev 12）。null = 老 DLL 没有这组导出，界面不显示入口。
+  final PrivacyScreenChannel? privacyScreenChannel;
 
   /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）。「远程桌面」lane 的开/关走到
   /// 被控端：关 = 停采停编停发（键鼠不受影响）；开 = 恢复。null = 老 DLL
@@ -299,6 +304,10 @@ class _SessionShellPageState extends State<SessionShellPage>
   late final HostAudioController? _hostAudio = widget.hostAudioChannel == null
       ? null
       : HostAudioController(channel: widget.hostAudioChannel!);
+  /// 隐私屏：生命周期跟着会话页（断开即销毁）。
+  late final PrivacyScreenController? _privacyScreen = widget.privacyScreenChannel == null
+      ? null
+      : PrivacyScreenController(channel: widget.privacyScreenChannel!);
   StreamSubscription<IncomingFileRequest>? _incoming;
 
   /// 对端发来的文件：先问人再收。收文件是往用户磁盘上写东西，不问就收等于让远端决定本机存什么。
@@ -610,6 +619,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     _camera.dispose();
     _audio?.dispose();
     _hostAudio?.dispose();
+    _privacyScreen?.dispose();
     // 销毁路径也要清：捕获态下页面被销毁（断开/切页）时，远端会留着按下的键；
     // 锁定态同理，夹取会留在进程里。
     if (_capturing) {
@@ -801,6 +811,7 @@ class _SessionShellPageState extends State<SessionShellPage>
   List<Widget> _buildToolbarActions() {
     final AudioController? audio = _audio;
     final HostAudioController? hostAudio = _hostAudio;
+    final PrivacyScreenController? privacy = _privacyScreen;
     return <Widget>[
       if (audio != null)
         ListenableBuilder(
@@ -834,6 +845,26 @@ class _SessionShellPageState extends State<SessionShellPage>
                         ? Colors.white38
                         : Colors.white70,
             onPressed: () => hostAudio.toggle(),
+          ),
+        ),
+      // 隐私屏（v1.32）：被控端本机屏幕全黑、远端画面不受影响。开 = 绿；降级 = 黄
+      // （遮罩在但没从捕获排除，远端也会黑）；没能力 = 灰。
+      if (privacy != null)
+        ListenableBuilder(
+          listenable: privacy,
+          builder: (BuildContext context, Widget? _) => _toolbarIcon(
+            key: const Key('sessionToolbarPrivacy'),
+            tooltip: privacy.actionLabel,
+            icon: privacy.on ? Icons.privacy_tip : Icons.privacy_tip_outlined,
+            color:
+                privacy.degraded
+                    ? const Color(0xFFF59E0B)
+                    : privacy.on
+                        ? kSuccess
+                        : privacy.available
+                            ? Colors.white70
+                            : Colors.white38,
+            onPressed: () => unawaited(privacy.toggle()),
           ),
         ),
       // 输入法开关（D5）：默认关（原始按键是默认态）。开 = 绿（正在生效）。
@@ -1752,6 +1783,7 @@ class _SessionShellPageState extends State<SessionShellPage>
               clipboard: _clipboard,
               audio: _audio,
               hostAudio: _hostAudio,
+              privacyScreen: _privacyScreen,
               // 「通道」卡与工具栏那两枚图标读同一份 lane 状态、走同一个 _toggleLane：
               // 两处入口、一条实现（用户 2026-12-18：桌面与 Android 不许有两套行为）。
               media: _lanes,

@@ -22,6 +22,7 @@ class PlatformGateways {
     this.audioChannel,
     this.videoChannel,
     this.hostAudioChannel,
+    this.privacyScreenChannel,
     this.clipboardChannel,
     this.manifestVerifier,
   });
@@ -49,6 +50,9 @@ class PlatformGateways {
 
   /// 被控端外放静音通道（v1.22）。与声音通道**独立**：本端没有播放设备照样能请对端静音。
   final HostAudioChannel? hostAudioChannel;
+
+  /// 隐私屏通道（v1.32，schema_rev 12）。null = 老 DLL 没有这组导出，界面不显示入口。
+  final PrivacyScreenChannel? privacyScreenChannel;
 
   /// 剪贴板通道（v1.27，schema_rev 34）。null = 老 DLL 没有这组导出，界面不显示剪贴板区。
   /// 与文件通道**独立**：剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
@@ -83,6 +87,7 @@ PlatformGateways createPlatformGateways({String? libraryName}) {
     audioChannel: native,
     videoChannel: native,
     hostAudioChannel: native,
+    privacyScreenChannel: native,
     clipboardChannel: native,
     manifestVerifier: native.manifestVerifier,
   );
