@@ -10,6 +10,9 @@
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -34,6 +37,23 @@ inline bool Sha256HexOfDer(ByteSpan der, std::string* out) {
     return false;
   }
   *out = HexLower(MakeSpan(digest, digest_len));
+  return true;
+}
+
+// 私钥/身份文件的权限边界：0600，过宽就收窄，收不窄就失败。
+// 设备身份（device_identity_linux.cpp）与持久身份（tls_openssl.cpp）同一口径（NYCD-352 F-06）；
+// label 用于错误文案（"密钥文件" / "身份文件"），保持两处既有文案不变。
+inline bool EnforceOwnerOnly0600(const std::string& path, const struct stat& info, const char* label,
+                                 std::string* error) {
+  if ((info.st_mode & 0777) == 0600) {
+    return true;
+  }
+  if (::chmod(path.c_str(), 0600) != 0) {
+    if (error != nullptr) {
+      *error = std::string(label) + "权限过宽且无法收窄到 0600：" + path;
+    }
+    return false;
+  }
   return true;
 }
 

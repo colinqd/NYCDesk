@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c06f8d737725a27c",
-          "value": 31491,
-          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）：默认画面不画文字 + 测试逐像素断言纯黑；dup baseline 刷新（dup=31139 cap=31491 headroom=352）"
+          "digest": "480a15d9a127d579",
+          "value": 31472,
+          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）；合并 integration c775a74d0 后刷新 dup baseline（dup=30342 cap=31472 headroom=1130）"
         },
         "abs_headroom": {
-          "digest": "9a72c24f2fd76561",
-          "value": 352,
-          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）：默认画面不画文字 + 测试逐像素断言纯黑；dup baseline 刷新（dup=31139 cap=31491 headroom=352）"
+          "digest": "78c0781a0697b821",
+          "value": 1130,
+          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）；合并 integration c775a74d0 后刷新 dup baseline（dup=30342 cap=31472 headroom=1130）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "d1ca3d0c12d3cd7f",
-          "value": 31139,
-          "why": "NYCD-462 隐私屏开关：新增 native/Dart 代码与测试后按流程刷新 dup 基线（31139/31386，headroom 247，input 5224b7e806bc）"
+          "digest": "d9510a77485f3429",
+          "value": 30342,
+          "why": "NYCD-464 冗余清理（合入 integration #241 后）：抽 Go/Dart/C++/Linux 重复块并删重复证据/过时文件，重算 dup 基线（30342/31470，headroom 1128，input bbf0234fc303）"
         },
         "files": {
           "digest": "57fb0303e4a6845c",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "441219c9233b617e",
-          "value": "4c763e159c9b306d75a282920a07c8f4d9cd42e1982412b3a79ebff0331647af",
-          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）：默认画面不画文字 + 测试逐像素断言纯黑；dup baseline 刷新（dup=31139 cap=31491 headroom=352）"
+          "digest": "5f390bfcf2dc9cdf",
+          "value": "1dbbd48ec9396ebd8ebd4bcd99312e0ead0eed59d35d0a39e17597755f50c1c4",
+          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）；合并 integration c775a74d0 后刷新 dup baseline（dup=30342 cap=31472 headroom=1130）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "cb3dd1df28a0ede8",
-          "value": 2099370,
-          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）：默认画面不画文字 + 测试逐像素断言纯黑；dup baseline 刷新（dup=31139 cap=31491 headroom=352）"
+          "digest": "3585828a51d2f0d0",
+          "value": 2098160,
+          "why": "NYCD-467 隐私屏默认纯黑（去掉默认提示文字）；合并 integration c775a74d0 后刷新 dup baseline（dup=30342 cap=31472 headroom=1130）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
