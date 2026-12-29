@@ -252,7 +252,7 @@ TEST(host_settings_privacy_only_without_pair_code) {
   RemoveScratchDirectory(scratch.directory);
 }
 
-// 类型不符必须报 kUnreadable（不静默忽略：用户以为自定义画面生效了，实际还是默认文案）。
+// 类型不符必须报 kUnreadable（不静默忽略：用户以为自定义画面生效了，实际还是默认纯黑画面）。
 TEST(host_settings_privacy_content_rejects_wrong_types) {
   const ScratchSettings scratch = MakeScratch("host_settings_privacy_types");
   const char* const bodies[] = {
