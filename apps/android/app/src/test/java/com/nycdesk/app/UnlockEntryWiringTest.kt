@@ -10,8 +10,8 @@ import org.junit.Test
  * 为什么读源码：JVM 单测不能建真 `MainActivity`（`onCreate` 会起 socket/前台服务，
  * `HostEngine.get()` 单例还会毒 18 条无关 TLS 用例，见 `ModeSwitchWiringTest`）。
  * 状态机层的「未就绪不发包、不扣次数」由 `RemoteUnlockStateTest` 行为钉住；这里钉住
- * Activity 三条入口（底栏、抽屉、onUnlockTapped）真的共用 `gate() == READY`，以及会话
- * 结束真的无条件清在途口令。路径找不到直接失败，不 skip（同 `ControllerPageTest` 口径）。
+ * Activity 入口（底栏、onUnlockSlotTapped、onUnlockTapped）真的共用 `gate() == READY`，
+ * 以及会话结束真的无条件清在途口令。路径找不到直接失败，不 skip（同 `ControllerPageTest` 口径）。
  */
 class UnlockEntryWiringTest {
 
@@ -23,19 +23,30 @@ class UnlockEntryWiringTest {
         MainActivitySource.sectionIn(session, start, end)
 
     @Test
-    fun drawerUnlockRowGoesThroughTheGateWrapper() {
+    fun drawerUnlockRowIsGoneAndDockSlotGoesThroughTheGateWrapper() {
+        // 2026-12-30（NYCD-479）：抽屉「远程解锁」行与底栏「解锁」槽同动作，重复行已删；
+        // 底栏槽位仍必须走 gate 包装 onUnlockSlotTapped()。
+        val slots = MainActivitySource.sectionIn(
+            dock,
+            "internal fun MainActivity.onDockSlotTapped(",
+            "internal fun MainActivity.applyOverlay(",
+        )
+        assertTrue(
+            "底栏「解锁」槽必须走 gate 包装 onUnlockSlotTapped()",
+            slots.contains("SessionDock.UNLOCK -> onUnlockSlotTapped()"),
+        )
         val rows = MainActivitySource.sectionIn(
             dock,
             "internal fun MainActivity.onDrawerRowTapped(",
             "internal fun MainActivity.setDockRowValue(",
         )
-        assertTrue(
-            "抽屉「远程解锁」行必须走底栏同一个 gate 包装 onUnlockSlotTapped()",
-            rows.contains("SessionDock.ROW_UNLOCK -> onUnlockSlotTapped()"),
+        assertFalse(
+            "抽屉里不许再有「远程解锁」行（与底栏同动作，NYCD-479 已删）",
+            rows.contains("SessionDock.ROW_UNLOCK ->"),
         )
         assertFalse(
-            "不许直接调 onUnlockTapped() 绕过 gate()",
-            rows.contains("SessionDock.ROW_UNLOCK -> onUnlockTapped()"),
+            "抽屉里不许直接调 onUnlockTapped() 绕过 gate()",
+            rows.contains("onUnlockTapped()"),
         )
     }
 
@@ -70,19 +81,27 @@ class UnlockEntryWiringTest {
     }
 
     @Test
-    fun drawerUnlockRowIsEnabledOnlyWhenGateIsReady() {
+    fun drawerUnlockRowIsGoneAndUnlockServiceRowStays() {
         val ui = sessionSection(
             "internal fun MainActivity.applyUnlockUi()",
             "internal fun MainActivity.onLockShareState(",
         )
-        assertTrue(
-            "抽屉「远程解锁」行必须按 gate()==READY 启用（canAttempt 不看服务状态）",
-            ui.contains("setDockRowEnabled(SessionDock.ROW_UNLOCK, gate == UnlockGate.READY)"),
+        // 2026-12-30（NYCD-479）：抽屉「远程解锁」行已删，applyUnlockUi 只刷底栏解锁槽与解锁服务行。
+        assertFalse(
+            "抽屉「远程解锁」行已删，applyUnlockUi 不许再刷 ROW_UNLOCK",
+            ui.contains("SessionDock.ROW_UNLOCK,") || ui.contains("SessionDock.ROW_UNLOCK)"),
         )
-        assertFalse(ui.contains("setDockRowEnabled(SessionDock.ROW_UNLOCK, remoteUnlock.canAttempt)"))
+        assertTrue(
+            "解锁服务行保留（启停被控端解锁服务的唯一入口）",
+            ui.contains("setDockRowValue(SessionDock.ROW_UNLOCK_SERVICE, remoteUnlock.serviceLabel())"),
+        )
+        assertTrue(
+            "解锁服务行仍按 serviceBusy 启用",
+            ui.contains("setDockRowEnabled(SessionDock.ROW_UNLOCK_SERVICE, !remoteUnlock.serviceBusy)"),
+        )
         val gateDecl = ui.indexOf("val gate = remoteUnlock.gate()")
-        val enable = ui.indexOf("setDockRowEnabled(SessionDock.ROW_UNLOCK, gate == UnlockGate.READY)")
-        assertTrue("gate 必须在启用行之前算好", gateDecl in 0 until enable)
+        val slotActive = ui.indexOf("setSlotActive(SessionDock.UNLOCK, gate == UnlockGate.READY)")
+        assertTrue("gate 必须在底栏解锁槽点亮之前算好", gateDecl in 0 until slotActive)
     }
 
     @Test

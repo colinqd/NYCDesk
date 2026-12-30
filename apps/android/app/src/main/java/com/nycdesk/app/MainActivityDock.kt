@@ -631,30 +631,42 @@ internal fun MainActivity.groupHeader(name: String): View = TextView(this).apply
  * 为什么低频动作全在这一层而不是再开一层：抽屉本身就是一级入口（底栏「更多」），
  * 进来之后一行一件事，**不再有第二个折叠层** —— 改前「展开工具条 → 更多 → 面板」那串
  * 就死在这儿。危险动作单独一行、红字红边、摆在最上面（它是要命的那一件）。
+ *
+ * 2026-12-30（用户 08:13 指示）：显示 / 输入 / 远端三组改成紧凑按钮并排（按可用宽度每行
+ * 2–3 枚，见 [CompactGridLayout] 与 [SessionDock.RowLayout]）；断开、详情、灵敏度仍是整宽行。
+ * 锁屏远端与远程解锁两行已删 —— 底栏「锁屏」「解锁」就是同一个动作，抽屉里不再重复。
  */
 internal fun MainActivity.buildMoreSheet(): LinearLayout {
     val sheet = sheetContainer("更多", "关闭更多")
     val body = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), 0, dp(12), dp(12))
+        val pad = dp(CompactDockGrid.SHEET_BODY_PADDING_DP)
+        setPadding(pad, 0, pad, dp(12))
     }
     var group = ""
+    var compactRows = ArrayList<SessionDock.Row>()
+    fun flushCompact() {
+        if (compactRows.isEmpty()) return
+        body.addView(buildCompactGrid(compactRows))
+        compactRows = ArrayList()
+    }
     for (row in SessionDock.rows()) {
         if (row.group != group) {
+            flushCompact()
             group = row.group
             body.addView(groupHeader(group))
         }
+        if (row.layout == SessionDock.RowLayout.COMPACT) {
+            compactRows.add(row)
+            continue
+        }
+        flushCompact()
         when (row.id) {
             SessionDock.ROW_SENSITIVITY -> body.addView(buildSensitivityRow())
-            SessionDock.ROW_PRIVACY_BLOCK_INPUT -> body.addView(
-                buildPrivacySwitchRow(row) { onPrivacyBlockInputToggled(it) },
-            )
-            SessionDock.ROW_PRIVACY_MUTE_LINK -> body.addView(
-                buildPrivacySwitchRow(row) { onPrivacyMuteLinkToggled(it) },
-            )
             else -> body.addView(buildDrawerRow(row))
         }
     }
+    flushCompact()
     sheet.addView(scrollBody(body), LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
     ))
@@ -663,10 +675,44 @@ internal fun MainActivity.buildMoreSheet(): LinearLayout {
 }
 
 /**
- * 抽屉里的一行：左边名字、右边当前值。整行可点，高度 [UiPalette.TOUCH_DP]。
+ * 一组紧凑行（显示 / 输入 / 远端）并排成网格：列数由量到的宽度决定（2–3 列），
+ * 行内等宽铺满、行高取本行最高的一枚。开关类两行也是网格里的普通一格（见 [buildPrivacySwitchRow]）。
+ */
+internal fun MainActivity.buildCompactGrid(rows: List<SessionDock.Row>): View {
+    val grid = CompactGridLayout(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(UiPalette.GRID_DP) }
+    }
+    for (row in rows) {
+        val tile = when (row.id) {
+            SessionDock.ROW_PRIVACY_BLOCK_INPUT -> buildPrivacySwitchRow(row) { onPrivacyBlockInputToggled(it) }
+            SessionDock.ROW_PRIVACY_MUTE_LINK -> buildPrivacySwitchRow(row) { onPrivacyMuteLinkToggled(it) }
+            else -> buildCompactButton(row)
+        }
+        grid.addView(tile)
+    }
+    return grid
+}
+
+/** 紧凑按钮：名字 12sp + 当前值 11sp 上下两行，最小高度 [UiPalette.TOUCH_DP]。 */
+internal fun MainActivity.buildCompactButton(row: SessionDock.Row): View {
+    val tile = CompactDockButton(this, row.label, withSwitch = false).apply {
+        contentDescription = row.description
+        background = barButtonBackground()
+        setOnClickListener { onDrawerRowTapped(row.id) }
+    }
+    dockRows[row.id] = tile
+    dockRowValues[row.id] = tile.value
+    return tile
+}
+
+/**
+ * 抽屉里的整宽行（断开连接 / 详情）：左边名字、右边当前值。整行可点，高度 [UiPalette.TOUCH_DP]。
  *
  * [SessionDock.Row.description] 是稳定的人话（含状态时见 [setDockRowValue]），
- * 自动化与读屏都靠它定位，不靠行号或文字猜。
+ * 自动化与读屏都靠它定位，不靠行号或文字猜。紧凑组（显示 / 输入 / 远端）走
+ * [buildCompactGrid] / [buildCompactButton]，不经过这里。
  */
 internal fun MainActivity.buildDrawerRow(row: SessionDock.Row): View {
     val container = LinearLayout(this).apply {
@@ -708,57 +754,194 @@ internal fun MainActivity.buildDrawerRow(row: SessionDock.Row): View {
     return container
 }
 
-/** 隐私屏区的开关行（NYCD-468）：名字 + 当前状态 + 系统开关；整行可点（开关自己不接监听）。 */
+/**
+ * 隐私屏区的开关格（NYCD-468；2026-12-30 紧凑化）：名字 + 状态 + 系统开关，作为网格里的一格。
+ * 整格可点（开关自己不接监听），`privacyBlockInputSwitch` / `privacyMuteLinkSwitch` 语义不变。
+ */
 internal fun MainActivity.buildPrivacySwitchRow(
     row: SessionDock.Row,
     onToggle: (Boolean) -> Unit,
 ): View {
-    val container = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), 0, dp(12), 0)
-        isClickable = true
-        isFocusable = true
+    val tile = CompactDockButton(this, row.label, withSwitch = true).apply {
         contentDescription = row.description
         background = barButtonBackground()
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
-        ).apply { topMargin = dp(UiPalette.GRID_DP) }
     }
-    container.addView(TextView(this).apply {
-        text = row.label
-        textSize = 13f
-        setTextColor(UiPalette.INK_ARGB)
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-    })
-    val status = TextView(this).apply {
-        text = ""
-        textSize = 11f
-        setTextColor(UiPalette.INK_MUTED_ARGB)
-        gravity = Gravity.END
-        setPadding(0, 0, dp(8), 0)
-    }
-    container.addView(status)
-    val toggle = android.widget.Switch(this).apply {
-        isClickable = false
-        isFocusable = false
-        isChecked = when (row.id) {
-            SessionDock.ROW_PRIVACY_BLOCK_INPUT -> remoteControl.blockInputEnabled
-            else -> sessionControl.muteLink.enabled
-        }
+    val toggle = tile.toggle
+    requireNotNull(toggle) { "开关行缺少开关：${row.id}" }
+    toggle.isChecked = when (row.id) {
+        SessionDock.ROW_PRIVACY_BLOCK_INPUT -> remoteControl.blockInputEnabled
+        else -> sessionControl.muteLink.enabled
     }
     when (row.id) {
         SessionDock.ROW_PRIVACY_BLOCK_INPUT -> privacyBlockInputSwitch = toggle
         SessionDock.ROW_PRIVACY_MUTE_LINK -> privacyMuteLinkSwitch = toggle
     }
-    container.addView(toggle)
-    dockRows[row.id] = container
-    dockRowValues[row.id] = status
-    container.setOnClickListener {
+    dockRows[row.id] = tile
+    dockRowValues[row.id] = tile.value
+    tile.setOnClickListener {
         toggle.isChecked = !toggle.isChecked
         onToggle(toggle.isChecked)
     }
-    return container
+    return tile
+}
+
+/**
+ * 抽屉里的紧凑按钮（显示 / 输入 / 远端三组）：名字 12sp + 当前值 11sp。
+ *
+ * [withSwitch] 为 true 时是开关格（禁用本地键鼠 / 隐私屏时静音被控端）：左边名字 + 状态、
+ * 右边系统开关；整格可点，开关自己不接监听（沿用 NYCD-468 的语义）。最小高度恒为
+ * [UiPalette.TOUCH_DP]，宽度由 [CompactGridLayout] 按可用宽度等分（≥48dp，见单测）。
+ */
+class CompactDockButton(
+    context: Context,
+    label: String,
+    withSwitch: Boolean,
+) : LinearLayout(context) {
+    /** 当前值：`setDockRowValue` 落字的唯一目标（与整宽行的右侧值同一口径）。 */
+    val value: TextView = TextView(context)
+
+    /** 开关格里的系统开关；普通紧凑按钮为 null。 */
+    val toggle: android.widget.Switch? = if (withSwitch) android.widget.Switch(context) else null
+
+    /** 名字行（12sp）。 */
+    val labelView: TextView = TextView(context)
+
+    init {
+        isClickable = true
+        isFocusable = true
+        minimumHeight = UiPalette.px(UiPalette.TOUCH_DP, resources.displayMetrics.density)
+        setPadding(dp(6), dp(4), dp(6), dp(4))
+        labelView.apply {
+            text = label
+            textSize = 12f
+            setTextColor(UiPalette.INK_ARGB)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        value.apply {
+            text = ""
+            textSize = 11f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            maxLines = if (withSwitch) 3 else 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        if (withSwitch) {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val textColumn = LinearLayout(context).apply {
+                orientation = VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            labelView.gravity = Gravity.START
+            labelView.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            value.gravity = Gravity.START
+            value.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) }
+            textColumn.addView(labelView)
+            textColumn.addView(value)
+            addView(textColumn)
+            toggle?.let { sw ->
+                sw.isClickable = false
+                sw.isFocusable = false
+                sw.minimumWidth = 0
+                sw.minWidth = 0
+                sw.setPadding(0, 0, 0, 0)
+                addView(sw, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    marginStart = dp(4)
+                    gravity = Gravity.CENTER_VERTICAL
+                })
+            }
+        } else {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            labelView.gravity = Gravity.CENTER
+            labelView.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            value.gravity = Gravity.CENTER
+            value.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(1) }
+            addView(labelView)
+            addView(value)
+        }
+    }
+
+    private fun dp(value: Int): Int = UiPalette.px(value, resources.displayMetrics.density)
+}
+
+/**
+ * 紧凑按钮网格：按量到的可用宽度决定每行 2–3 枚（[CompactDockGrid.columns]），
+ * 行内等宽铺满、行高取本行最高的一枚（同一行底边对齐）；行枚数由
+ * [CompactDockGrid.rowSizes] 均分（5 枚 3 列 → 3+2，4 枚 3 列 → 2+2）。
+ */
+class CompactGridLayout(context: Context) : ViewGroup(context) {
+    private val gapPx = UiPalette.px(
+        CompactDockGrid.GAP_DP, resources.displayMetrics.density,
+    )
+    private var rowSizes: List<Int> = emptyList()
+    private var rowHeights: IntArray = IntArray(0)
+    private var rowCellWidths: IntArray = IntArray(0)
+
+    override fun generateDefaultLayoutParams(): LayoutParams =
+        LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            0
+        } else {
+            MeasureSpec.getSize(widthMeasureSpec)
+        }
+        val density = resources.displayMetrics.density
+        val columns = CompactDockGrid.columns(available, density)
+        rowSizes = CompactDockGrid.rowSizes(childCount, columns)
+        rowHeights = IntArray(rowSizes.size)
+        rowCellWidths = IntArray(rowSizes.size)
+        var total = 0
+        var index = 0
+        for ((row, count) in rowSizes.withIndex()) {
+            // 最后一行只剩一枚时不拉成整宽条（否则在 320dp 小屏上又变回一行一个），按列宽对齐。
+            val span = if (count == 1 && rowSizes.size > 1) columns else count
+            val cellWidth = CompactDockGrid.cellWidth(available, span, density)
+            rowCellWidths[row] = cellWidth
+            var rowHeight = 0
+            for (i in 0 until count) {
+                val child = getChildAt(index++)
+                child.measure(
+                    MeasureSpec.makeMeasureSpec(cellWidth, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                )
+                rowHeight = maxOf(rowHeight, child.measuredHeight)
+            }
+            rowHeights[row] = rowHeight
+            total += rowHeight + if (row > 0) gapPx else 0
+        }
+        setMeasuredDimension(
+            resolveSize(available, widthMeasureSpec),
+            resolveSize(total, heightMeasureSpec),
+        )
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        var y = paddingTop
+        var index = 0
+        for ((row, count) in rowSizes.withIndex()) {
+            val cellWidth = rowCellWidths[row]
+            var x = paddingLeft
+            for (i in 0 until count) {
+                val child = getChildAt(index++)
+                child.layout(x, y, x + cellWidth, y + rowHeights[row])
+                x += cellWidth + gapPx
+            }
+            y += rowHeights[row] + gapPx
+        }
+    }
 }
 
 /** 滚轮灵敏度：读数 + 滑杆。落盘规则没变（只有 fromUser 才写），只是搬进了抽屉。 */
@@ -823,9 +1006,7 @@ internal fun MainActivity.onDrawerRowTapped(id: String) {
                 PointerMotionPlanner.Mode.Absolute
             },
         )
-        SessionDock.ROW_LOCK_SCREEN -> onLockScreenTapped()
         SessionDock.ROW_PRIVACY -> onPrivacyScreenTapped()
-        SessionDock.ROW_UNLOCK -> onUnlockSlotTapped()
         SessionDock.ROW_UNLOCK_SERVICE -> onUnlockServiceTapped()
         // 详情从底栏搬到了这里（用户 2026-12-05）：它是「看读数」，与解锁是两件事。
         SessionDock.ROW_DETAIL -> applyOverlay(overlay.tap(SessionDock.DETAIL), "row_detail")
