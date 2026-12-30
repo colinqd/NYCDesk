@@ -461,7 +461,11 @@ class MainActivity : Activity() {
     /// 状态机单独成类（`session/RemoteControlState.kt`，纯 Kotlin + JVM 单测）：这个功能
     /// 有两处「看起来对」的错法——锁屏后让用户以为断线了、隐私屏降级却报成功——都只有把
     /// 判断从点击回调里挪出来才钉得住。
-    internal val remoteControl = RemoteControlState()
+    internal val remoteControl = RemoteControlState(
+        nowMs = { SystemClock.elapsedRealtime() },
+        ackGuardMs = RemoteControlState.PRIVACY_ACK_GUARD_MS,
+        log = { line -> Log.i("NYCDESK", line) },
+    )
 
     /**
      * 远程解锁的界面状态机（`session/RemoteUnlockState.kt`，纯 Kotlin + JVM 单测）。
