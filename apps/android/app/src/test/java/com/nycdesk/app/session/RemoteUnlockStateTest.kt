@@ -17,6 +17,12 @@ class RemoteUnlockStateTest {
     private fun lockedState(): RemoteUnlockState =
         RemoteUnlockState().apply { onPeerLockState(true, seq = 1) }
 
+    /** 锁着 + 服务真值 READY：发送路径（beginAttempt）现在要求 gate()==READY。 */
+    private fun readyLockedState(): RemoteUnlockState =
+        lockedState().apply {
+            onServiceState(beginServiceQuery(), running = true, available = true, reason = "")
+        }
+
     @Test
     fun cannotAttemptBeforeLockStateIsKnown() {
         val state = RemoteUnlockState()
@@ -43,7 +49,7 @@ class RemoteUnlockStateTest {
 
     @Test
     fun attemptsAreCappedAtThreeAndEachOneIsManual() {
-        val state = lockedState()
+        val state = readyLockedState()
         repeat(RemoteUnlockState.MAX_ATTEMPTS) { index ->
             val seq = state.beginAttempt("pw$index")
             assertNotNull(seq)
@@ -65,7 +71,7 @@ class RemoteUnlockStateTest {
     fun localUnlockResetsTheBudget() {
         // 2026-12-22 现场：3 次用光之后除了本机解锁没有任何合法重置路径，按钮永久灰掉。
         // 用户在被控端本机输对密码 = 上一轮结束，机会必须还回来。
-        val state = lockedState()
+        val state = readyLockedState()
         repeat(3) {
             val seq = state.beginAttempt("pw")!!
             state.noteAttemptSent(seq)
@@ -81,7 +87,7 @@ class RemoteUnlockStateTest {
 
     @Test
     fun exhaustedBudgetComesBackAfterTheWindow() {
-        val state = lockedState()
+        val state = readyLockedState()
         repeat(3) { index ->
             val seq = state.beginAttempt("pw$index")!!
             state.noteAttemptSent(seq, nowMs = 1000L)
@@ -113,7 +119,7 @@ class RemoteUnlockStateTest {
 
     @Test
     fun newLockSessionResetsTheBudget() {
-        val state = lockedState()
+        val state = readyLockedState()
         repeat(3) {
             val seq = state.beginAttempt("pw")!!
             state.noteAttemptSent(seq)
@@ -129,7 +135,7 @@ class RemoteUnlockStateTest {
 
     @Test
     fun successMarksUnlockedAndClearsPending() {
-        val state = lockedState()
+        val state = readyLockedState()
         val seq = state.beginAttempt("pw")!!
         state.noteAttemptSent(seq)
         assertTrue(state.onAck(seq, ok = true, errorCode = "", message = ""))
@@ -142,7 +148,7 @@ class RemoteUnlockStateTest {
 
     @Test
     fun lateAckIsIgnored() {
-        val state = lockedState()
+        val state = readyLockedState()
         val seq = state.beginAttempt("pw")!!
         state.noteAttemptSent(seq)
         state.onAck(seq, ok = false, errorCode = RemoteUnlockState.ERROR_WRONG_PASSWORD, message = "")
@@ -171,7 +177,7 @@ class RemoteUnlockStateTest {
 
     @Test
     fun timeoutIsAFailureNotASuccess() {
-        val state = lockedState()
+        val state = readyLockedState()
         val seq = state.beginAttempt("pw")!!
         state.noteAttemptSent(seq)
         assertTrue(state.onTimeout(seq))
@@ -182,7 +188,7 @@ class RemoteUnlockStateTest {
 
     @Test
     fun sendFailureDoesNotConsumeAnAttempt() {
-        val state = lockedState()
+        val state = readyLockedState()
         val seq = state.beginAttempt("pw")!!
         // 发送抛异常 = 口令根本没出去；罚它一次机会等于让链路故障背账户锁定的锅。
         assertTrue(state.onSendFailed(seq, "IOException"))
@@ -302,6 +308,41 @@ class RemoteUnlockStateTest {
         // 同一个 seq 的重传仍要丢掉（宿主 500ms 轮询兜底会重复报同一个值）。
         assertFalse(state.onPeerLockState(false, seq = 1))
         assertEquals(true, state.peerLocked)
+    }
+
+    /**
+     * NYCD-474 F2：服务状态未知或「运行中但无交互会话」时，抽屉行曾绕过底栏的 gate 包装
+     * 直接进 onUnlockTapped()，canAttempt 又只看锁屏与次数 —— 于是弹框/自动发送并扣一次机会。
+     * 状态机这一层同样 fail-closed：gate() 不是 READY 就不分配 seq（= 不发包、不消耗次数）。
+     */
+    @Test
+    fun beginAttemptRefusesWhenServiceIsNotReady() {
+        val unknown = lockedState()
+        assertEquals(UnlockGate.SERVICE_UNKNOWN, unknown.gate())
+        assertNull("服务状态未知时不许发口令", unknown.beginAttempt("pw"))
+        assertEquals("不分配 seq 就不消耗机会", 0, unknown.attemptsUsed)
+        assertNull(unknown.pendingSeq)
+
+        val noSession = lockedState()
+        noSession.onServiceState(
+            noSession.beginServiceQuery(),
+            running = true,
+            available = false,
+            reason = "无交互会话",
+        )
+        assertEquals(UnlockGate.NO_INTERACTIVE_SESSION, noSession.gate())
+        assertNull("服务在跑但没人登录时不许发口令", noSession.beginAttempt("pw"))
+        assertEquals(0, noSession.attemptsUsed)
+        assertNull(noSession.pendingSeq)
+
+        val stopped = lockedState()
+        stopped.onServiceState(stopped.beginServiceQuery(), running = false, available = false, reason = "已停止")
+        assertEquals(UnlockGate.SERVICE_STOPPED, stopped.gate())
+        assertNull("服务已停止时不许发口令", stopped.beginAttempt("pw"))
+        assertEquals(0, stopped.attemptsUsed)
+
+        // 反证：真值 READY 时照常分配 seq。
+        assertNotNull(readyLockedState().beginAttempt("pw"))
     }
 
     @Test
