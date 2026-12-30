@@ -99,30 +99,16 @@ class KeyboardComposer {
     }
 
     /**
-     * 把整段文本按 [TEXT_FRAME_MAX_UNITS] 切成多块：只有第一块保留原 replace_len
-     * （回改只对已注入文本的末尾生效一次），后续块一律纯追加；段界不切 UTF-16 代理对。
+     * 把整段文本按 [TEXT_FRAME_MAX_UNITS] 切成多块：分帧规则在 [TextDiffPlanner.textActions]
+     * （直连粘贴分帧共用同一份，只有第一块保留 replace_len、段界不切代理对）。
      */
     private fun textChunks(start: Int, text: String, replaceLen: Int): List<Chunk> {
-        if (text.length <= TEXT_FRAME_MAX_UNITS) {
-            return listOf(Chunk(start, text.length, listOf(TextDiffPlanner.Action.Text(text, replaceLen))))
+        var offset = start
+        return TextDiffPlanner.textActions(text, replaceLen).map { action ->
+            val chunk = Chunk(offset, action.text.length, listOf(action))
+            offset += action.text.length
+            chunk
         }
-        val chunks = ArrayList<Chunk>()
-        var begin = 0
-        var first = true
-        while (begin < text.length) {
-            var end = minOf(begin + TEXT_FRAME_MAX_UNITS, text.length)
-            if (end < text.length && Character.isHighSurrogate(text[end - 1])) end -= 1
-            val part = text.substring(begin, end)
-            chunks.add(
-                Chunk(
-                    start + begin, part.length,
-                    listOf(TextDiffPlanner.Action.Text(part, if (first) replaceLen else 0)),
-                ),
-            )
-            first = false
-            begin = end
-        }
-        return chunks
     }
 
     /**

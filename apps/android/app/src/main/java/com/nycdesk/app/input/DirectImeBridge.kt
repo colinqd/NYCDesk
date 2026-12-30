@@ -35,11 +35,28 @@ class DirectImeBridge {
      *
      * 组词区间非法（越界 / 起点不在文内）时当作没有组词：某些 IME 会留下脏区间，
      * 静默吞掉它等于丢字。区间里的字不发 —— committed 里根本没有它。
+     *
+     * [lockedModifiers] 是调用方在 UI 线程取的粘滞修饰键扫描码快照（[ModifierState] 只在
+     * UI 线程改）：ASCII 击键按它展开成组合键，文本通道带不了修饰键保持现状。
+     *
+     * 文本动作在返回前按宿主单帧上限分块（[TextDiffPlanner.textActions]）：长中文粘贴不再
+     * 整段丢在宿主 4096 码元的 `kMaxCodeUnits` 上。
      */
-    fun plan(text: String, composingStart: Int, composingEnd: Int): Plan {
+    fun plan(
+        text: String,
+        composingStart: Int,
+        composingEnd: Int,
+        lockedModifiers: Set<Int> = emptySet(),
+    ): Plan {
         val valid = composingStart >= 0 && composingEnd <= text.length && composingStart < composingEnd
         val committed = if (valid) text.removeRange(composingStart, composingEnd) else text
-        return Plan(TextDiffPlanner.plan(sent, committed), committed)
+        val actions = TextDiffPlanner.plan(sent, committed, lockedModifiers).flatMap { action ->
+            when (action) {
+                is TextDiffPlanner.Action.Key -> listOf(action)
+                is TextDiffPlanner.Action.Text -> TextDiffPlanner.textActions(action.text, action.replaceLen)
+            }
+        }
+        return Plan(actions, committed)
     }
 
     /** 差分里的动作全部发成功：基准推进到 [committed]。 */

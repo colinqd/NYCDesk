@@ -170,6 +170,13 @@ class MainActivity : Activity() {
     internal val dockSlotLabels = LinkedHashMap<String, TextView>()
     internal val dockSlotIcons = LinkedHashMap<String, ImageView>()
 
+    /// 第二行快捷动作（5 枚，与「更多」抽屉同一分发）：整行可折叠，默认展开，状态记在 prefs。
+    internal var dockQuickExpanded = true
+    internal var dockQuickRow: LinearLayout? = null
+    internal var dockCollapse: TextView? = null
+    internal val dockQuickTiles = LinkedHashMap<String, View>()
+    internal val dockQuickValues = LinkedHashMap<String, TextView>()
+
     /// 底栏在屏幕上的位置（归一化，与鼠标面板同一套 [ToolbarAnchor]）与「正在拖」标志。
     ///
     /// 用户 2026-12-05 的原话是「1页面的菜单栏应该可以随意拖动」。存归一化而不是像素的理由
@@ -450,7 +457,11 @@ class MainActivity : Activity() {
     internal var launchSnapPending = false
 
     /// 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）。落盘，滑杆在「更多」抽屉的最后一行。
-    internal var wheelSensitivity: Float = TouchGestureTracker.DEFAULT_WHEEL_SENSITIVITY
+    internal var wheelSensitivity: Float = WheelFeel.DEFAULT_WHEEL_SENSITIVITY
+
+    /// 半透明滚轮条（NYCD-485）：贴右缘中段，上下拖动滚动、点上下半各一格；默认开，跨会话记住。
+    internal var wheelBar: WheelBarView? = null
+    internal var wheelBarEnabled: Boolean = true
 
     /// 灵敏度那一行的读数与滑杆（只在「更多」展开时可见）。
     internal lateinit var sensitivityLabel: TextView
@@ -1326,8 +1337,8 @@ class MainActivity : Activity() {
                 // 最后一处位置在 runnable 里逐帧重算（见 edgePanRunnable 的说明）。
                 lastTrackX = x
                 lastTrackY = y
-                // 边缘跟随是鼠标模式放大态的唯一可达性手段（双指恒滚轮，没有别的手势能挪视口）；
-                // 导航模式单指/双指都能直接平移，硬推会和手指抢。
+                // 边缘跟随是放大态把视口推到边角的补充手段（双指只做本端缩放/平移）；
+                // 单指在边缘带里持续顶出去时逐帧推画面，离开带子/抬手即停。
                 edgePanPush = edgePushAt(x, y)
                 if (edgePanPush.active) scheduleEdgePan()
                 if (inputMode == PointerMotionPlanner.Mode.Absolute) {
@@ -1353,16 +1364,17 @@ class MainActivity : Activity() {
             }
 
             // ③ 双指平移视口：纯本端，一个包都不发。放大后才有效（1x 时
-            //    `RemoteViewport.applyPan` 自己返回 false，那时双指拖动走滚轮）。
+            //    `RemoteViewport.applyPan` 自己返回 false，双指拖动无效果、也不发包）。
             pad.onPan = { dx, dy ->
-                noteLocalTransform("pan")
                 val moved = viewport.applyPan(
                     pad.width.toDouble(), pad.height.toDouble(),
                     dx.toDouble(), dy.toDouble(),
                     RemoteViewport.MAX_OVERSCROLL_DP * density,
                 )
                 // 几何变了，绝对落点的换算基准也就变了：余量与去重基准必须一起作废。
+                // 1x 时 applyPan 返回 false（双指拖动无效果），不记本地变换、不发任何包。
                 if (moved) {
+                    noteLocalTransform("pan")
                     planner.reset()
                     refreshGeometry()
                 }
@@ -1390,7 +1402,7 @@ class MainActivity : Activity() {
             pad.onButton = { button, x, y, down, fromDoubleTap ->
                 lastPoint = NormalizedPoint(x, y)
                 // 按键帧单独留痕：真机验收要按 host 日志数 down/up 的配对，
-                // 而「谁发的这一帧」（手势 / 四指轻触 / 锁存）只有这一侧说得清。
+                // 而「谁发的这一帧」（手势 / 锁存）只有这一侧说得清。
                 Log.i(
                     "NYCDESK",
                     "gesture_out=button button=" + button + " down=" + down +
@@ -1426,9 +1438,8 @@ class MainActivity : Activity() {
                 }
             }
 
-            // 滚轮两条轴共用一条发送路径（协议里是两个字段，管道完全一样）。
-            pad.onWheel = wheelHandler(horizontal = false)
-            pad.onHWheel = wheelHandler(horizontal = true)
+            // 滚轮不再走输入面/双指：半透明滚轮条（buildWheelBar）与鼠标面板 ▲/▼
+            // 共用 verticalWheel（= wheelHandler(horizontal = false)），协议字段与日志口径不变。
 
             // 直连模式下点画面 = 焦点探测 + 弹键盘：先点后打（字落在最后点中的窗口）。
             // 只挂在单击这一条路上 —— 拖动、长按右键、锁存拖动都不弹键盘。
@@ -1710,6 +1721,8 @@ class MainActivity : Activity() {
             // 底栏在横竖屏之间换边（竖屏贴底 / 横屏贴右）：这一下会把槽位重排一次。
             placeSheet()
             placeMousePanel()
+            // 滚轮条贴右缘中段：转屏/尺寸变化后按新 stage 重算位置。
+            placeWheelBar()
         }
     }
 
@@ -1744,6 +1757,7 @@ class MainActivity : Activity() {
         // 网络恢复监听随前台生命周期注销：后台的网络恢复交给回前台那条路。
         unregisterNetworkReconnectWatch()
         releaseMouseButtons("background")
+        wheelBar?.stopInertia()
         applyEffects(lifecycle.appBackgrounded())
         super.onStop()
     }

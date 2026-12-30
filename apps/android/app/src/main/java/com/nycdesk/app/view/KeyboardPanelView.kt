@@ -21,6 +21,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -704,40 +705,97 @@ private fun entryRow(
 }
 
 /**
- * 直连模式的修饰键条：Ctrl/Win/Alt/Shift 四颗粘滞键固定成一条（C 融合第二步）。
+ * 直连模式的常驻键条（C 融合第二步 + NYCD-484）：粘滞修饰键 Ctrl/Win/Alt/Shift + 常用特殊键
+ * Esc/Tab/←↑↓→/Home/End/PgUp/PgDn/Del，外加「键位」展开区（F1–F12、Ins、⏎、⌫、Space）。
  *
  * 系统键盘弹着的时候它也必须够得着：贴在底栏上面 —— adjustResize 把 stage 压矮后，
- * 底栏与这一条都悬在输入法上沿（Win 组合这类 IME 发不出的键全靠它）。键位表、外观、
- * 锁存高亮全部复用面板那一套：这里没有第二份键位定义，直连与缓冲锁的是同一份
+ * 底栏与这一条都悬在输入法上沿（Win 组合、Esc/方向这类 IME 发不出的键全靠它）。键位表、
+ * 外观、锁存高亮全部复用面板那一套：这里没有第二份键位定义，直连与缓冲锁的是同一份
  * [com.nycdesk.app.input.ModifierState]。
+ *
+ * 两条硬约束：
+ *  * **不许抢走隐形输入框焦点 / 收起系统 IME**：整条 [FOCUS_BLOCK_DESCENDANTS] 且每颗按钮
+ *    `isFocusable = false`，点键条后焦点仍留在落点上；
+ *  * **竖屏 360dp 不压画面**：主行（15 颗常驻键 + 直连 + 键位）放进横滑条，收起时只有一行
+ *    [UiPalette.CONTROL_DP]；展开区默认 GONE，用完可收起。
  */
 class ModifierBarView(context: Context) : LinearLayout(context) {
 
-    /** 用户按了一颗粘滞修饰键（宿主转给 [com.nycdesk.app.input.ModifierState]）。 */
+    /** 用户按了一颗键：锁存键（[KeyboardPad.Key.toggle]）与特殊键都从这一条走。 */
     var onKey: ((KeyboardPad.Key) -> Unit)? = null
 
     /** 用户点了「直连」标签：切回缓冲面板（模式开关的另一头，见 KeyboardPanelView 头部的「直连」）。 */
     var onSwitchBack: (() -> Unit)? = null
 
-    /** 四颗键的按钮（id → 控件），测试与自动化按 id 定位。 */
+    /** 四颗粘滞修饰键的按钮（id → 控件），测试与自动化按 id 定位。 */
     val buttons = LinkedHashMap<String, TextView>()
 
+    /** 特殊键与「键位」展开区的按钮（id → 控件）：Esc/Tab/方向/Home/End/PgUp/PgDn/Del/Ins/⏎/⌫/Space/F1–F12。 */
+    val specialButtons = LinkedHashMap<String, TextView>()
+
+    private val moreBox: LinearLayout
+    private val moreToggle: TextView
+
     init {
-        orientation = HORIZONTAL
-        contentDescription = "直连输入修饰键条"
+        orientation = VERTICAL
+        contentDescription = "直连输入键条"
         background = panelSurface(context)
         setPadding(dp(context, KeyboardPad.PAD_DP), dp(context, KeyboardPad.GAP_DP), dp(context, KeyboardPad.PAD_DP), dp(context, KeyboardPad.GAP_DP))
+        // 点键条不许抢走隐形输入框的焦点、不许收起系统 IME：整条及其子孙都不可获焦。
+        isFocusable = false
+        isFocusableInTouchMode = false
+        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = false
+        }
         // 标签兼状态与开关：直连开着它就在，点一下回缓冲面板（与面板头部的「直连」互为一对）。
-        addView(smallButton(context, "直连", "回到缓冲模式面板（暂存+发送）") { onSwitchBack?.invoke() })
+        row.addView(barTextButton(context, "直连", "回到缓冲模式面板（暂存+发送）") { onSwitchBack?.invoke() })
         for (id in BAR_KEY_IDS) {
             val key = KeyboardPad.SPECIAL_KEYS.first { it.id == id }
-            val button = padKeyButton(context, key, dp(context, KeyboardPad.GAP_DP)) { onKey?.invoke(it) }
-            // 条上不跨列：四颗均分一行（键位表里的 span 是面板 8 列网格的口径）。
-            (button.layoutParams as LinearLayout.LayoutParams).weight = 1f
+            val button = barKeyButton(context, key) { onKey?.invoke(it) }
             buttons[key.id] = button
-            addView(button)
+            row.addView(button)
         }
+        for (id in BAR_SPECIAL_KEY_IDS) {
+            val key = KeyboardPad.SPECIAL_KEYS.first { it.id == id }
+            val button = barKeyButton(context, key) { onKey?.invoke(it) }
+            specialButtons[key.id] = button
+            row.addView(button)
+        }
+        moreToggle = barTextButton(context, "键位 ▾", "展开更多键位：F1–F12、Ins、回车、退格、空格") { toggleMore() }
+        row.addView(moreToggle)
+        addView(
+            HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                addView(row)
+            },
+        )
+        moreBox = LinearLayout(context).apply {
+            orientation = VERTICAL
+            visibility = GONE
+            isFocusable = false
+            addView(moreRow(BAR_MORE_KEY_IDS))
+            for (functionRow in KeyboardPad.rows(KeyboardPad.FUNCTION_KEYS, KeyboardPad.FUNCTION_COLUMNS)) {
+                addView(moreRow(functionRow.map { it.id }))
+            }
+        }
+        addView(moreBox)
     }
+
+    /** 展开/收起「键位」区（F1–F12、Ins、⏎、⌫、Space）：默认收起，不占画面。 */
+    fun toggleMore() {
+        val show = moreBox.visibility != VISIBLE
+        moreBox.visibility = if (show) VISIBLE else GONE
+        moreToggle.text = if (show) "收起键位 ▴" else "键位 ▾"
+        moreToggle.contentDescription = if (show) "收起更多键位" else "展开更多键位：F1–F12、Ins、回车、退格、空格"
+    }
+
+    fun moreShown(): Boolean = moreBox.visibility == VISIBLE
 
     /** 锁存高亮：与面板同一份投影（宿主一个状态喂两处）。 */
     fun refreshLatches(locked: Set<Int>) {
@@ -747,8 +805,74 @@ class ModifierBarView(context: Context) : LinearLayout(context) {
         }
     }
 
+    /** 展开区的一行：按 id 从键位表取键，均分铺满一行（不跨列：span 是面板 8 列网格的口径）。 */
+    private fun moreRow(ids: List<String>): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            isFocusable = false
+            setPadding(0, dp(context, KeyboardPad.GAP_DP), 0, 0)
+            for ((index, id) in ids.withIndex()) {
+                val gap = if (index == ids.lastIndex) 0 else dp(context, KeyboardPad.GAP_DP)
+                val button = padKeyButton(context, barKey(id), gap) { onKey?.invoke(it) }
+                (button.layoutParams as LinearLayout.LayoutParams).apply {
+                    width = 0
+                    weight = 1f
+                }
+                disableFocus(button)
+                specialButtons[id] = button
+                addView(button)
+            }
+        }
+
     companion object {
-        /** 条上的键（顺序即屏上顺序）：Ctrl/Win/Alt/Shift。 */
+        /** 条上的粘滞修饰键（顺序即屏上顺序）：Ctrl/Win/Alt/Shift。 */
         val BAR_KEY_IDS = listOf("ctrl", "win", "alt", "shift")
+
+        /** 常驻特殊键（顺序即屏上顺序）：Esc/Tab/方向/Home/End/PgUp/PgDn/Del。 */
+        val BAR_SPECIAL_KEY_IDS = listOf(
+            "esc", "tab", "left", "up", "down", "right", "home", "end", "pgup", "pgdn", "del",
+        )
+
+        /** 「键位」展开区里的非功能键：Ins/退格/回车/空格（F1–F12 由 [KeyboardPad.FUNCTION_KEYS] 推）。 */
+        val BAR_MORE_KEY_IDS = listOf("ins", "backspace", "enter", "space")
+
+        /** 横滑主行里一颗键的宽度（dp）：Home/PgUp 这类 4 字母标签在大字号下也放得下。 */
+        const val BAR_KEY_WIDTH_DP = 44
     }
+}
+
+/** 键位表里按 id 找一颗键（特殊键在 [KeyboardPad.SPECIAL_KEYS]，F1–F12 在 [KeyboardPad.FUNCTION_KEYS]）。 */
+private fun barKey(id: String): KeyboardPad.Key =
+    KeyboardPad.SPECIAL_KEYS.firstOrNull { it.id == id }
+        ?: KeyboardPad.FUNCTION_KEYS.first { it.id == id }
+
+/** 键条按钮一律不可获焦：触屏模式点一下若能把焦点搬走，系统 IME 会跟着收起。 */
+private fun disableFocus(button: TextView) {
+    button.isFocusable = false
+    button.isFocusableInTouchMode = false
+}
+
+/** 横滑主行里的一颗固定宽度键（weight 在 ScrollView 里没有意义）。 */
+private fun barKeyButton(
+    context: Context,
+    key: KeyboardPad.Key,
+    onClick: (KeyboardPad.Key) -> Unit,
+): TextView = padKeyButton(context, key, dp(context, KeyboardPad.GAP_DP), onClick).apply {
+    layoutParams = LinearLayout.LayoutParams(
+        dp(context, ModifierBarView.BAR_KEY_WIDTH_DP), dp(context, UiPalette.CONTROL_DP),
+    ).apply { marginEnd = dp(context, KeyboardPad.GAP_DP) }
+    disableFocus(this)
+}
+
+/** 键条上的文字按钮（「直连」标签与「键位」开关）：外观复用面板的小按钮，但不可获焦。 */
+private fun barTextButton(
+    context: Context,
+    label: String,
+    description: String,
+    onClick: () -> Unit,
+): TextView = smallButton(context, label, description, onClick).apply {
+    layoutParams = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(context, UiPalette.CONTROL_DP),
+    ).apply { marginEnd = dp(context, KeyboardPad.GAP_DP) }
+    disableFocus(this)
 }

@@ -163,12 +163,15 @@ internal const val KEY_MOUSE_PANEL_ANCHOR = "mouse_panel_anchor"
 /// 键盘面板的位置（COL-265，同一套归一化格式）。「复位」把它写回默认值。
 internal const val KEY_KEYBOARD_PANEL_ANCHOR = "keyboard_panel_anchor"
 
-/// 键盘输入模式（C 融合第二步）：false = 缓冲面板（默认），true = 直连（系统键盘直发）。
+/// 键盘输入模式（C 融合第二步）：true = 直连（默认，系统键盘直发），false = 缓冲面板（用户显式切回时记住）。
 internal const val KEY_KEYBOARD_DIRECT = "keyboard_direct"
 
 /// 底栏的位置（归一化）。默认右下角 = 改前「贴底 / 贴右」的同一个位置，
 /// 所以老用户升级后看到的还是那条贴着边缘的底栏，只是现在可以拖走（用户 2026-12-05）。
 internal const val KEY_DOCK_ANCHOR = "dock_anchor"
+
+/// 底栏第二行快捷动作是否展开（默认展开；用户 2026-12-30 拍板可折叠，状态记在 prefs）。
+internal const val KEY_DOCK_QUICK_EXPANDED = "dock_quick_expanded"
 
 internal val DOCK_ANCHOR_DEFAULT = ToolbarAnchor(1.0, 1.0)
 

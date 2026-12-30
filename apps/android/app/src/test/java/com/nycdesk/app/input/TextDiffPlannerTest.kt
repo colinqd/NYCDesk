@@ -176,6 +176,21 @@ class TextDiffPlannerTest {
     }
 
     @Test
+    fun `文本分帧只让首块保留 replaceLen 且不拆代理对`() {
+        val parts = TextDiffPlanner.textActions("你好".repeat(300), replaceLen = 5)
+        assertEquals("只有首块保留回改长度，后续纯追加", listOf(5, 0, 0), parts.map { it.replaceLen })
+        assertEquals(600, parts.sumOf { it.text.length })
+        val astral = String(Character.toChars(0x10000))
+        val surrogate = TextDiffPlanner.textActions("a" + astral.repeat(300), replaceLen = 2)
+        assertEquals(listOf(2, 0, 0), surrogate.map { it.replaceLen })
+        for (part in surrogate.dropLast(1)) {
+            assertFalse("帧尾不得停在孤立高代理上", Character.isHighSurrogate(part.text.last()))
+        }
+        assertEquals("a" + astral.repeat(300), surrogate.joinToString("") { it.text })
+        assertEquals(listOf("text:短:3"), texts(TextDiffPlanner.textActions("短", 3)))
+    }
+
+    @Test
     fun `公共前缀长度计算正确`() {
         assertEquals(2, TextDiffPlanner.commonPrefixLength("abcd", "abXY"))
         assertEquals(0, TextDiffPlanner.commonPrefixLength("abc", "xyz"))
