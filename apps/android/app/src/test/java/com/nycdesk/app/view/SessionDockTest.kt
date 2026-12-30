@@ -252,15 +252,23 @@ class SessionDockTest {
         assertEquals("第二行固定 5 枚", 5, actions.size)
         assertEquals("QUICK_MAX 是第二行上限", 5, SessionDock.QUICK_MAX)
         assertEquals(
-            "顺序固定：适应屏幕 / 旋转方向 / 隐私屏 / 按住左键 / 指针模式",
+            "顺序固定：适应屏幕 / 旋转方向 / 隐私屏 / 按住左键 / 按住中键",
             listOf(
                 SessionDock.ROW_FIT,
                 SessionDock.ROW_ROTATE,
                 SessionDock.ROW_PRIVACY,
                 SessionDock.ROW_LATCH_LEFT,
-                SessionDock.ROW_MODE,
+                SessionDock.ROW_LATCH_MIDDLE,
             ),
             actions.map { it.id },
+        )
+        assertFalse(
+            "指针模式不许再进第二行（NYCD-488：一点即静默改输入语义、易误触）",
+            actions.any { it.id == SessionDock.ROW_MODE },
+        )
+        assertTrue(
+            "指针模式仍留在抽屉行里（主动去切时才用）",
+            SessionDock.rows().any { it.id == SessionDock.ROW_MODE },
         )
         assertEquals(SessionDock.QUICK_IDS, actions.map { it.id })
         val slotIds = slots().map { it.id }
@@ -287,53 +295,59 @@ class SessionDockTest {
     }
 
     @Test
-    fun `有状态快捷动作的高亮只由状态机推——隐私屏、按住左键、指针模式`() {
+    fun `有状态快捷动作的高亮只由状态机推——隐私屏、按住左键、按住中键`() {
         assertFalse(
             "隐私屏关不高亮",
             SessionDock.quickActionActive(
-                SessionDock.ROW_PRIVACY, privacyOn = false, leftLatched = false, touchpad = false,
+                SessionDock.ROW_PRIVACY, privacyOn = false, leftLatched = false, middleLatched = false,
             ),
         )
         assertTrue(
             "隐私屏开高亮",
             SessionDock.quickActionActive(
-                SessionDock.ROW_PRIVACY, privacyOn = true, leftLatched = false, touchpad = false,
+                SessionDock.ROW_PRIVACY, privacyOn = true, leftLatched = false, middleLatched = false,
             ),
         )
         assertTrue(
             "左键锁存高亮",
             SessionDock.quickActionActive(
-                SessionDock.ROW_LATCH_LEFT, privacyOn = false, leftLatched = true, touchpad = false,
+                SessionDock.ROW_LATCH_LEFT, privacyOn = false, leftLatched = true, middleLatched = false,
             ),
         )
         assertFalse(
             "左键松开不高亮",
             SessionDock.quickActionActive(
-                SessionDock.ROW_LATCH_LEFT, privacyOn = false, leftLatched = false, touchpad = true,
+                SessionDock.ROW_LATCH_LEFT, privacyOn = false, leftLatched = false, middleLatched = true,
             ),
         )
         assertTrue(
-            "触摸板模式高亮",
+            "中键锁存高亮",
             SessionDock.quickActionActive(
-                SessionDock.ROW_MODE, privacyOn = false, leftLatched = false, touchpad = true,
+                SessionDock.ROW_LATCH_MIDDLE, privacyOn = false, leftLatched = false, middleLatched = true,
             ),
         )
         assertFalse(
-            "绝对定位不高亮",
+            "中键松开不高亮",
             SessionDock.quickActionActive(
-                SessionDock.ROW_MODE, privacyOn = true, leftLatched = true, touchpad = false,
+                SessionDock.ROW_LATCH_MIDDLE, privacyOn = true, leftLatched = true, middleLatched = false,
+            ),
+        )
+        assertFalse(
+            "指针模式不再是快捷动作，不参与高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_MODE, privacyOn = true, leftLatched = true, middleLatched = true,
             ),
         )
         assertFalse(
             "适应屏幕不靠高亮",
             SessionDock.quickActionActive(
-                SessionDock.ROW_FIT, privacyOn = true, leftLatched = true, touchpad = true,
+                SessionDock.ROW_FIT, privacyOn = true, leftLatched = true, middleLatched = true,
             ),
         )
         assertFalse(
             "旋转方向不靠高亮",
             SessionDock.quickActionActive(
-                SessionDock.ROW_ROTATE, privacyOn = true, leftLatched = true, touchpad = true,
+                SessionDock.ROW_ROTATE, privacyOn = true, leftLatched = true, middleLatched = true,
             ),
         )
     }

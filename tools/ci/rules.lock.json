@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "6207be7fff40382e",
-          "value": 32655,
-          "why": "NYCD-487: 合入 #264–#266 后刷新 integration dup 基线（dup=29878，total 2169456→2176967，cap 32542→32655，files 1490→1500，input_digest 更新）"
+          "digest": "cc5bb111527f7582",
+          "value": 32669,
+          "why": "NYCD-489: 合入 #269（NYCD-488）后刷新 integration dup 基线（dup=29878，total 2176967→2177944，cap 32655→32669，files 1500，input_digest 2c3467441ab9→173064338c5f）"
         },
         "abs_headroom": {
-          "digest": "5a48eed290f62c93",
-          "value": 2777,
-          "why": "NYCD-487: 合入 #264–#266 后刷新 integration dup 基线（dup=29878，total 2169456→2176967，cap 32542→32655，files 1490→1500，input_digest 更新）"
+          "digest": "6bcc05d40b175299",
+          "value": 2791,
+          "why": "NYCD-489: 合入 #269（NYCD-488）后刷新 integration dup 基线（dup=29878，total 2176967→2177944，cap 32655→32669，files 1500，input_digest 2c3467441ab9→173064338c5f）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "d04087c19d6668c1",
-          "value": "2c3467441ab9e44b6d10afe815850f7d9bdf396b9e985f70b8df29c018a59b17",
-          "why": "NYCD-487: 合入 #264–#266 后刷新 integration dup 基线（dup=29878，total 2169456→2176967，cap 32542→32655，files 1490→1500，input_digest 更新）"
+          "digest": "775803ab92b5f233",
+          "value": "173064338c5ffab81527931d4c42dde48eb4c913ae0d06e982bf5f4e2cafa413",
+          "why": "NYCD-489: 合入 #269（NYCD-488）后刷新 integration dup 基线（dup=29878，total 2176967→2177944，cap 32655→32669，files 1500，input_digest 2c3467441ab9→173064338c5f）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "9f91c73b304b6706",
-          "value": 2176967,
-          "why": "NYCD-487: 合入 #264–#266 后刷新 integration dup 基线（dup=29878，total 2169456→2176967，cap 32542→32655，files 1490→1500，input_digest 更新）"
+          "digest": "81b95952aacfebe3",
+          "value": 2177944,
+          "why": "NYCD-489: 合入 #269（NYCD-488）后刷新 integration dup 基线（dup=29878，total 2176967→2177944，cap 32655→32669，files 1500，input_digest 2c3467441ab9→173064338c5f）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
