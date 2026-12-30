@@ -6,6 +6,8 @@
 #include <deque>
 #include <utility>
 
+#include "nycdesk/common/zeroize.hpp"
+
 namespace nycdesk {
 namespace transport {
 namespace {
@@ -56,32 +58,13 @@ class MessageChannel final : public Channel {
     }
   }
 
-  Status SendMessage(ByteSpan payload) override {
-    std::lock_guard<std::mutex> lock(mu_);
-    if (closed_) {
-      return Status::InvalidArgument;
-    }
-    // 空载荷会被对端当成心跳吞掉 —— 那就成了"消息发出去了但对端永远收不到"，
-    // 必须在这里拒收，而不是让它静默消失。
-    if (IsEmpty(payload)) {
-      return Status::InvalidArgument;
-    }
-    if (payload.size > static_cast<std::size_t>(config_.max_message_bytes)) {
-      return Status::InvalidArgument;
-    }
-    const std::size_t queued = tx_buf_.size() - tx_offset_;
-    if (queued + kFrameHeaderBytes + payload.size > config_.send_queue_limit_bytes) {
-      ++stats_.send_rejected;
-      return Status::Busy;
-    }
-    Status status = AppendFrame(payload, &tx_buf_);
-    if (!IsOk(status)) {
-      return status;
-    }
-    // 记下这条消息在缓冲里的结束位置：写只写了一部分时，只有"整条都出去了"才算发出去
-    // （见 FlushLocked 里对 messages_sent 的说明）。
-    msg_ends_.push_back(tx_buf_.size());
-    return Status::Ok;
+  Status SendMessage(ByteSpan payload) override { return EnqueueFrame(payload, false); }
+
+  Status SendSensitiveMessage(ByteSpan payload) override { return EnqueueFrame(payload, true); }
+
+  ~MessageChannel() override {
+    // 没走 Close 就被销毁（异常/早退路径）：先把缓冲里没写出的敏感字节清零，再释放堆块。
+    WipePendingSensitiveLocked();
   }
 
   Status PollMessage(std::vector<std::uint8_t>* out) override {
@@ -158,6 +141,9 @@ class MessageChannel final : public Channel {
         // （channel_heartbeat_sent_after_interval 先红过一次）。
         // 不记进 msg_ends_：那是业务消息的边界表，记进去会让 messages_sent 把心跳
         // 也数成一条消息（故障时观测数字虚高）。
+        if (!sensitive_ranges_.empty()) {
+          EnsureTxCapacityLocked(tx_buf_.size() + kFrameHeaderBytes);
+        }
         std::uint8_t header[kFrameHeaderBytes] = {0, 0, 0, 0};
         tx_buf_.insert(tx_buf_.end(), header, header + sizeof(header));
         last_tx_ms_ = now_ms;
@@ -216,6 +202,7 @@ class MessageChannel final : public Channel {
       socket_.reset();
     }
     reader_.Reset();
+    WipePendingSensitiveLocked();
     tx_buf_.clear();
     msg_ends_.clear();
     tx_offset_ = 0;
@@ -225,6 +212,92 @@ class MessageChannel final : public Channel {
   }
 
  private:
+  // 入队一条消息（内部加锁）：sensitive=true 时把这一帧在 tx_buf_ 里的区间登记下来，
+  // 由 FlushLocked/Close/断链/析构负责清零（见 channel.hpp 的 SendSensitiveMessage）。
+  Status EnqueueFrame(ByteSpan payload, bool sensitive) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (closed_) {
+      return Status::InvalidArgument;
+    }
+    // 空载荷会被对端当成心跳吞掉 —— 那就成了"消息发出去了但对端永远收不到"，
+    // 必须在这里拒收，而不是让它静默消失。
+    if (IsEmpty(payload)) {
+      return Status::InvalidArgument;
+    }
+    if (payload.size > static_cast<std::size_t>(config_.max_message_bytes)) {
+      return Status::InvalidArgument;
+    }
+    const std::size_t queued = tx_buf_.size() - tx_offset_;
+    if (queued + kFrameHeaderBytes + payload.size > config_.send_queue_limit_bytes) {
+      ++stats_.send_rejected;
+      return Status::Busy;
+    }
+    // 敏感帧在途时扩容必须走 EnsureTxCapacityLocked：std::vector 扩容会复制后释放旧块，
+    // 旧块里没写出的口令会留在堆里。普通消息不经过这个分支（不付额外分配/清零）。
+    if (!sensitive_ranges_.empty()) {
+      EnsureTxCapacityLocked(tx_buf_.size() + kFrameHeaderBytes + payload.size);
+    }
+    const std::size_t frame_begin = tx_buf_.size();
+    Status status = AppendFrame(payload, &tx_buf_);
+    if (!IsOk(status)) {
+      return status;
+    }
+    if (sensitive) {
+      sensitive_ranges_.emplace_back(frame_begin, tx_buf_.size());
+    }
+    // 记下这条消息在缓冲里的结束位置：写只写了一部分时，只有"整条都出去了"才算发出去
+    // （见 FlushLocked 里对 messages_sent 的说明）。
+    msg_ends_.push_back(tx_buf_.size());
+    return Status::Ok;
+  }
+
+  // 把 [from, to) 里已交给 socket 的敏感字节清零，并裁掉已消费完的区间。
+  // 敏感区间按入队顺序升序且互不重叠，所以只从队头扫。
+  void WipeConsumedSensitiveLocked(std::size_t from, std::size_t to) {
+    while (!sensitive_ranges_.empty()) {
+      auto& range = sensitive_ranges_.front();
+      if (range.first >= to) {
+        break;
+      }
+      const std::size_t wipe_begin = std::max(range.first, from);
+      const std::size_t wipe_end = std::min(range.second, to);
+      if (wipe_begin < wipe_end) {
+        SecureZero(tx_buf_.data() + wipe_begin, wipe_end - wipe_begin);
+      }
+      if (range.second <= to) {
+        sensitive_ranges_.pop_front();
+      } else {
+        range.first = to;
+        break;
+      }
+    }
+  }
+
+  // 丢弃发送缓冲前把还没写出的敏感字节全部清零（Close / 断链 / 析构 / 清空缓冲）。
+  void WipePendingSensitiveLocked() {
+    for (const auto& range : sensitive_ranges_) {
+      if (range.first < range.second && range.second <= tx_buf_.size()) {
+        SecureZero(tx_buf_.data() + range.first, range.second - range.first);
+      }
+    }
+    sensitive_ranges_.clear();
+  }
+
+  // 发送缓冲扩容前自己换块并清零旧块：std::vector 扩容会把旧内容复制到新块后直接释放
+  // 旧块，旧块里若还压着未发出的敏感字节，释放后明文就留在堆里了。只在敏感帧在途时调用。
+  void EnsureTxCapacityLocked(std::size_t needed) {
+    if (needed <= tx_buf_.capacity()) {
+      return;
+    }
+    std::vector<std::uint8_t> grown;
+    grown.reserve(std::max(needed, tx_buf_.capacity() * 2));
+    grown.insert(grown.end(), tx_buf_.begin(), tx_buf_.end());
+    if (!tx_buf_.empty()) {
+      SecureZero(tx_buf_.data(), tx_buf_.size());
+    }
+    tx_buf_.swap(grown);
+  }
+
   // 拨号/退避推进。返回 Ok 表示"这一步没有错误"（不代表已连上）。
   Status ConnectStepLocked(std::uint64_t now_ms) {
     if (dial_ == nullptr) {
@@ -271,6 +344,7 @@ class MessageChannel final : public Channel {
   Status FlushLocked() {
     const bool has_bytes = tx_offset_ < tx_buf_.size();
     if (!has_bytes) {
+      WipePendingSensitiveLocked();
       tx_buf_.clear();
       tx_offset_ = 0;
       // 即使本层没有新明文也要给 TLS 记录层一次推进机会：上一拍加密进 out_pending_ 的
@@ -300,7 +374,10 @@ class MessageChannel final : public Channel {
     // 以前非 Ok 直接 return、不推进 tx_offset_，下一拍把已写出的半条消息重发一遍。
     if (written > 0) {
       stats_.bytes_sent += static_cast<std::uint64_t>(written);
+      const std::size_t previous_offset = tx_offset_;
       tx_offset_ += written;
+      // 已经交给 socket 的敏感字节立刻从缓冲里抹掉（只抹已消费区，没写完的还得留着发）。
+      WipeConsumedSensitiveLocked(previous_offset, tx_offset_);
       tx_stalled_ = false;
       tx_stall_since_ms_ = 0;
       // 只有**整条消息**都写出去才算"发出去了"：消息边界记在 msg_ends_ 里，
@@ -320,6 +397,7 @@ class MessageChannel final : public Channel {
       return status;
     }
     if (tx_offset_ >= tx_buf_.size()) {
+      WipePendingSensitiveLocked();
       tx_buf_.clear();
       tx_offset_ = 0;
       msg_ends_.clear();
@@ -393,6 +471,7 @@ class MessageChannel final : public Channel {
     reader_.Reset();
     // 未写出的字节**丢弃**，不跨连接续写：对端已经是另一条连接，
     // 续写半条消息会把新连接的第一帧写坏（比丢消息严重得多）。
+    WipePendingSensitiveLocked();
     tx_buf_.clear();
     msg_ends_.clear();
     tx_offset_ = 0;
@@ -420,6 +499,8 @@ class MessageChannel final : public Channel {
 
   FrameReader reader_{kMaxMessageBytes};
   std::vector<std::uint8_t> tx_buf_;
+  // 敏感帧在 tx_buf_ 里还没写出的区间 [begin, end)，升序且互不重叠。
+  std::deque<std::pair<std::size_t, std::size_t>> sensitive_ranges_;
   std::size_t tx_offset_{0};
   // 每条还没写完的消息在 tx_buf_ 里的结束偏移（升序）。写只写了前半条时它不动，
   // 所以 messages_sent 数的是**真的整条发出去**的条数。

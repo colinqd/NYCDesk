@@ -225,7 +225,7 @@ internal fun MainActivity.stopAudioPlayback(reason: String) {
 }
 
 /**
- * 底栏「远程解锁」被点。
+ * 「远程解锁」入口被点（底栏那一格与抽屉里的「远程解锁」行共用这一条）。
  *
  * 不可用**也要能点**：点了就给一句能照着做的原因（去开服务 / 去被控端登录 / 去本机键盘）。
  * 服务状态还没查到（[UnlockGate.SERVICE_UNKNOWN]）时顺手发一次查询 —— 那是用户这一次
@@ -246,21 +246,23 @@ internal fun MainActivity.onUnlockSlotTapped() {
 }
 
 /**
- * 解锁入口：只有被控端确实锁着才允许走到这里；口令输入框一次性使用、不回填。
+ * 解锁入口：只有 [RemoteUnlockState.gate] 为 [UnlockGate.READY] 才允许走到这里；口令输入框
+ * 一次性使用、不回填。
+ *
+ * 入口判据只认 gate()：底栏、抽屉与这里共用同一条 fail-closed 规则 —— 服务已停止 / 没人登录 /
+ * 服务状态未知 / 未锁屏 / 次数用尽 / 在途时，既不许弹框也不许把记住的密码自动发出去
+ * （NYCD-474 F2）。
  *
  * 输入类型用 TYPE_CLASS_TEXT|TYPE_TEXT_VARIATION_PASSWORD：Windows 账户口令可能含字母
  * 与符号，用数字键盘等于把一部分用户挡在门外；同时关掉自动纠错与建议（它们会把口令
  * 写进输入法的候选/学习库 —— 那等于把口令落盘到第三方应用里）。
  */
 internal fun MainActivity.onUnlockTapped() {
-    // 先看服务：已知停着的时候直接指路「开启服务」，比让用户输完口令再收到
-    // UNLOCK_DISABLED 少一次往返，也少一次毫无意义的凭据输入。
-    if (remoteUnlock.serviceRunning == false) {
-        showSessionNotice("远程解锁服务已停止：先点「解锁服务」开启，再回来解锁")
-        return
-    }
-    if (!remoteUnlock.canAttempt) {
-        showSessionNotice(remoteUnlock.blockedReason() ?: "当前不能解锁")
+    // 门禁是唯一判据（gate()）：服务停了 / 没人登录 / 服务状态未知 / 未锁屏 / 次数用尽 /
+    // 在途 —— 一律 fail-closed 并给出能照做的原因，不许绕过底栏的 onUnlockSlotTapped()
+    // 直接弹口令框或自动发送（NYCD-474 F2：抽屉行曾直接调到这里）。
+    if (remoteUnlock.gate() != UnlockGate.READY) {
+        showSessionNotice(remoteUnlock.gateReason())
         return
     }
     // 功能 1：记住过密码就直接发送，不再弹输入框（用户点名的「点解锁即自动解锁」）。
@@ -314,11 +316,13 @@ internal fun MainActivity.sendUnlockAttempt(password: String) {
         return
     }
     val seq = remoteUnlock.beginAttempt(password) ?: run {
-        showSessionNotice(remoteUnlock.blockedReason() ?: "当前不能解锁")
+        showSessionNotice(
+            remoteUnlock.gateReason().ifEmpty { remoteUnlock.blockedReason() ?: "当前不能解锁" },
+        )
         return
     }
     remoteUnlock.noteAttemptSent(seq)
-    pendingUnlockPassword = password
+    pendingUnlockPassword.hold(password)
     applyUnlockUi()
     scheduleUnlockTimeout(seq)
     inputExecutor.execute {
@@ -328,7 +332,7 @@ internal fun MainActivity.sendUnlockAttempt(password: String) {
             runOnUiThread {
                 // 异常消息里可能带请求内容：只取类型名，不回显 message。
                 if (remoteUnlock.onSendFailed(seq, e.javaClass.simpleName)) {
-                    pendingUnlockPassword = null
+                    pendingUnlockPassword.clear()
                     showSessionNotice(remoteUnlock.lastMessage ?: "发送失败")
                     applyUnlockUi()
                 }
@@ -341,7 +345,7 @@ internal fun MainActivity.scheduleUnlockTimeout(seq: Long) {
     // 比被控端自己的预算宽：宿主给助手 30s（含输入与 WTS 判定），这里再留 5s 余量。
     stage.postDelayed({
         if (remoteUnlock.onTimeout(seq)) {
-            pendingUnlockPassword = null
+            pendingUnlockPassword.clear()
             showSessionNotice(remoteUnlock.lastMessage ?: "解锁超时")
             applyUnlockUi()
         }
@@ -477,10 +481,21 @@ internal fun MainActivity.sendLockScreenRequest(s: SessionClient) {
 internal fun MainActivity.onPrivacyScreenTapped() {
     val s = session
     if (s == null) {
+        Log.i(
+            "NYCDESK",
+            "privacy_tap target=" + (if (remoteControl.privacyOn) "off" else "on") +
+                " busy=" + (remoteControl.pendingPrivacySeq != null) + " no_session=1",
+        )
         showError("尚未连接，无法切换远端隐私屏")
         return
     }
-    val request = remoteControl.privacyTap() ?: return
+    val request = remoteControl.privacyTap()
+    if (request == null) {
+        if (remoteControl.pendingPrivacySeq != null) {
+            showSessionNotice("上一个隐私屏请求还在等回应…")
+        }
+        return
+    }
     sendPrivacyRequest(s, request)
 }
 
@@ -494,6 +509,12 @@ internal fun MainActivity.sendPrivacyRequest(
     scheduleRemoteControlTimeout(request.seq)
     inputExecutor.execute {
         try {
+            Log.i(
+                "NYCDESK",
+                "privacy_send seq=" + request.seq +
+                    " enabled=" + (if (request.enabled) 1 else 0) +
+                    " block_input=" + (if (request.blockInput) 1 else 0),
+            )
             s.setPrivacyScreen(request.seq, request.enabled, request.blockInput)
         } catch (e: Exception) {
             runOnUiThread {
@@ -508,6 +529,9 @@ internal fun MainActivity.sendPrivacyRequest(
 internal fun MainActivity.onPrivacyBlockInputToggled(enabled: Boolean) {
     val request = remoteControl.setBlockInput(enabled)
     if (request == null) {
+        if (remoteControl.pendingPrivacySeq != null) {
+            showSessionNotice("上一个隐私屏请求还在等回应…")
+        }
         applyRemoteControlUi()
         return
     }
@@ -575,9 +599,9 @@ internal fun MainActivity.handleControlAck(ack: SessionControlAck) {
  * 这里的每条规则（不重开对话框、失败清记忆）都只在这一处生效。
  */
 internal fun MainActivity.onUnlockAck(ack: SessionControlAck.Unlock) {
-    val attemptedPassword = pendingUnlockPassword
+    val attemptedPassword = pendingUnlockPassword.reveal()
     if (remoteUnlock.onAck(ack.seq, ack.ok, ack.errorCode, ack.message)) {
-        pendingUnlockPassword = null
+        pendingUnlockPassword.clear()
         // 口令的结论只在这里显示一次；**不重开对话框**，用户要再试必须自己再点
         // 一次入口（避免手滑连点把三次机会用完）。
         if (ack.ok) {
@@ -626,15 +650,11 @@ internal fun MainActivity.applyRemoteControlUi() {
             notice.visibility = View.VISIBLE
         }
     }
-    setDockRowValue(SessionDock.ROW_LOCK_SCREEN, snapshot.lockLabel)
-    // 抽屉里的行是自绘的，没有 disabled 态：不压透明度的话「按不动」和「按了没反应」
-    // 在用户眼里是同一件事。
-    setDockRowEnabled(
-        SessionDock.ROW_LOCK_SCREEN,
-        !snapshot.lockRequested && !snapshot.lockBusy,
-    )
+    // 锁屏远端与远程解锁已在底栏（LOCK_SCREEN / UNLOCK 槽位），抽屉里不再有对应行；
+    // 这里只刷仍住在抽屉里的隐私屏三行。抽屉里的行是自绘的，没有 disabled 态：
+    // 不压透明度的话「按不动」和「按了没反应」在用户眼里是同一件事。
     setDockRowValue(SessionDock.ROW_PRIVACY, snapshot.privacyLabel)
-    setDockRowEnabled(SessionDock.ROW_PRIVACY, !snapshot.privacyBusy)
+    setDockRowBusyClickable(SessionDock.ROW_PRIVACY, snapshot.privacyBusy)
     privacyBlockInputSwitch?.isChecked = snapshot.blockInputEnabled
     privacyBlockInputSwitch?.isEnabled = !snapshot.privacyBusy
     setDockRowValue(SessionDock.ROW_PRIVACY_BLOCK_INPUT, remoteControl.inputBlockStatusText())
@@ -646,23 +666,19 @@ internal fun MainActivity.applyRemoteControlUi() {
 }
 
 /**
- * 解锁相关的界面（底栏那一格 + 抽屉里的两行）。
+ * 解锁相关的界面（底栏那一格 + 抽屉里的「解锁服务」行）。
  *
  * 可用性只由 [RemoteUnlockState.gate] 决定：服务没跑、被控端没有交互会话、不知道锁没锁、
  * 次数用尽、有待回包 —— 每一种都必须**写清原因**（[RemoteUnlockState.gateReason]）。
  * 底栏那一格永远可点：点了就给原因，而不是压灰让用户猜「为什么不能点」。
+ * 远程解锁本身已与底栏「解锁」槽同动作，2026-12-30 起抽屉里不再重复一行；「解锁服务」
+ * 保留 —— 它是启停被控端解锁服务的唯一入口。
  */
 internal fun MainActivity.applyUnlockUi() {
-    val remaining = remoteUnlock.maxAttempts - remoteUnlock.attemptsLeft
-    setDockRowValue(
-        SessionDock.ROW_UNLOCK,
-        if (remaining > 0 && remoteUnlock.peerLocked == true) "剩 " + remoteUnlock.attemptsLeft + " 次" else "",
-    )
-    setDockRowEnabled(SessionDock.ROW_UNLOCK, remoteUnlock.canAttempt)
+    val gate = remoteUnlock.gate()
     setDockRowValue(SessionDock.ROW_UNLOCK_SERVICE, remoteUnlock.serviceLabel())
     setDockRowEnabled(SessionDock.ROW_UNLOCK_SERVICE, !remoteUnlock.serviceBusy)
 
-    val gate = remoteUnlock.gate()
     dockSlotLabels[SessionDock.UNLOCK]?.text = remoteUnlock.gateLabel()
     dockSlots[SessionDock.UNLOCK]?.contentDescription = "远程解锁：" + remoteUnlock.gateLabel() +
         " —— " + remoteUnlock.gateReason().ifEmpty { "点一下输入被控端的 Windows 口令" }
@@ -861,6 +877,10 @@ internal fun MainActivity.closeSessionResources() {
     // 表现是「画面明明锁着、按钮写可控制」（NYCD-322 实测）。状态机的清理不许看界面。
     remoteControl.onSessionEnded()
     remoteUnlock.onSessionEnded()
+    // 在途解锁口令与会话同寿：断线/主动断开时可能永远等不到 ack（pendingSeq 已被
+    // onSessionEnded 清掉，迟到的 ack 与 35s 超时都会被状态机拒绝），必须在这里无条件清零，
+    // 不能只依赖 onAck/超时路径（NYCD-474 F3）。
+    pendingUnlockPassword.clear()
     sessionControl.onSessionEnded(controlLink)
     applyRemoteControlUi()
     applyUnlockUi()
@@ -1351,6 +1371,7 @@ internal fun MainActivity.enterControlUi() {
     sessionPane.visibility = View.GONE
     controlPane.visibility = View.VISIBLE
     applyImmersive(false)
+    clearImeLift()
     // 断线提示只属于上一次断掉的那条会话：新会话落地时必须清掉。
     controlNotice.visibility = View.GONE
     controlNotice.text = ""
@@ -1395,6 +1416,7 @@ internal fun MainActivity.leavePictureUi() {
     applyOverlay(SessionOverlay.NONE, "leave_picture")
     sessionPane.visibility = View.GONE
     applyImmersive(false)
+    clearImeLift()
     controlPane.visibility = View.VISIBLE
     applyControlUi()
 }
@@ -1440,6 +1462,7 @@ internal fun MainActivity.exitSessionUi() {
     // 面板一律收起：会话结束了还开着输入区或详情，用户不知道该从哪下手。
     // 诊断读数与鼠标面板的位置仍然记住（它们跨会话有意义）。
     applyOverlay(SessionOverlay.NONE, "exit_session")
+    clearImeLift()
 }
 
 /**
@@ -1513,5 +1536,7 @@ internal fun MainActivity.hideIme(token: android.os.IBinder? = null) {
     val t = token ?: keyboardPanel?.field?.windowToken ?: currentFocus?.windowToken ?: return
     manager.hideSoftInputFromWindow(t, 0)
     Log.i("NYCDESK", "ime_hide")
+    // 兜底：系统没派发隐藏事件/动画尾巴时，也要把键盘避让的 lift 清零（RustDesk #16650 的教训）。
+    scheduleImeLiftResidualCheck()
 }
 

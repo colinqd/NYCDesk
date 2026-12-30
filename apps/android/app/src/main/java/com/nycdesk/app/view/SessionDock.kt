@@ -14,7 +14,7 @@ package com.nycdesk.app.view
  *  2. 槽位按功能归类，顺序固定（用户的位置记忆不会跳）：键盘(输入) → 文件(传输) →
  *     鼠标(输入) → 声音(输入/同意) → 摄像头(显示) → 远程解锁(信息) → 更多(系统)。
  *  3. **键盘与文件是一级**：点一次就到位，不许经过任何抽屉。其余入口也都是一级，
- *     只是它们的动作（断开、旋转、锁屏…）收在「更多」里。
+ *     只是它们的动作（断开、旋转、隐私屏…）收在「更多」里。
  *  4. **同一时刻只有一个面板**（见 [com.nycdesk.app.session.state.SessionOverlay]）：抽屉 / 详情 /
  *     文件 / 输入区共用同一块几何（[SessionDockLayout.sheet]），所以它们不可能互相遮挡 ——
  *     这是「减少锚点」的直接结果，不是又加了一条摆放规则。
@@ -37,7 +37,7 @@ object SessionDock {
     const val AUDIO = "audio"
     /** 摄像头开关（NYCD-156）：与 [AUDIO] 独立，只开声音不开画面是合理需求。 */
     const val CAMERA = "camera"
-    /** 远程解锁（用户 2026-12-05：取代「详情」占用底栏那一格）。 */
+    /** 远程解锁（用户 2026-12-05：取代「详情」占用底栏那一格；2026-12-30 起「更多」里不再重复一行）。 */
     const val UNLOCK = "unlock"
     /** 详情抽屉的 id：**不再是槽位**，入口在「更多」抽屉里（[ROW_DETAIL]）。 */
     const val DETAIL = "detail"
@@ -46,7 +46,7 @@ object SessionDock {
     const val SCREENSHOT = "screenshot"
     /** 录屏（远端桌面）：开始/停止，按钮文字随状态变。 */
     const val RECORD = "record"
-    /** 锁屏远端：与「更多」里的那一行同一个动作，但放到一级（用户 2026-12-15）。 */
+    /** 锁屏远端：二次确认后锁定被控端桌面（一级入口；2026-12-30 起「更多」里不再重复一行）。 */
     const val LOCK_SCREEN = "lock_screen"
 
     /**
@@ -96,6 +96,9 @@ object SessionDock {
         val group: String,
     )
 
+    /** 抽屉行的排布口径：整宽行（危险动作 / 详情 / 滑杆）或紧凑按钮（并排、按宽度每行 2–3 枚）。 */
+    enum class RowLayout { FULL, COMPACT }
+
     /** 抽屉里的一行。危险动作用 [danger] 标出来（红字 + 红边框），不靠位置暗示。 */
     data class Row(
         val id: String,
@@ -103,6 +106,7 @@ object SessionDock {
         val description: String,
         val group: String,
         val danger: Boolean = false,
+        val layout: RowLayout = RowLayout.FULL,
     )
 
     // 抽屉行的 id
@@ -117,11 +121,9 @@ object SessionDock {
     const val ROW_LATCH_LEFT = "latch_left"
     const val ROW_LATCH_MIDDLE = "latch_middle"
     const val ROW_MODE = "mode"
-    const val ROW_LOCK_SCREEN = "lock_screen"
     const val ROW_PRIVACY = "privacy"
     const val ROW_PRIVACY_BLOCK_INPUT = "privacy_block_input"
     const val ROW_PRIVACY_MUTE_LINK = "privacy_mute_link"
-    const val ROW_UNLOCK = "unlock"
     const val ROW_UNLOCK_SERVICE = "unlock_service"
     const val ROW_SENSITIVITY = "sensitivity"
 
@@ -169,7 +171,7 @@ object SessionDock {
         ),
         Slot(
             MORE, "更多",
-            "更多：断开连接、旋转与锁定、缩放档位、诊断、详情、锁屏与解锁、灵敏度",
+            "更多：断开连接、旋转与锁定、缩放档位、诊断、详情、隐私屏与解锁服务、灵敏度",
             Icon.MORE, GROUP_SYSTEM,
         ),
     ).also { require(it.size <= SLOT_MAX) { "槽位超过 $SLOT_MAX 个：${it.map { slot -> slot.id }}" } }
@@ -190,35 +192,36 @@ object SessionDock {
                 "断开当前会话：连接立刻停止，被控端回到等待状态；要再连得重新发起",
                 GROUP_SYSTEM, danger = true,
             ),
-            Row(ROW_FIT, "适应屏幕", "整幅画面完整可见并居中", GROUP_VIEW),
-            Row(ROW_ACTUAL, "100%", "1 个远端像素对 1 个设备像素（不是 1.0x 的整幅适应）", GROUP_VIEW),
-            Row(ROW_ZOOM_IN, "放大", "以画面中心为锚放大一档（1.25×）", GROUP_VIEW),
-            Row(ROW_ZOOM_OUT, "缩小", "以画面中心为锚缩小一档（0.8×）", GROUP_VIEW),
-            Row(ROW_DIAG, "诊断读数", "顶上那条调试读数（帧尺寸 / 缩放 / 回包）与本抽屉的详情块", GROUP_VIEW),
+            Row(ROW_FIT, "适应屏幕", "整幅画面完整可见并居中", GROUP_VIEW, layout = RowLayout.COMPACT),
+            Row(ROW_ACTUAL, "100%", "1 个远端像素对 1 个设备像素（不是 1.0x 的整幅适应）", GROUP_VIEW, layout = RowLayout.COMPACT),
+            Row(ROW_ZOOM_IN, "放大", "以画面中心为锚放大一档（1.25×）", GROUP_VIEW, layout = RowLayout.COMPACT),
+            Row(ROW_ZOOM_OUT, "缩小", "以画面中心为锚缩小一档（0.8×）", GROUP_VIEW, layout = RowLayout.COMPACT),
+            Row(ROW_DIAG, "诊断读数", "顶上那条调试读数（帧尺寸 / 缩放 / 回包）与本抽屉的详情块", GROUP_VIEW, layout = RowLayout.COMPACT),
             // 详情（用户 2026-12-05：详情按钮放到更多菜单里面）。它与底栏那枚「解锁」互不相干：
             // 一个是看读数，一个是开锁，混成一格会让「点开锁却弹出读数」这种事真的发生。
             Row(ROW_DETAIL, "详情", "详情：目标屏 / 画面 / 链路 / 丢弃 / 被控端（点一次就打开）", GROUP_INFO),
-            Row(ROW_ROTATE, "旋转方向", "目标方向：跟随系统 → 横屏 → 竖屏，点一次转一档", GROUP_INPUT),
-            Row(ROW_LOCK, "锁定方向", "把当前方向钉住，转屏时不再跟着系统走", GROUP_INPUT),
-            Row(ROW_LATCH_LEFT, "按住左键", "按下锁存左键，再按一次松开（拖窗口 / 拖选文本 / 拖文件）", GROUP_INPUT),
-            Row(ROW_LATCH_MIDDLE, "按住中键", "按下锁存中键，再按一次松开（3D 旋转 / 画布拖拽）", GROUP_INPUT),
-            Row(ROW_MODE, "指针模式", "绝对定位（指哪打哪）与触摸板（手指走多少光标走多少）", GROUP_INPUT),
-            Row(ROW_LOCK_SCREEN, "锁屏远端", "锁屏远端：二次确认后执行；锁屏后可用「远程解锁」代输口令，或在被控端本机键盘解锁", GROUP_REMOTE),
-            Row(ROW_PRIVACY, "隐私屏", "被控端本地屏幕变黑，远端画面不受影响", GROUP_REMOTE),
+            Row(ROW_ROTATE, "旋转方向", "目标方向：跟随系统 → 横屏 → 竖屏，点一次转一档", GROUP_INPUT, layout = RowLayout.COMPACT),
+            Row(ROW_LOCK, "锁定方向", "把当前方向钉住，转屏时不再跟着系统走", GROUP_INPUT, layout = RowLayout.COMPACT),
+            Row(ROW_LATCH_LEFT, "按住左键", "按下锁存左键，再按一次松开（拖窗口 / 拖选文本 / 拖文件）", GROUP_INPUT, layout = RowLayout.COMPACT),
+            Row(ROW_LATCH_MIDDLE, "按住中键", "按下锁存中键，再按一次松开（3D 旋转 / 画布拖拽）", GROUP_INPUT, layout = RowLayout.COMPACT),
+            Row(ROW_MODE, "指针模式", "绝对定位（指哪打哪）与触摸板（手指走多少光标走多少）", GROUP_INPUT, layout = RowLayout.COMPACT),
+            // 锁屏远端与远程解锁已经是底栏一级槽位（LOCK_SCREEN / UNLOCK），抽屉里不再重复两行。
+            Row(ROW_PRIVACY, "隐私屏", "被控端本地屏幕变黑，远端画面不受影响", GROUP_REMOTE, layout = RowLayout.COMPACT),
             Row(
                 ROW_PRIVACY_BLOCK_INPUT,
                 "禁用本地键鼠",
                 "隐私屏开启时禁用被控端本地键盘与鼠标（远程操作照常）；默认开启",
                 GROUP_REMOTE,
+                layout = RowLayout.COMPACT,
             ),
             Row(
                 ROW_PRIVACY_MUTE_LINK,
                 "隐私屏时静音被控端",
                 "隐私屏开启时自动静音被控端扬声器，关闭隐私屏后恢复；只恢复本端联动静音的；默认开启",
                 GROUP_REMOTE,
+                layout = RowLayout.COMPACT,
             ),
-            Row(ROW_UNLOCK, "远程解锁", "向被控端输入 Windows 口令（仅其处于锁屏状态时可用）", GROUP_REMOTE),
-            Row(ROW_UNLOCK_SERVICE, "解锁服务", "启停被控端的远程解锁服务（需要安装时已授予该账户权限）", GROUP_REMOTE),
+            Row(ROW_UNLOCK_SERVICE, "解锁服务", "启停被控端的远程解锁服务（需要安装时已授予该账户权限）", GROUP_REMOTE, layout = RowLayout.COMPACT),
             Row(ROW_SENSITIVITY, "滚轮灵敏度", "一根手指划过画面时，远端滚多少格", GROUP_PREF),
         )
         // 表里没有的分组排在最后（新增一行忘了登记分组时，它不会插到别的分组中间去）。
@@ -370,5 +373,70 @@ object SessionDockLayout {
             val sheetLeft = rawLeft.coerceIn(0, (stageWidth - width).coerceAtLeast(0))
             DockRect(sheetLeft, top, sheetLeft + width, bottom)
         }
+    }
+}
+
+/**
+ * 「更多」抽屉紧凑按钮网格的纯几何（零 `android.*`）：按可用宽度每行 2–3 枚、行内等宽铺满、
+ * 行枚数均分。界面在 [com.nycdesk.app.CompactGridLayout] 里量测与摆放，单测在
+ * [SessionDockLayoutTest] 与 [com.nycdesk.app.view.MoreSheetCompactLayoutTest]。
+ */
+object CompactDockGrid {
+
+    /**
+     * 紧凑按钮的最小宽度（dp）：窄于它就换行。360dp 竖屏正文可用 320dp → 3 枚（约 104dp/枚）；
+     * 320dp 小屏正文可用 280dp → 2 枚（约 138dp/枚），两种都在 48dp 触摸下限之上。
+     */
+    const val MIN_WIDTH_DP: Int = 96
+
+    /** 紧凑按钮每行最多几枚：再宽也不摊成一行五枚（文字会被拉得太散、视线要横跨整屏）。 */
+    const val MAX_COLUMNS: Int = 3
+
+    /** 紧凑按钮之间的缝（与 4dp 网格同值）。 */
+    const val GAP_DP: Int = UiPalette.GRID_DP
+
+    /** 「更多」抽屉正文左右内边距（dp）：紧凑网格的可用宽度 = 抽屉宽 − 2 × 此值。 */
+    const val SHEET_BODY_PADDING_DP: Int = 12
+
+    /**
+     * 给定可用内容宽度（px）算一行最多放几枚紧凑按钮：夹在 2–3 枚。
+     *
+     * 为什么下限是 2 而不是 1：一行一枚就退回改前的整宽行，紧凑化失去意义；宽度不够时
+     * 宁可每枚窄一点（320dp 小屏 2 枚仍有 138dp/枚）。[availableWidthPx] ≤ 0（尚未量到宽度）
+     * 时取上限 3，让第一次量测后由真实宽度决定。
+     */
+    fun columns(availableWidthPx: Int, density: Float): Int {
+        if (availableWidthPx <= 0) return MAX_COLUMNS
+        val minPx = UiPalette.px(MIN_WIDTH_DP, density)
+        val gap = UiPalette.px(GAP_DP, density)
+        return ((availableWidthPx + gap) / (minPx + gap)).coerceIn(2, MAX_COLUMNS)
+    }
+
+    /**
+     * 一行紧凑按钮的等分宽度（px）：同一行内等宽铺满可用宽度。
+     *
+     * 为什么同一行铺满而不是固定列宽：远端组 4 行按 2+2 排时每枚能有 158dp（360dp 竖屏），
+     * 「隐私屏时静音被控端」这类长标签才不必挤成两行；显示 / 输入组的第二行 2 枚也会跟着
+     * 变宽，不留右边一块空洞。
+     */
+    fun cellWidth(availableWidthPx: Int, rowCount: Int, density: Float): Int {
+        val count = rowCount.coerceAtLeast(1)
+        val gap = UiPalette.px(GAP_DP, density)
+        return ((availableWidthPx - gap * (count - 1)).coerceAtLeast(0)) / count
+    }
+
+    /**
+     * 把 [count] 枚紧凑按钮均分成视觉行（每行不超过 [columns] 枚）。
+     *
+     * 均分而不是简单 `chunked(columns)`：5 枚 3 列是 3+2、4 枚 3 列是 2+2，而不是 3+1
+     * （最后一行只剩一枚会显得像漏了一项）。5 枚 2 列时只能 2+2+1，这是 2 列宽度的物理限制。
+     */
+    fun rowSizes(count: Int, columns: Int): List<Int> {
+        if (count <= 0) return emptyList()
+        val cols = columns.coerceAtLeast(1)
+        val rowCount = (count + cols - 1) / cols
+        val base = count / rowCount
+        val extra = count % rowCount
+        return (0 until rowCount).map { index -> base + if (index < extra) 1 else 0 }
     }
 }

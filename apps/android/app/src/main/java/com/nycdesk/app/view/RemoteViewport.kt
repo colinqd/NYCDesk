@@ -100,6 +100,25 @@ class RemoteViewport(
     private var overscrollY = 0.0
 
     /**
+     * 系统输入法（IME）避让状态（NYCD-481）：null = 键盘没弹，几何与改前逐位一致。
+     *
+     * 为什么记在这里而不是绘制层单独 `translationY`：触控落点、绝对落点、光标层、
+     * 视频矩形、边缘跟随全部读 [fit]；上移量进同一处几何计算，就结构上不可能出现
+     * 「画面上移了、点到的还是原位」。键盘动画逐帧更新 [liftPx]，收起时整块清掉（恒为 0）。
+     */
+    private var keyboard: KeyboardState? = null
+
+    private data class KeyboardState(
+        val boxWidth: Double,
+        val fullHeight: Double,
+        val visibleHeight: Double,
+        val focusV: Double,
+        val marginPx: Double,
+        val fallback: Boolean,
+        val liftPx: Double,
+    )
+
+    /**
      * 是否处于**缩放**状态（倍数 ≠ 1），UI 据此显示复位入口。
      *
      * 刻意把「平移过」排除在外：这个属性是输入路由的判据 —— 单指拖动是**挪视口**还是
@@ -132,12 +151,13 @@ class RemoteViewport(
      * 边缘跟随的验收判据、日志与单测都必须能读到这个数，否则「推不动」只能靠猜。
      */
     fun panSlack(boxWidth: Double, boxHeight: Double): Pair<Double, Double> {
-        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        val boxH = effectiveBoxHeight(boxHeight)
+        val base = LetterboxFit.contain(boxWidth, boxH, aspectRatio)
         if (base.isEmpty) return 0.0 to 0.0
         val width = base.contentWidth * scale
         val height = base.contentHeight * scale
         val sx = if (width <= boxWidth) 0.0 else horizontalSlack(boxWidth, width)
-        val sy = if (height <= boxHeight) 0.0 else verticalSlack(boxHeight, height)
+        val sy = if (height <= boxH) 0.0 else verticalSlack(boxH, height)
         return sx to sy
     }
 
@@ -152,6 +172,101 @@ class RemoteViewport(
      * 而单指拖动该不该挪视口看的是 [isZoomed]。
      */
     val isPanned: Boolean get() = abs(panX) > PAN_EPSILON || abs(panY) > PAN_EPSILON || isZoomed
+
+    /** 键盘避让当前是否生效（IME 可见）。 */
+    val keyboardActive: Boolean get() = keyboard != null
+
+    /** 当前画面上移量（控件像素，>= 0；键盘收起恒为 0）。 */
+    val keyboardLiftPx: Double get() = keyboard?.liftPx ?: 0.0
+
+    /** 键盘避让是否退回了「按可见区重新 fit」（整幅可见优先）。 */
+    val keyboardFallback: Boolean get() = keyboard?.fallback ?: false
+
+    /** 键盘上沿以上的可见高度（盒子坐标）；键盘收起时 null。 */
+    val keyboardVisibleHeight: Double? get() = keyboard?.visibleHeight
+
+    /** 键盘收起时的完整盒子高度（盒子坐标）；键盘收起时 null。 */
+    val keyboardFullHeight: Double? get() = keyboard?.fullHeight
+
+    /** 画面是否真的被键盘上移了（> 1e-6）。 */
+    val isKeyboardLifted: Boolean get() = keyboardLiftPx > PAN_EPSILON
+
+    /**
+     * 设置/更新键盘避让（由 IME insets / 动画回调调用；纯几何，零 android 依赖）。
+     *
+     * [boxWidth] 是 stage/输入面的当前宽度；[fullHeight] 是键盘收起时的完整盒子高度；
+     * [visibleHeight] 是键盘上沿以上的可见高度（都在同一个 stage 坐标系里）。键盘盖住
+     * 盒子一半以上时退回「按可见区重新 fit」（整幅可见优先），否则保持缩放、按 [focusV]
+     * 计算上移量并夹取。返回 true = fit 几何变了（调用方要重排画面并 reset planner）。
+     *
+     * 注意：上移量在这里按**当下**几何算一次就固定，不随之后的双指平移/捏合实时重算 ——
+     * 否则纵向平移会被「把关注点钉在键盘上方」完全抵消（画面拖不动）。
+     */
+    fun setKeyboardLift(
+        boxWidth: Double,
+        fullHeight: Double,
+        visibleHeight: Double,
+        focusV: Double,
+        marginPx: Double,
+    ): Boolean {
+        if (!boxWidth.isFinite() || boxWidth <= 0.0) return clearKeyboard()
+        if (!fullHeight.isFinite() || fullHeight <= 0.0) return clearKeyboard()
+        if (!visibleHeight.isFinite()) return clearKeyboard()
+        val full = fullHeight
+        val visible = visibleHeight.coerceIn(0.0, full)
+        if (visible <= 0.0 || full - visible <= 0.0) return clearKeyboard()
+        val v = if (focusV.isFinite()) focusV.coerceIn(0.0, 1.0) else 0.5
+        val margin = if (marginPx.isFinite()) marginPx.coerceAtLeast(0.0) else 0.0
+        val fallback = ImeLift.fallbackToVisibleFit(full, visible)
+        val lift = if (fallback) 0.0 else computeLift(boxWidth, full, visible, v, margin)
+        val next = KeyboardState(boxWidth, full, visible, v, margin, fallback, lift)
+        val changed = next != keyboard
+        keyboard = next
+        return changed
+    }
+
+    /**
+     * 键盘收起：上移量精确清零。
+     *
+     * 不是「只停动画」—— 残留偏移会让之后的鼠标/光标移动整体漂移（RustDesk #16650 的教训）。
+     * 清掉整块状态后 [fit] 回到键盘弹出前的逐位结果。
+     */
+    fun clearKeyboard(): Boolean {
+        if (keyboard == null) return false
+        keyboard = null
+        return true
+    }
+
+    /** fit 实际使用的盒子高度：键盘避让时可能是未缩矮的完整高度或退回后的可见高度。 */
+    fun fitBoxHeight(boxHeight: Double): Double = effectiveBoxHeight(boxHeight)
+
+    private fun effectiveBoxHeight(boxHeight: Double): Double {
+        val kb = keyboard ?: return boxHeight
+        return if (kb.fallback) kb.visibleHeight else kb.fullHeight
+    }
+
+    private fun computeLift(
+        boxWidth: Double,
+        fullHeight: Double,
+        visibleHeight: Double,
+        focusV: Double,
+        marginPx: Double,
+    ): Double {
+        val base = LetterboxFit.contain(boxWidth, fullHeight, aspectRatio)
+        if (base.isEmpty) return 0.0
+        val height = base.contentHeight * scale
+        if (!(height > 0.0)) return 0.0
+        val top = clampOffsetY(fullHeight, height, base, panY)
+        return ImeLift.liftPx(height, top, visibleHeight, focusV, marginPx)
+    }
+
+    /** 几何（缩放/平移/宽高比）变了之后按已存的键盘状态重算上移量（键盘没弹时无操作）。 */
+    private fun recomputeKeyboardLift() {
+        val kb = keyboard ?: return
+        if (kb.fallback) return
+        val next = computeLift(kb.boxWidth, kb.fullHeight, kb.visibleHeight, kb.focusV, kb.marginPx)
+        if (next != kb.liftPx) keyboard = kb.copy(liftPx = next)
+    }
 
     /**
      * 当前这一帧覆盖桌面上的哪一块（归一化）。默认整帧。
@@ -242,13 +357,15 @@ class RemoteViewport(
     fun visibleRect(boxWidth: Double, boxHeight: Double): SourceRect {
         val content = contentLayout(boxWidth, boxHeight, withOverscroll = false)
         if (content.isEmpty) return source
+        // 键盘弹出时可见区到键盘上沿为止，不是整个盒子。
+        val visibleHeight = keyboard?.visibleHeight ?: boxHeight
         // 可视区在**桌面**上的比例区间：控件矩形投影到桌面矩形上，再夹进 0..1（黑边不计）。
         // 不从 [source] 里算：用户可能已经平移到当前帧之外那一块，上报的必须是「想看的」
         // 而不是「手里已有的」—— 否则被控端永远只会把已经发过的那一块再裁一次。
         val u0 = ((0.0 - content.offsetX) / content.contentWidth).coerceIn(0.0, 1.0)
         val u1 = ((boxWidth - content.offsetX) / content.contentWidth).coerceIn(0.0, 1.0)
         val v0 = ((0.0 - content.offsetY) / content.contentHeight).coerceIn(0.0, 1.0)
-        val v1 = ((boxHeight - content.offsetY) / content.contentHeight).coerceIn(0.0, 1.0)
+        val v1 = ((visibleHeight - content.offsetY) / content.contentHeight).coerceIn(0.0, 1.0)
         if (u1 <= u0 || v1 <= v0) return source
         return SourceRect(u0, v0, u1 - u0, v1 - v0)
     }
@@ -264,7 +381,8 @@ class RemoteViewport(
     fun visiblePixels(boxWidth: Double, boxHeight: Double): Pair<Double, Double> {
         val content = contentLayout(boxWidth, boxHeight, withOverscroll = false)
         if (content.isEmpty) return 0.0 to 0.0
-        return minOf(content.contentWidth, boxWidth) to minOf(content.contentHeight, boxHeight)
+        val visibleHeight = keyboard?.visibleHeight ?: boxHeight
+        return minOf(content.contentWidth, boxWidth) to minOf(content.contentHeight, visibleHeight)
     }
 
     /**
@@ -363,6 +481,7 @@ class RemoteViewport(
         } else {
             ackWidth ?: VideoGeometry.desktopWidth(frameWidth, source)
         }
+        recomputeKeyboardLift()
     }
 
 
@@ -393,7 +512,7 @@ class RemoteViewport(
     fun scaleForActualSize(boxWidth: Double, boxHeight: Double): Double? {
         val width = remoteWidth ?: return null
         if (width <= 0) return null
-        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        val base = LetterboxFit.contain(boxWidth, effectiveBoxHeight(boxHeight), aspectRatio)
         if (base.isEmpty || base.contentWidth <= 0.0) return null
         return (width / base.contentWidth).coerceIn(minScale, maxScale)
     }
@@ -419,18 +538,21 @@ class RemoteViewport(
      * 桌面在控件里的矩形（含缩放与平移）。[withOverscroll] 只影响显示：上报与落点都不吃橡皮筋。
      */
     private fun contentLayout(boxWidth: Double, boxHeight: Double, withOverscroll: Boolean): LetterboxFit {
-        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        val boxH = effectiveBoxHeight(boxHeight)
+        val base = LetterboxFit.contain(boxWidth, boxH, aspectRatio)
         if (base.isEmpty) return base
         val width = base.contentWidth * scale
         val height = base.contentHeight * scale
         if (width <= 0.0 || height <= 0.0) return LetterboxFit(0.0, 0.0, 0.0, 0.0)
         val offsetX = clampOffsetX(boxWidth, width, base, panX)
-        val offsetY = clampOffsetY(boxHeight, height, base, panY)
+        val offsetY = clampOffsetY(boxH, height, base, panY)
+        val kb = keyboard
+        val lift = if (kb != null && !kb.fallback) kb.liftPx else 0.0
         return LetterboxFit(
             width,
             height,
             offsetX + if (withOverscroll) overscrollX else 0.0,
-            offsetY + if (withOverscroll) overscrollY else 0.0,
+            offsetY - lift + if (withOverscroll) overscrollY else 0.0,
         )
     }
 
@@ -556,7 +678,8 @@ class RemoteViewport(
         // 这一步只搬一次：此后拖动只挪 pan，不会再去反解锚点。
         // 该轴没得拖（内容比视口小）时 pan 保持 0 —— 摆位仍由 [clampOffsetX]/[clampOffsetY]
         // 按锚点给出，否则这一轴就会钉在居中位、焦点在缩放前后从手指下面滑走。
-        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        val boxH = effectiveBoxHeight(boxHeight)
+        val base = LetterboxFit.contain(boxWidth, boxH, aspectRatio)
         val width = base.contentWidth * scale
         val height = base.contentHeight * scale
         panX = if (width <= boxWidth) {
@@ -564,10 +687,10 @@ class RemoteViewport(
         } else {
             anchorBaseX(base, boxWidth) - centeredOffset(boxWidth, width)
         }
-        panY = if (height <= boxHeight) {
+        panY = if (height <= boxH) {
             0.0
         } else {
-            anchorBaseY(base, boxHeight) - centeredOffset(boxHeight, height)
+            anchorBaseY(base, boxH) - centeredOffset(boxH, height)
         }
         return true
     }
@@ -597,7 +720,8 @@ class RemoteViewport(
         if (!dxPx.isFinite() || !dyPx.isFinite()) return false
         if (dxPx == 0.0 && dyPx == 0.0) return false
         if (!isZoomed) return false
-        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        val boxH = effectiveBoxHeight(boxHeight)
+        val base = LetterboxFit.contain(boxWidth, boxH, aspectRatio)
         if (base.isEmpty) return false
         val width = base.contentWidth * scale
         val height = base.contentHeight * scale
@@ -605,9 +729,9 @@ class RemoteViewport(
         // 夹到合法区间，再换算回「相对居中位的偏移」。夹的是目标值而非增量，
         // 所以撞到边界后继续拖不会在状态里累计出一个假的偏移量。
         val targetX = clampOffsetX(boxWidth, width, base, panX + dxPx)
-        val targetY = clampOffsetY(boxHeight, height, base, panY + dyPx)
+        val targetY = clampOffsetY(boxH, height, base, panY + dyPx)
         val nextX = targetX - clampOffsetX(boxWidth, width, base, 0.0)
-        val nextY = targetY - clampOffsetY(boxHeight, height, base, 0.0)
+        val nextY = targetY - clampOffsetY(boxH, height, base, 0.0)
         val consumedX = nextX - panX
         val consumedY = nextY - panY
         panX = nextX
@@ -657,6 +781,7 @@ class RemoteViewport(
         anchorV = 0.5
         panX = 0.0
         panY = 0.0
+        recomputeKeyboardLift()
     }
 
     /**
@@ -674,6 +799,8 @@ class RemoteViewport(
      * 再被下一帧纠正（2026-12-02 真机「放大后平移画面缩回」的同一类症状）。
      */
     fun resetForNewSession() {
+        // 键盘避让是上一段会话的临时状态：会话结束一律清零（收起复位）。
+        keyboard = null
         reset()
         source = SourceRect.FULL
         offeredFrame = null

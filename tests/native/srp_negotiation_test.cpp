@@ -63,6 +63,11 @@ class ScriptedChannel final : public Channel {
     return Status::Ok;
   }
 
+  Status SendSensitiveMessage(ByteSpan) override {
+    ++sent_;
+    return Status::Ok;
+  }
+
   Status PollMessage(std::vector<std::uint8_t>* out) override {
     if (next_ >= script_.size()) {
       return Status::NotFound;

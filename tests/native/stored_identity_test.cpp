@@ -6,7 +6,10 @@
 // 主控端会把它判成攻击，而用户完全不知道是自己机器上一个坏文件造成的。
 //
 // 身份/pin 断言走**公共契约**（CreateTlsServerIdentity + stored_identity_path）；
-// CNG 容器清理断言（N-09）需要平台私有头拿到本次导入的容器名，只按名查、不枚举删。
+// CNG 容器生命周期断言需要平台私有头拿到本次导入的容器名，只按名查、不枚举删：
+//   * 持久身份的容器属于身份文件，跨重启复用（同一容器名）、**不随身份对象析构删除**
+//     —— 析构删共享容器会删掉另一个正在用同一身份的宿主进程的凭据（2026-12-30 事故）；
+//   * 只有显式重置（DeleteStoredTlsIdentity）才连容器一起删。
 // 跨进程的那一半证据见交付报告与 docs/session-identity.md §7：同一个身份起两次宿主，`spki_pin=` 逐字节相同。
 //
 // 临时目录按进程号 + 随机后缀命名，用例结束（含失败路径）删掉自己建的文件：
@@ -27,6 +30,7 @@
 #include "nycdesk/transport/tls_provider.hpp"
 
 #include "check.hpp"
+#include "temp_dir.hpp"
 #include "tls_schannel_server.hpp"
 
 namespace {
@@ -43,17 +47,7 @@ struct Fixture {
   std::string base;
 
   Fixture() {
-    char root[MAX_PATH] = {0};
-    const DWORD length = ::GetTempPathA(MAX_PATH, root);
-    std::uint32_t nonce = 0;
-    (void)::BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce),
-                            BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    char name[96] = {0};
-    std::snprintf(name, sizeof(name), "nycdesk-stored-identity-%lu-%08lx",
-                  static_cast<unsigned long>(::GetCurrentProcessId()),
-                  static_cast<unsigned long>(nonce));
-    directory = std::string(length != 0 ? root : ".\\") + name;
-    (void)::CreateDirectoryA(directory.c_str(), nullptr);
+    directory = nycdesk::test_support::MakeTempDir("stored-identity");
     base = directory + "\\host-identity";
   }
 
@@ -141,6 +135,23 @@ std::wstring ContainerOf(const TlsServerIdentity* identity) {
   return schannel != nullptr ? schannel->key_container() : std::wstring();
 }
 
+// 证书绑定的容器还在不在：真换一次服务端凭据（Schannel 的 AcquireCredentialsHandle 会按
+// CERT_KEY_PROV_INFO 打开容器）。容器被删掉时这里会失败（0x8009030D）。
+bool CanAcquireCredential(const TlsServerIdentity* identity) {
+  const auto* schannel = dynamic_cast<const SchannelServerIdentity*>(identity);
+  if (schannel == nullptr) {
+    return false;
+  }
+  CredHandle cred{};
+  const SECURITY_STATUS status = nycdesk::transport::tls_core::AcquireServerCredential(
+      schannel->certificate(), SP_PROT_SSL3_SERVER | SP_PROT_TLS1_SERVER | SP_PROT_TLS1_1_SERVER, &cred);
+  if (status != SEC_E_OK) {
+    return false;
+  }
+  (void)::FreeCredentialsHandle(&cred);
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -169,13 +180,14 @@ int main() {
     CHECK(pin_first.size() == 64);
   }
   CHECK(!first_container.empty());
-  CHECK(ListContainers().count(first_container) == 0);
+  // 持久身份的容器属于身份文件：身份对象析构不删它（删了会误伤正在用同一身份的另一个宿主）。
+  CHECK(ListContainers().count(first_container) == 1);
 
-  // 同一份文件、新对象 = 复用同一张证书（宿主重启走的就是这条）。
+  // 同一份文件、新对象 = 复用同一张证书与同一个容器（宿主重启走的就是这条）。
   //
   // 断言里有**两条**，缺第二条就测不出最贵的那个缺陷：从 PFX 导入的证书如果没有绑上
-  // 私钥容器，Schannel 的 AcquireCredentialsHandle 会报 SEC_E_NO_CREDENTIALS
-  // (0x8009030E)，现象是"首次启动能用、重启后每条连接都握不上手" —— pin 照样算得出来，
+  // 私钥容器，Schannel 的 AcquireCredentialsHandle 会报 SEC_E_UNKNOWN_CREDENTIALS
+  // (0x8009030D)，现象是"首次启动能用、重启后每条连接都握不上手" —— pin 照样算得出来，
   // 所以只比 pin 的用例全绿。MakeProvider 走的就是产品握手的同一段准备。
   std::wstring second_container;
   {
@@ -187,6 +199,7 @@ int main() {
       CHECK(std::string(identity->SpkiPin()) == pin_first);
       second_container = ContainerOf(identity.get());
       CHECK(!second_container.empty());
+      CHECK(second_container == first_container);
       CHECK(ListContainers().count(second_container) == 1);
       nycdesk::transport::TlsServerProvider* provider = nullptr;
       CHECK(nycdesk::IsOk(identity->MakeProvider(&provider)));
@@ -194,31 +207,56 @@ int main() {
     }
   }
   CHECK(!second_container.empty());
-  CHECK(ListContainers().count(second_container) == 0);
+  CHECK(ListContainers().count(second_container) == 1);
 
-  // 损坏：改掉 PFX 中间的一个字节 → 必须失败、给出原因，且**不**覆盖原文件。
+  // 重启重叠：两个身份对象同时活着（旧宿主还没退完、新宿主已经起来），共用同一个容器；
+  // 旧对象析构**绝不能**把容器删掉，新对象必须还能换出服务端凭据（2026-12-30 事故形态）。
+  {
+    std::unique_ptr<TlsServerIdentity> old_identity;
+    std::unique_ptr<TlsServerIdentity> new_identity;
+    TlsServerIdentityInfo old_info;
+    TlsServerIdentityInfo new_info;
+    CHECK(Load(fixture.base, &old_identity, &old_info));
+    CHECK(Load(fixture.base, &new_identity, &new_info));
+    if (old_identity != nullptr && new_identity != nullptr) {
+      CHECK(ContainerOf(old_identity.get()) == first_container);
+      CHECK(ContainerOf(new_identity.get()) == first_container);
+      old_identity.reset();
+      CHECK(ListContainers().count(first_container) == 1);
+      CHECK(CanAcquireCredential(new_identity.get()));
+    }
+    new_identity.reset();
+    CHECK(ListContainers().count(first_container) == 1);
+  }
+
+  // 损坏：把 PFX 换成垃圾字节 → 必须失败、给出原因，且**不**覆盖原文件。
+  // 用一份拷贝来造损坏（原文件后面还要验证显式重置连容器一起删）。
   std::string original;
   CHECK(ReadFileBytes(fixture.identity_file(), &original));
   const std::string corrupted = "this is not a PKCS#12 file";
-  CHECK(WriteFileBytes(fixture.identity_file(), corrupted));
+  const std::string corrupt_base = fixture.directory + "\\corrupt-identity";
+  const std::string corrupt_file = corrupt_base + ".pfx";
+  CHECK(WriteFileBytes(corrupt_file, corrupted));
   {
     std::unique_ptr<TlsServerIdentity> identity;
     TlsServerIdentityInfo info;
-    CHECK(!Load(fixture.base, &identity, &info));
+    CHECK(!Load(corrupt_base, &identity, &info));
     CHECK(identity == nullptr);
     CHECK(!info.error.empty());
     std::fprintf(stdout, "  corrupt error=%s\n", info.error.c_str());
     std::string after;
-    CHECK(ReadFileBytes(fixture.identity_file(), &after));
+    CHECK(ReadFileBytes(corrupt_file, &after));
     CHECK(after == corrupted);
   }
+  CHECK(::DeleteFileA(corrupt_file.c_str()) != FALSE);
 
-  // 显式重置之后才允许生成新身份，且指纹必须不同。
+  // 显式重置之后才允许生成新身份，且指纹必须不同；重置连持久容器一起删（不留垃圾）。
   {
     std::string error;
     CHECK(nycdesk::IsOk(DeleteStoredTlsIdentity(fixture.base, &error)));
     CHECK(error.empty());
     CHECK(::GetFileAttributesA(fixture.identity_file().c_str()) == INVALID_FILE_ATTRIBUTES);
+    CHECK(ListContainers().count(first_container) == 0);
   }
   std::wstring regenerated_container;
   {
@@ -236,13 +274,15 @@ int main() {
     }
   }
   CHECK(!regenerated_container.empty());
-  CHECK(ListContainers().count(regenerated_container) == 0);
+  CHECK(regenerated_container != first_container);
+  CHECK(ListContainers().count(regenerated_container) == 1);
 
-  // 幂等清理：再删一次也是成功（清理动作不许因为"已经没有"而报错）。
+  // 幂等清理：再删一次也是成功（清理动作不许因为"已经没有"而报错），容器一并清掉。
   {
     std::string error;
     CHECK(nycdesk::IsOk(DeleteStoredTlsIdentity(fixture.base, &error)));
     CHECK(error.empty());
+    CHECK(ListContainers().count(regenerated_container) == 0);
   }
   return nycdesk::test_support::Finish("stored_identity");
 }

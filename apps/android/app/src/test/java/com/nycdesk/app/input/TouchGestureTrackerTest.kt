@@ -1243,92 +1243,237 @@ class TouchGestureTrackerTest {
         assertTrue("落地抖动 ±3mm 下仍应判滚动，实际 $log", log.any { it.startsWith("wheel(") })
         assertTrue("落地瞬态不该把整条手势锁成缩放，实际 $log", log.none { it.startsWith("zoom(") })
     }
-    // ---------- 三指滚轮（2026-11-28：双指要同时表达缩放/滚动/平移，三指无歧义） ----------
+    // ---------- 四指滚轮（2026-12-30：原三指通道改由四指接替，三指让给系统截屏） ----------
 
-    /** 三指落下：中点 (200,100)，初始间距 200px（与双指夹具同一套数字）。 */
-    private fun threeFingersDown(spanPx: Float = 200f) {
+    /** 四指落下：中点 (200,100)，初始间距 200px（与双指夹具同一套数字）。 */
+    private fun fourFingersDown(spanPx: Float = 200f) {
         tracker.down(100f, 100f, 0L)
         tracker.down(200f, 100f, 10L, 2, spanPx)
         tracker.down(200f, 100f, 20L, 3, TouchGestureTracker.NO_SPAN)
+        tracker.down(200f, 100f, 30L, 4, TouchGestureTracker.NO_SPAN)
     }
 
-    /** 三指中点位移按「40dp 一格」换算成滚轮，而且走的是三指通道、判成滚动。 */
+    /** 四指中点位移按「40dp 一格」换算成滚轮，而且走的是四指通道、判成滚动。 */
     @Test
-    fun threeFinger_centroidMapsToWheelNotches() {
-        threeFingersDown()
+    fun fourFinger_centroidMapsToWheelNotches() {
+        fourFingersDown()
         // 中点匀速下移 100px：夹具一格 = 100px；不给时间戳 = 按慢速步长（1.0 倍）。
         for (i in 1..10) {
-            tracker.move(200f, 100f + i * 10f, 3, TouchGestureTracker.NO_SPAN)
+            tracker.move(200f, 100f + i * 10f, 4, TouchGestureTracker.NO_SPAN)
         }
         assertEquals(1, notches("wheel"))
         assertEquals(0, notches("hwheel"))
-        assertTrue("三指手势不该产生缩放", zoomFactors.isEmpty())
+        assertTrue("四指手势不该产生缩放", zoomFactors.isEmpty())
         val diag = tracker.diag()
-        assertEquals(GestureChannel.THREE, diag.channel)
+        assertEquals(GestureChannel.FOUR, diag.channel)
         assertEquals(GestureVerdict.SCROLL, diag.verdict)
         assertEquals(1, diag.wheelNotches)
     }
 
-    /** 三指时两指间距怎么变都不算捏合：间距不是这条通道的输入。 */
+    /** 四指时两指间距怎么变都不算捏合：间距不是这条通道的输入。 */
     @Test
-    fun threeFinger_ignoresSpanChange() {
-        threeFingersDown(200f)
-        var clock = 20L
+    fun fourFinger_ignoresSpanChange() {
+        fourFingersDown(200f)
+        var clock = 30L
         // 中点几乎不动（共 12px），间距从 200px 拉到 600px —— 在双指里那是 3 倍缩放。
         for (i in 1..6) {
             clock += 16L
-            tracker.move(200f, 100f + i * 2f, 3, 200f + i * 66f, clock)
+            tracker.move(200f, 100f + i * 2f, 4, 200f + i * 66f, clock)
         }
-        assertTrue("三指的间距变化一律忽略", zoomFactors.isEmpty())
-        assertTrue("三指不平移视口", pans.isEmpty())
+        assertTrue("四指的间距变化一律忽略", zoomFactors.isEmpty())
+        assertTrue("四指不平移视口", pans.isEmpty())
         assertEquals("只走了 12px，不到一格", 0, notches("wheel"))
     }
 
-    /** 三指抬起一根剩两指：本场手势内**不重开**双指判定，全抬之后才恢复。 */
+    /** 四指抬起一根剩三指、再剩两指：本场手势内**不重开**双指判定，全抬之后才恢复。 */
     @Test
-    fun threeFinger_dropToTwoDoesNotRestartTwoFingerDecision() {
-        threeFingersDown()
+    fun fourFinger_dropToThreeOrTwoDoesNotRestartTwoFingerDecision() {
+        fourFingersDown()
         for (i in 1..10) {
-            tracker.move(200f, 100f + i * 10f, 3, TouchGestureTracker.NO_SPAN)
+            tracker.move(200f, 100f + i * 10f, 4, TouchGestureTracker.NO_SPAN)
         }
         assertEquals(1, notches("wheel"))
         val beforeCount = events.size
 
-        tracker.up(200f, 200f, 300L, 2)
-        // 两指中点跳到远处、间距也大变：若在这里重开双指判定，这一帧就会判成滚动或缩放。
-        tracker.move(600f, 700f, 2, 500f, 320L)
-        assertEquals("三指手势内不许重开双指判定", beforeCount, events.size)
+        // 剩三指：仍在四指通道的闩锁里，三指本身不得开启任何语义。
+        tracker.up(200f, 200f, 300L, 3)
+        tracker.move(600f, 700f, 3, 500f, 310L)
+        assertEquals("四指手势内不许重开三指/双指判定", beforeCount, events.size)
+
+        // 再抬一根剩两指：两指中点跳到远处、间距也大变：若在这里重开双指判定，这一帧就会判成滚动或缩放。
+        tracker.up(600f, 700f, 320L, 2)
+        tracker.move(600f, 700f, 2, 500f, 330L)
+        assertEquals("四指手势内不许重开双指判定", beforeCount, events.size)
         assertTrue("更不许中途变成缩放", zoomFactors.isEmpty())
 
         // 再抬一根剩单指：也不许退化成光标移动。
         tracker.up(600f, 700f, 340L, 1)
         tracker.move(600f, 700f, 1, TouchGestureTracker.NO_SPAN, 360L)
         assertEquals(beforeCount, events.size)
-        assertEquals(GestureChannel.THREE, tracker.diag().channel)
+        assertEquals(GestureChannel.FOUR, tracker.diag().channel)
 
         // 全部抬起：闩锁清掉，新的一场双指手势恢复正常。
         tracker.up(600f, 700f, 380L, 0)
         assertEquals(GestureChannel.NONE, tracker.diag().channel)
+        events.clear()
         tracker.down(100f, 100f, 500L)
         tracker.down(200f, 100f, 510L, 2, 200f)
-        for (i in 1..12) {
+        for (i in 1..20) {
             tracker.move(200f, 100f + i * 10f, 2, 200f)
         }
         // 越过阈值那 50px 不计入滚动（双指本来就这样：定性当帧把起点重置到当前点），
-        // 所以 120px 里只有剩下的部分换格；这里要证的是「闩锁清掉了」，不是精确格数。
+        // 200px 里剩下的 150px 换格；这里要证的是「闩锁清掉了」，不是精确格数。
         assertTrue("全抬之后双指滚动必须恢复（实际 ${notches("wheel")} 格）", notches("wheel") >= 1)
     }
 
-    /** 三指同样单轴优先：横向为主的划动只发 hwheel。 */
+    /** 四指同样单轴优先：横向为主的划动只发 hwheel。 */
     @Test
-    fun threeFinger_horizontalDominantEmitsOnlyHWheel() {
-        threeFingersDown()
+    fun fourFinger_horizontalDominantEmitsOnlyHWheel() {
+        fourFingersDown()
         // 每帧横 10px、纵 1px：横 120px 纵 12px，比值 10 → 只走横向。
         for (i in 1..12) {
-            tracker.move(200f + i * 10f, 100f + i, 3, TouchGestureTracker.NO_SPAN)
+            tracker.move(200f + i * 10f, 100f + i, 4, TouchGestureTracker.NO_SPAN)
         }
         assertEquals(1, notches("hwheel"))
         assertEquals("横向主导时纵向一个字都不发", 0, notches("wheel"))
+    }
+
+    /** 四指中途变五指：仍属同一滚轮通道，照常换算滚轮，不重开判定。 */
+    @Test
+    fun fourFinger_fiveFingersStayInWheelChannel() {
+        fourFingersDown()
+        // 先越过启动阈值：中点下移 60px。
+        for (i in 1..6) {
+            tracker.move(200f, 100f + i * 10f, 4, TouchGestureTracker.NO_SPAN)
+        }
+        // 第五根手指落下（down 事件带 pointers=5）：同一场四指滚轮重新起算，仍走同一通道。
+        tracker.down(200f, 200f, 40L, 5, TouchGestureTracker.NO_SPAN)
+        for (i in 1..20) {
+            tracker.move(200f, 200f + i * 10f, 5, TouchGestureTracker.NO_SPAN)
+        }
+        assertTrue("五指必须继续走四指滚轮通道（实际 ${notches("wheel")} 格）", notches("wheel") >= 2)
+        assertTrue("五指仍是四指滚轮通道，不许缩放", zoomFactors.isEmpty())
+        assertEquals(GestureChannel.FOUR, tracker.diag().channel)
+        tracker.up(200f, 400f, 600L, 0)
+        assertEquals(GestureChannel.NONE, tracker.diag().channel)
+    }
+
+    /** 四指滚轮也有抬手惯性：末速度够快 → 抬手后继续出格，并在 600ms 内自己停住。 */
+    @Test
+    fun fourFinger_inertia_afterQuickFlickKeepsEmittingThenStops() {
+        fourFingersDown()
+        tracker.move(200f, 160f, 4, TouchGestureTracker.NO_SPAN, 46L)   // +60 > 50 → 定性为滚动
+        tracker.move(200f, 200f, 4, TouchGestureTracker.NO_SPAN, 62L)   // 40px/16ms = 2500px/s
+        tracker.move(200f, 240f, 4, TouchGestureTracker.NO_SPAN, 78L)
+        val beforeUp = notches("wheel")
+        tracker.up(200f, 240f, 78L, 0)
+
+        assertTrue("末速度 2500px/s 应当甩出惯性", tracker.isInertiaActive)
+        assertTrue("第一次推进就该补齐格数", tracker.advanceInertia(178L))
+        val afterAdvance = notches("wheel")
+        assertTrue("惯性必须真的发出格数（抬手前 $beforeUp，100ms 后 $afterAdvance）", afterAdvance > beforeUp)
+        // 600ms 上限：到点必须自己停住，否则表现是「内容自己在那儿滚」。
+        tracker.advanceInertia(78L + WheelFeel.INERTIA_MAX_DURATION_MS + 5L)
+        assertFalse("超过 600ms 不该还在走", tracker.isInertiaActive)
+        assertFalse("停下之后不再发格", tracker.advanceInertia(78L + 5_000L))
+    }
+
+    // ---------- 三指让给系统截屏：不拦截、不产生任何语义（2026-12-30） ----------
+
+    /** 三指落下：中点 (200,100)，初始间距 200px（与四指夹具同一套数字）。 */
+    private fun threeFingersDown() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2, 200f)
+        tracker.down(200f, 100f, 20L, 3, TouchGestureTracker.NO_SPAN)
+    }
+
+    /** 三指轻触（快速全抬）不产生任何回调：不点左/右键、不发中键、不滚、不缩放。 */
+    @Test
+    fun threeFingerTap_emitsNothing() {
+        threeFingersDown()
+        // 3 → 2 → 1 → 0，全抬在 400ms 之内：过去这是中键单击，现在必须一声不响。
+        tracker.up(200f, 100f, 150L, 2)
+        tracker.up(200f, 100f, 160L, 1)
+        tracker.up(200f, 100f, 170L, 0)
+
+        assertTrue("三指轻触不许发任何按键/滚轮/缩放，实际 $events", events.isEmpty())
+        assertTrue("三指不许缩放", zoomFactors.isEmpty())
+        assertTrue("三指不许平移视口", pans.isEmpty())
+        assertEquals("全抬后通道必须回到空", GestureChannel.NONE, tracker.diag().channel)
+        assertEquals("全抬后不能卡在非空状态", GestureVerdict.IDLE, tracker.diag().verdict)
+
+        // 全抬之后单指 tap 照常工作（证明没有卡在中间状态）。
+        tracker.down(100f, 100f, 1000L)
+        tracker.up(100f, 100f, 1100L, 0)
+        assertEquals(listOf("Left:down@(100.0,100.0)", "Left:up@(100.0,100.0)"), events)
+    }
+
+    /** 三指拖动不产生滚轮/横向滚轮/缩放；中途剩两指也不重开双指判定。 */
+    @Test
+    fun threeFingerDrag_emitsNoWheelOrZoom() {
+        threeFingersDown()
+        // 纵向大位移（过去会滚好几格）+ 横向位移 + 间距大改（过去双指里是捏合）。
+        for (i in 1..12) {
+            tracker.move(200f + i * 8f, 100f + i * 20f, 3, 200f + i * 30f, 20L + i * 16L)
+        }
+        assertEquals("三指拖动期间不许进入任何通道", GestureChannel.NONE, tracker.diag().channel)
+        tracker.up(296f, 340f, 220L, 2)
+        // 剩两指：中点继续走、间距变化 —— 若重开双指判定就会判成滚动或缩放。
+        for (i in 1..6) {
+            tracker.move(296f + i * 10f, 340f + i * 15f, 2, 500f + i * 20f, 230L + i * 16L)
+        }
+        tracker.up(356f, 430f, 330L, 1)
+        tracker.move(356f, 430f, 1, TouchGestureTracker.NO_SPAN, 340L)
+        tracker.up(356f, 430f, 350L, 0)
+
+        assertTrue("三指拖动不许发任何按键/滚轮，实际 $events", events.isEmpty())
+        assertTrue("三指不许发横向滚轮", notches("hwheel") == 0)
+        assertTrue("三指不许缩放", zoomFactors.isEmpty())
+        assertTrue("三指不许平移视口", pans.isEmpty())
+        assertEquals(GestureChannel.NONE, tracker.diag().channel)
+
+        // 全抬后双指滚轮恢复（没有卡在三指静默闩锁里）。
+        events.clear()
+        tracker.down(100f, 100f, 1000L)
+        tracker.down(200f, 100f, 1010L, 2, 200f)
+        for (i in 1..20) {
+            tracker.move(200f, 100f + i * 10f, 2, 200f)
+        }
+        assertTrue("全抬之后双指滚动必须恢复（实际 ${notches("wheel")} 格）", notches("wheel") >= 1)
+    }
+
+    /** 双指滚动途中第三指落下（系统截屏抢事件前的几帧）：立即静默，不继续滚、不发点击。 */
+    @Test
+    fun threeFingerDuringTwoFingerScroll_goesSilent() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2, 200f)
+        tracker.move(200f, 160f, 2, 200f, 26L)   // 越过阈值 → 双指滚动
+        tracker.move(200f, 200f, 2, 200f, 42L)
+        val beforeCount = events.size
+        // 第三指落下：转静默，之后三指/两指怎么动都不再发帧。
+        tracker.down(200f, 100f, 58L, 3, TouchGestureTracker.NO_SPAN)
+        for (i in 1..6) {
+            tracker.move(200f, 200f + i * 20f, 3, TouchGestureTracker.NO_SPAN, 58L + i * 16L)
+        }
+        tracker.up(200f, 320f, 170L, 2)
+        tracker.move(200f, 400f, 2, 500f, 190L)
+        tracker.up(200f, 400f, 210L, 0)
+
+        assertEquals("三指落下后不许再发任何帧", beforeCount, events.size)
+        assertTrue(
+            "三指不许补中键/左键/右键，实际 $events",
+            events.none { it.startsWith("Middle:") || it.startsWith("Left:") || it.startsWith("Right:") },
+        )
+        assertEquals(GestureChannel.NONE, tracker.diag().channel)
+
+        // 全抬后双指恢复。
+        events.clear()
+        tracker.down(100f, 100f, 1000L)
+        tracker.down(200f, 100f, 1010L, 2, 200f)
+        for (i in 1..20) {
+            tracker.move(200f, 100f + i * 10f, 2, 200f)
+        }
+        assertTrue("全抬之后双指滚动必须恢复（实际 ${notches("wheel")} 格）", notches("wheel") >= 1)
     }
 
     // ---------- 交互体系 v2：方向锁定 / 灵敏度 / 死区 / 单击上限 ----------
@@ -1429,21 +1574,22 @@ class TouchGestureTrackerTest {
         )
     }
 
-    // ---------- 三指轻触 = 中键单击（2026-11-28） ----------
+    // ---------- 四指轻触 = 中键单击（原三指轻触，2026-12-30 改四指） ----------
 
     /**
-     * 三指落下后原地全部抬起（阈值内）= 中键单击。
+     * 四指落下后原地全部抬起（阈值内）= 中键单击。
      *
-     * 落点取**抬起时的三指中点**：三指手势的位置输入本来就只有中点这一个量，
+     * 落点取**抬起时的四指中点**：四指手势的位置输入本来就只有中点这一个量，
      * 拿某一根手指的坐标会让「中键点到哪儿」取决于哪根手指先落。
      */
     @Test
-    fun threeFingerTap_emitsMiddleClick() {
-        threeFingersDown()
-        // 三指全部抬起：3 → 2 → 1 → 0，第三指落下 20ms、全抬 170ms，远在 400ms 之内。
-        tracker.up(200f, 100f, 150L, 2)
-        tracker.up(200f, 100f, 160L, 1)
-        tracker.up(200f, 100f, 170L, 0)
+    fun fourFingerTap_emitsMiddleClick() {
+        fourFingersDown()
+        // 四指全部抬起：4 → 3 → 2 → 1 → 0，第四指落下 30ms、全抬 190ms，远在 400ms 之内。
+        tracker.up(200f, 100f, 160L, 3)
+        tracker.up(200f, 100f, 170L, 2)
+        tracker.up(200f, 100f, 180L, 1)
+        tracker.up(200f, 100f, 190L, 0)
 
         assertEquals(
             listOf("Middle:down@(200.0,100.0)", "Middle:up@(200.0,100.0)"),
@@ -1457,9 +1603,9 @@ class TouchGestureTrackerTest {
      * 这一条同时钉住「阈值之内不转滚轮」：走了 5px 一个滚轮格都不该发。
      */
     @Test
-    fun threeFingerTap_landsAtCentroidWhenLifted() {
-        threeFingersDown()
-        tracker.move(205f, 100f, 3, TouchGestureTracker.NO_SPAN, 60L)
+    fun fourFingerTap_landsAtCentroidWhenLifted() {
+        fourFingersDown()
+        tracker.move(205f, 100f, 4, TouchGestureTracker.NO_SPAN, 60L)
         tracker.up(205f, 100f, 200L, 0)
 
         assertEquals(
@@ -1469,46 +1615,48 @@ class TouchGestureTrackerTest {
     }
 
     /**
-     * 三指拖动一旦越过启动阈值就转滚轮，抬手**不再**补一次中键单击。
+     * 四指拖动一旦越过启动阈值就转滚轮，抬手**不再**补一次中键单击。
      *
-     * 这是三指轻触与「三指滚轮」共存的那条线：位移是唯一的判据，
+     * 这是四指轻触与「四指滚轮」共存的那条线：位移是唯一的判据，
      * 越过之后这场手势只剩滚轮一种结局（与双指定性后锁死同一个道理）。
      */
     @Test
-    fun threeFingerDragBeyondSlop_emitsWheelAndNoMiddle() {
-        threeFingersDown()
+    fun fourFingerDragBeyondSlop_emitsWheelAndNoMiddle() {
+        fourFingersDown()
         // 中点下移 100px > 50px 阈值：越过之后每帧都进滚动通道。
-        for (i in 1..10) tracker.move(200f, 100f + i * 10f, 3, TouchGestureTracker.NO_SPAN)
+        for (i in 1..10) tracker.move(200f, 100f + i * 10f, 4, TouchGestureTracker.NO_SPAN)
         tracker.up(200f, 200f, 300L, 0)
 
-        assertTrue("三指拖动必须照旧滚轮（实际 $events）", notches("wheel") >= 1)
+        assertTrue("四指拖动必须照旧滚轮（实际 $events）", notches("wheel") >= 1)
         assertTrue("越过阈值之后不许再补中键", events.none { it.startsWith("Middle:") })
     }
 
     /**
-     * 三指按住超过长按阈值（400ms）再抬起：**不发**中键。
+     * 四指按住超过长按阈值（400ms）再抬起：**不发**中键。
      *
-     * 「轻触」这个词本身就有时长含义：按住三指半秒是「按住」而不是「点一下」，
+     * 「轻触」这个词本身就有时长含义：按住四指半秒是「按住」而不是「点一下」，
      * 上限沿用长按阈值（判定器里只有这一个时间常量，不另造一个）。
      */
     @Test
-    fun threeFingerHoldBeyondLongPress_emitsNothing() {
-        threeFingersDown()
-        tracker.up(200f, 100f, 500L, 2)
-        tracker.up(200f, 100f, 520L, 1)
-        tracker.up(200f, 100f, 540L, 0)
+    fun fourFingerHoldBeyondLongPress_emitsNothing() {
+        fourFingersDown()
+        tracker.up(200f, 100f, 500L, 3)
+        tracker.up(200f, 100f, 520L, 2)
+        tracker.up(200f, 100f, 540L, 1)
+        tracker.up(200f, 100f, 560L, 0)
 
         assertTrue("按过 400ms 就不算轻触，实际 $events", events.isEmpty())
     }
 
-    /** 三指轻触在任何双指路由下都发中键：三指通道不与任何手势竞争。 */
+    /** 四指轻触在任何双指路由下都发中键：四指通道不与任何手势竞争。 */
     @Test
-    fun threeFingerTap_emitsMiddleRegardlessOfPanMode() {
+    fun fourFingerTap_emitsMiddleRegardlessOfPanMode() {
         tracker.twoFingerPansViewport = true
-        threeFingersDown()
-        tracker.up(200f, 100f, 150L, 2)
-        tracker.up(200f, 100f, 160L, 1)
-        tracker.up(200f, 100f, 170L, 0)
+        fourFingersDown()
+        tracker.up(200f, 100f, 160L, 3)
+        tracker.up(200f, 100f, 170L, 2)
+        tracker.up(200f, 100f, 180L, 1)
+        tracker.up(200f, 100f, 190L, 0)
 
         assertEquals(
             listOf("Middle:down@(200.0,100.0)", "Middle:up@(200.0,100.0)"),
@@ -1516,12 +1664,13 @@ class TouchGestureTrackerTest {
         )
     }
 
-    /** 手势被取消（ACTION_CANCEL）时三指轻触作废：不许在取消路径上补发中键。 */
+    /** 手势被取消（ACTION_CANCEL）时四指轻触作废：不许在取消路径上补发中键。 */
     @Test
-    fun threeFingerTap_cancelledEmitsNothing() {
-        threeFingersDown()
+    fun fourFingerTap_cancelledEmitsNothing() {
+        fourFingersDown()
         tracker.cancel()
         assertTrue("取消不许补中键，实际 $events", events.isEmpty())
+        assertEquals(GestureChannel.NONE, tracker.diag().channel)
     }
 
     // ---------- 锁存键下的单指拖动（工具条「按住中键」） ----------

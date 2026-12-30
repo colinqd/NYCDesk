@@ -474,7 +474,8 @@ internal fun MainActivity.applyVideoGeometry() {
         frameWidth = frame?.width,
         frameHeight = frame?.height,
         viewportWidth = boxWidth.toDouble(),
-        viewportHeight = boxHeight.toDouble(),
+        // 自查的视口是 fit 实际用的盒子（键盘避让时可能是未缩矮的完整高度 / 退回后的可见高度）。
+        viewportHeight = viewport.fitBoxHeight(boxHeight.toDouble()),
         scale = viewport.scale,
         usedDesktopAspect = viewport.aspectRatio,
         ackDesktopAspect = viewport.declaredAspect,
@@ -784,11 +785,13 @@ internal fun MainActivity.edgePushAt(x: Float, y: Float): EdgeAutoPan.Push {
     }
     // 按**可见区**（内容 ∩ 控件）算，而不是整个控件：1x 时上下是黑边，
     // 手指在黑边里推不该让画面动；放大后内容顶到屏幕边上，那边就是可见区的边。
+    // 键盘弹出时可见区到键盘上沿为止（fit 已含键盘避让的上移量）。
     val fit = viewport.fit(stage.width.toDouble(), stage.height.toDouble())
+    val visibleHeight = (viewport.keyboardVisibleHeight ?: stage.height.toDouble()).toFloat()
     return EdgeAutoPan.pushIn(
         x, y,
         EdgeAutoPan.visibleBox(
-            stage.width.toFloat(), stage.height.toFloat(),
+            stage.width.toFloat(), visibleHeight,
             fit.offsetX.toFloat(), fit.offsetY.toFloat(),
             fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
         ),
@@ -829,7 +832,7 @@ internal fun MainActivity.logEdgePan(dx: Float, dy: Float, moved: Boolean) {
     val (slackX, slackY) = viewport.panSlack(w, h)
     val fit = viewport.fit(w, h)
     val box = EdgeAutoPan.visibleBox(
-        w.toFloat(), h.toFloat(),
+        w.toFloat(), (viewport.keyboardVisibleHeight ?: h).toFloat(),
         fit.offsetX.toFloat(), fit.offsetY.toFloat(),
         fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
     )
@@ -1066,11 +1069,14 @@ internal fun MainActivity.refreshGeometry(relayout: Boolean = true) {
     val text = String.format(
         Locale.US,
         "%s|frame=%s|view=%dx%d|draw=%s|surface=%s|buf=%s|pan=%.0f,%.0f|rubber=%.0f,%.0f" +
-            "|desktop=%.4f|audit=%s",
+            "|desktop=%.4f|audit=%s|lift=%.0f|kbvis=%.0f|kbfull=%.0f",
         geometryLabel.text, frame, stage.width, stage.height, draw, surface, buffer,
         viewport.panOffsetX, viewport.panOffsetY,
         viewport.overscrollDisplayX, viewport.overscrollDisplayY,
         viewport.aspectRatio, if (lastGeomAudit.isEmpty()) "-" else lastGeomAudit,
+        viewport.keyboardLiftPx,
+        viewport.keyboardVisibleHeight ?: 0.0,
+        viewport.keyboardFullHeight ?: 0.0,
     )
     if (text != loggedGeometry) {
         loggedGeometry = text

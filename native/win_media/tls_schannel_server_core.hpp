@@ -65,8 +65,10 @@ class EphemeralIdentity {
 // 格式的文件（Linux 侧同一个文件、同一套口令为空/文件权限 0600 的口径）。
 // 代价必须说清楚：私钥因此变成**可导出**的（文件里就有），保护边界从"CNG 不可导出"
 // 降为"文件权限"（Windows DACL / Linux 0600）——这是持久身份必须落盘的必然代价。
-// 导入时**不带** CRYPT_USER_KEYSET：临时键集随证书上下文存活，退出即消失 ——
-// 每次启动都建一个持久容器会把用户的 KSP 越拖越大（NYCD-23 的教训）。
+// Windows 侧导入 PFX 时私钥会持久化到用户 KSP（容器名 = PFX 的 friendlyName）：
+// 持久身份带 PKCS12_ALLOW_OVERWRITE_KEY 复用同名容器，容器随身份文件同寿命、
+// 不随进程退出删除（2026-12-30 事故）；只有进程内自签的 EphemeralIdentity 才用
+// 进程唯一容器名并在析构时删除。
 bool ExportIdentityPfx(PCCERT_CONTEXT cert, const std::string& path);
 
 // 叶子证书 SPKI 的 SHA-256（64 位小写 hex）。两侧 pin 校验都用它，口径必须只有一份。

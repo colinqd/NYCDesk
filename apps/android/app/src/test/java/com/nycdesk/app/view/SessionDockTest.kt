@@ -127,11 +127,9 @@ class SessionDockTest {
             SessionDock.ROW_LATCH_LEFT,
             SessionDock.ROW_LATCH_MIDDLE,
             SessionDock.ROW_MODE,
-            SessionDock.ROW_LOCK_SCREEN,
             SessionDock.ROW_PRIVACY,
             SessionDock.ROW_PRIVACY_BLOCK_INPUT,
             SessionDock.ROW_PRIVACY_MUTE_LINK,
-            SessionDock.ROW_UNLOCK,
             SessionDock.ROW_UNLOCK_SERVICE,
             SessionDock.ROW_SENSITIVITY,
             SessionDock.ROW_DETAIL,
@@ -142,6 +140,66 @@ class SessionDockTest {
         for (id in listOf(SessionDock.ROW_PRIVACY_BLOCK_INPUT, SessionDock.ROW_PRIVACY_MUTE_LINK)) {
             assertEquals("$id 必须在远程分组里", SessionDock.GROUP_REMOTE, rows.first { it.id == id }.group)
         }
+    }
+
+    @Test
+    fun `锁屏远端与远程解锁两行已从抽屉删除——底栏两枚槽位保持不动，解锁服务保留`() {
+        // 2026-12-30（用户 08:13）：抽屉里的「锁屏远端」「远程解锁」与底栏「锁屏」「解锁」是同一个动作。
+        val rowIds = SessionDock.rows().map { it.id }
+        assertFalse(
+            "锁屏远端与底栏「锁屏」槽重复，抽屉里不该再有一行",
+            rowIds.contains(SessionDock.LOCK_SCREEN),
+        )
+        assertFalse(
+            "远程解锁与底栏「解锁」槽重复，抽屉里不该再有一行",
+            rowIds.contains(SessionDock.UNLOCK),
+        )
+        val slotIds = slots().map { it.id }
+        assertTrue("底栏「锁屏」槽必须保持不动", slotIds.contains(SessionDock.LOCK_SCREEN))
+        assertTrue("底栏「解锁」槽必须保持不动", slotIds.contains(SessionDock.UNLOCK))
+        // 用户原话写「解锁服务」，但与底栏解锁按钮同动作的是「远程解锁」行；解锁服务行保留
+        // （它是启停被控端解锁服务的唯一入口）。
+        val service = SessionDock.rows().single { it.id == SessionDock.ROW_UNLOCK_SERVICE }
+        assertEquals("解锁服务行仍在远端分组", SessionDock.GROUP_REMOTE, service.group)
+        assertEquals(SessionDock.RowLayout.COMPACT, service.layout)
+    }
+
+    @Test
+    fun `显示、输入、远端三组是紧凑按钮，断开、详情、灵敏度仍是整宽行`() {
+        val rows = SessionDock.rows()
+        val compactGroups = setOf(SessionDock.GROUP_VIEW, SessionDock.GROUP_INPUT, SessionDock.GROUP_REMOTE)
+        for (row in rows) {
+            val want = if (row.group in compactGroups) SessionDock.RowLayout.COMPACT else SessionDock.RowLayout.FULL
+            assertEquals("${row.id}（${row.group}）的排布口径", want, row.layout)
+        }
+        // 逐组钉住成员与顺序：紧凑化只改排布，不改分组与顺序。
+        assertEquals(
+            listOf(
+                SessionDock.ROW_FIT, SessionDock.ROW_ACTUAL, SessionDock.ROW_ZOOM_IN,
+                SessionDock.ROW_ZOOM_OUT, SessionDock.ROW_DIAG,
+            ),
+            rows.filter { it.group == SessionDock.GROUP_VIEW }.map { it.id },
+        )
+        assertEquals(
+            listOf(
+                SessionDock.ROW_ROTATE, SessionDock.ROW_LOCK, SessionDock.ROW_LATCH_LEFT,
+                SessionDock.ROW_LATCH_MIDDLE, SessionDock.ROW_MODE,
+            ),
+            rows.filter { it.group == SessionDock.GROUP_INPUT }.map { it.id },
+        )
+        assertEquals(
+            listOf(
+                SessionDock.ROW_PRIVACY, SessionDock.ROW_PRIVACY_BLOCK_INPUT,
+                SessionDock.ROW_PRIVACY_MUTE_LINK, SessionDock.ROW_UNLOCK_SERVICE,
+            ),
+            rows.filter { it.group == SessionDock.GROUP_REMOTE }.map { it.id },
+        )
+        // 危险行、详情、灵敏度保持整宽。
+        val full = rows.filter { it.layout == SessionDock.RowLayout.FULL }.map { it.id }
+        assertEquals(
+            listOf(SessionDock.ROW_DISCONNECT, SessionDock.ROW_DETAIL, SessionDock.ROW_SENSITIVITY),
+            full,
+        )
     }
 
     @Test

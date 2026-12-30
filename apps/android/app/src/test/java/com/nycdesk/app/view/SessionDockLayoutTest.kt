@@ -206,6 +206,65 @@ class SessionDockLayoutTest {
     private data class Quad(val name: String, val w: Int, val h: Int, val d: Float)
 
     @Test
+    fun `紧凑按钮按可用宽度每行 2 到 3 枚，且每枚都不低于 48dp 触达`() {
+        // 从抽屉真实几何推正文可用宽度：抽屉宽 − 2 × 正文内边距。
+        fun contentPx(w: Int, h: Int, d: Float): Int {
+            val b = placed(w, h, ToolbarAnchor(1.0, 1.0), SessionDock.SLOT_MAX, d)
+            val sheet = SessionDockLayout.sheet(w, h, d, b, 0, drawerHeightDp)
+            return sheet.width - 2 * UiPalette.px(CompactDockGrid.SHEET_BODY_PADDING_DP, d)
+        }
+        // 360dp 竖屏（1080×2400 @3）：正文 320dp → 3 枚，每枚 104dp。
+        val p360 = contentPx(portraitWidth, portraitHeight, density)
+        assertEquals(UiPalette.px(320, density), p360)
+        assertEquals(3, CompactDockGrid.columns(p360, density))
+        assertEquals(UiPalette.px(104, density), CompactDockGrid.cellWidth(p360, 3, density))
+        // 320dp 小屏（640×960 @2）：正文 280dp → 2 枚，每枚 138dp。
+        val p320 = contentPx(640, 960, 2f)
+        assertEquals(UiPalette.px(280, 2f), p320)
+        assertEquals(2, CompactDockGrid.columns(p320, 2f))
+        assertEquals(UiPalette.px(138, 2f), CompactDockGrid.cellWidth(p320, 2, 2f))
+        // 横屏 2400×1080 @3：可用再宽也最多 3 枚。
+        val land = contentPx(landscapeWidth, landscapeHeight, density)
+        assertTrue("横屏可用宽度应大于 360dp 竖屏：$land", land > p360)
+        assertEquals(3, CompactDockGrid.columns(land, density))
+        // 320dp / 360dp / 横屏三种真实宽度下，每行 2–3 枚的每种排法都 ≥48dp 触达。
+        for ((content, d) in listOf(p320 to 2f, p360 to density, land to density)) {
+            val cols = CompactDockGrid.columns(content, d)
+            assertTrue("列数必须在 2..3：$cols", cols in 2..3)
+            for (rowCount in 2..cols) {
+                val cell = CompactDockGrid.cellWidth(content, rowCount, d)
+                assertTrue(
+                    "可用 ${content}px / 每行 $rowCount 枚 → 每枚 ${cell}px 低于 48dp",
+                    cell >= UiPalette.px(UiPalette.TOUCH_DP, d),
+                )
+            }
+        }
+        // 尚未量到宽度时取 3；极窄也不退化成一行 1 枚。
+        assertEquals(3, CompactDockGrid.columns(0, density))
+        assertEquals(2, CompactDockGrid.columns(UiPalette.px(120, density), density))
+    }
+
+    @Test
+    fun `紧凑行均分——显示与输入 5 行 3 列排 3+2，远端 4 行排 2+2`() {
+        assertEquals(listOf(3, 2), CompactDockGrid.rowSizes(5, 3))
+        assertEquals(listOf(2, 2), CompactDockGrid.rowSizes(4, 3))
+        assertEquals(listOf(2, 2, 1), CompactDockGrid.rowSizes(5, 2))
+        assertEquals(listOf(3), CompactDockGrid.rowSizes(3, 3))
+        assertEquals(listOf(2), CompactDockGrid.rowSizes(2, 3))
+        assertEquals(emptyList<Int>(), CompactDockGrid.rowSizes(0, 3))
+        // 与抽屉真实行数对得上（360dp 竖屏 3 列）：显示 5、输入 5、远端 4。
+        val rows = SessionDock.rows().filter { it.layout == SessionDock.RowLayout.COMPACT }
+        for (group in listOf(SessionDock.GROUP_VIEW, SessionDock.GROUP_INPUT)) {
+            val count = rows.count { it.group == group }
+            assertEquals("$group 应有 5 枚紧凑按钮", 5, count)
+            assertEquals(listOf(3, 2), CompactDockGrid.rowSizes(count, 3))
+        }
+        val remote = rows.count { it.group == SessionDock.GROUP_REMOTE }
+        assertEquals("远端组应有 4 枚紧凑按钮", 4, remote)
+        assertEquals(listOf(2, 2), CompactDockGrid.rowSizes(remote, 3))
+    }
+
+    @Test
     fun `重叠判据是双向的——它既会说真也会说假`() {
         val a = DockRect(0, 0, 10, 10)
         assertTrue("相交的矩形必须报重叠（否则上面那些「不重叠」全是假绿）", a.overlaps(DockRect(5, 5, 15, 15)))

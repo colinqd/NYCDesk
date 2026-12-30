@@ -461,7 +461,11 @@ class MainActivity : Activity() {
     /// 状态机单独成类（`session/RemoteControlState.kt`，纯 Kotlin + JVM 单测）：这个功能
     /// 有两处「看起来对」的错法——锁屏后让用户以为断线了、隐私屏降级却报成功——都只有把
     /// 判断从点击回调里挪出来才钉得住。
-    internal val remoteControl = RemoteControlState()
+    internal val remoteControl = RemoteControlState(
+        nowMs = { SystemClock.elapsedRealtime() },
+        ackGuardMs = RemoteControlState.PRIVACY_ACK_GUARD_MS,
+        log = { line -> Log.i("NYCDESK", line) },
+    )
 
     /**
      * 远程解锁的界面状态机（`session/RemoteUnlockState.kt`，纯 Kotlin + JVM 单测）。
@@ -477,7 +481,7 @@ class MainActivity : Activity() {
      * 记住的锁屏密码（功能 1）：密文在 SharedPreferences，密钥在 AndroidKeyStore。
      *
      * 只在「点解锁发出去」到「收到 ack」之间持有这一次的明文（[pendingUnlockPassword]），
-     * 收到结论立刻置 null；磁盘上永远只有密文。开关关掉时 [UnlockSecretStore] 自己会清。
+     * 收到结论立刻清零；磁盘上永远只有密文。开关关掉时 [UnlockSecretStore] 自己会清。
      */
     internal val unlockSecrets: UnlockSecretStore by lazy {
         UnlockSecretStore(
@@ -489,8 +493,14 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 本次在途解锁的明文，仅用于成功之后写回 Keystore；收到 ack 即清空引用。 */
-    internal var pendingUnlockPassword: String? = null
+    /**
+     * 本次在途解锁的口令（可擦持有者，仅用于成功之后写回 Keystore）。
+     *
+     * 收到 ack、发送失败、35s 超时、以及会话结束（断线/主动断开）都必须清零 —— 会话结束时
+     * pendingSeq 已被 onSessionEnded 清掉，迟到的 ack 与超时都会被状态机拒绝，所以清理不能
+     * 只挂在结论路径上（NYCD-474 F3）。
+     */
+    internal val pendingUnlockPassword = PendingSecret()
 
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
     internal var edgePanPush = EdgeAutoPan.Push()
@@ -626,6 +636,20 @@ class MainActivity : Activity() {
 
     /// 最近一次上报给远端的归一化坐标。锁存左键时就按这个点按下，避免「按下」与「光标所在处」不一致。
     internal var lastPoint = NormalizedPoint(5000, 5000)
+
+    // ---- 系统输入法避让（NYCD-481，见 MainActivityIme.kt）----
+    /// 当前生效的 IME 高度（px，动画中为插值；0 = 键盘收起）。
+    internal var imeHeightPx: Int = 0
+    /// insets 报告的最终 IME 高度（动画结束落定用）。
+    internal var imeTargetHeightPx: Int = 0
+    /// 键盘 insets 动画是否在跑（动画期间由逐帧回调驱动，insets 回调只记目标）。
+    internal var imeAnimating: Boolean = false
+    /// IME 监听是否已安装（wireEvents 调一次）。
+    internal var imeWatcherInstalled: Boolean = false
+    /// 键盘避让的关注点（远端归一化纵坐标 0..1）：最后一次点击/远端光标，缺省 0.5 视口中心。
+    internal var keyboardFocusV: Double = 0.5
+    /// 最近一条 ime_lift 日志（去重）。
+    internal var loggedImeLift: String = ""
 
     /// 浮动鼠标控制器（画成一只小鼠标）：三颗锁存键 + 中缝滚轮的 ▲/▼ + 全部释放。
     /// 位置与展开态与工具条同一套归一化存储。
@@ -1257,6 +1281,8 @@ class MainActivity : Activity() {
     internal val CAMERA_WATCH_TICK_MS = 1_000L
 
     private fun wireEvents() {
+        // 系统输入法避让（NYCD-481）：读 IME 高度喂给 viewport（键盘弹出上移画面、收起清零）。
+        installImeLiftWatcher()
         // 角色卡片与方式按钮的点击监听在创建时各自挂好（它们只改一个值，见 switchMode）。
         listOf(connectStringInput).forEach { field ->
             field.addTextChangedListener(AfterTextChanged {
@@ -1364,12 +1390,14 @@ class MainActivity : Activity() {
             pad.onButton = { button, x, y, down, fromDoubleTap ->
                 lastPoint = NormalizedPoint(x, y)
                 // 按键帧单独留痕：真机验收要按 host 日志数 down/up 的配对，
-                // 而「谁发的这一帧」（手势 / 三指轻触 / 锁存）只有这一侧说得清。
+                // 而「谁发的这一帧」（手势 / 四指轻触 / 锁存）只有这一侧说得清。
                 Log.i(
                     "NYCDESK",
                     "gesture_out=button button=" + button + " down=" + down +
                         " double=" + fromDoubleTap + " at=" + x + "," + y,
                 )
+                // 键盘避让的关注点 = 最后一次按下的远端落点（键盘开着时按新落点重算上移）。
+                if (down) onRemoteClickFocus(y)
                 val s = session
                 val action = if (down) "按下" else "抬起"
                 if (s == null) {
