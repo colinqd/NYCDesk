@@ -165,34 +165,34 @@ object DebugGestureProbe {
                                 " alpha=${String.format(java.util.Locale.US, "%.2f", v.alpha)}",
                         )
                     }
-                    // 三指轻触 = 中键单击：三指落下、原地全抬（阈值内）。
-                    // adb 只能发单指，而这条判据的两个量（时长、中点位移）都要求三根真手指，
+                    // 四指轻触 = 中键单击：四指落下、原地全抬（阈值内）。
+                    // adb 只能发单指，而这条判据的两个量（时长、中点位移）都要求四根真手指，
                     // 所以只能在进程内造 MotionEvent —— 进 View 之后走的手势判定与归一化
                     // 与真人手指完全同一条。
-                    "threefingertap" -> padProvider()?.let {
-                        injectThreeFingerTap(
+                    "fourfingertap" -> padProvider()?.let {
+                        injectFourFingerTap(
                             it,
                             intent.getIntExtra("x", 0),
                             intent.getIntExtra("y", 0),
                             intent.getIntExtra("hold_ms", 40),
                         )
-                        reportDiag(it, "threefingertap")
+                        reportDiag(it, "fourfingertap")
                     }
                     // 鼠标面板的真实屏幕矩形与各按钮矩形：自动化要把面板拖到别处、
                     // 要点面板上的锁存按钮，而 uiautomator 在 30fps 视频下取不到 idle state。
                     "panel" -> panelProvider()?.let { v ->
                         dumpView(v, "panel")
                     }
-                    // 三指拖动 = 滚轮的**无歧义**通道：三指中点位移走同一套
-                    // 「40dp 一格 + 速度自适应 + 单轴优先」，间距变化一律忽略。
-                    "threefinger" -> padProvider()?.let {
-                        injectThreeFingerDrag(
+                    // 四指拖动 = 滚轮的**无歧义**通道：四指中点位移走同一套
+                    // 「40dp 一格 + 速度自适应 + 惯性 + 单轴优先」，间距变化一律忽略。
+                    "fourfinger" -> padProvider()?.let {
+                        injectFourFingerDrag(
                             it,
                             intent.getIntExtra("dx", 0),
                             intent.getIntExtra("dy", 300),
                             intent.getIntExtra("frames", 30),
                             intent.getIntExtra("span_drift", 0),
-                        ) { reportDiag(it, "threefinger") }
+                        ) { reportDiag(it, "fourfinger") }
                     }
                     // L1 旁路开关（只给验收 A/B）：off=true 时手势期间不重排画面，
                     // 也就是「本地变换存在之前」的行为。
@@ -636,13 +636,13 @@ object DebugGestureProbe {
     }
 
     /**
-     * 三指轻触：三指在画面中心竖排落下，原地停 [holdMs] 后逐根抬起。
+     * 四指轻触：四指在画面中心竖排落下，原地停 [holdMs] 后逐根抬起。
      *
-     * 两个判据都要真实：**时长**从第三指落下算起（<400ms 才算轻触），**中点位移**为 0
+     * 两个判据都要真实：**时长**从第四指落下算起（<400ms 才算轻触），**中点位移**为 0
      * （不能靠「反正没动」假定，事件序列里确实没有一条 MOVE）。
-     * 三指排成一条竖线是为了让中点正好落在 centerX/centerY —— 中键的落点断言才有确定值。
+     * 四指排成一条竖线是为了让中点正好落在 centerX/centerY —— 中键的落点断言才有确定值。
      */
-    private fun injectThreeFingerTap(pad: InputPadView, xPx: Int, yPx: Int, holdMs: Int) {
+    private fun injectFourFingerTap(pad: InputPadView, xPx: Int, yPx: Int, holdMs: Int) {
         val width = pad.width
         val height = pad.height
         if (width <= 0 || height <= 0) return
@@ -662,7 +662,7 @@ object DebugGestureProbe {
             val coords = Array(pointerCount) { index ->
                 MotionEvent.PointerCoords().apply {
                     this.x = centerX
-                    // 纵向等距排开，质心正好落在 centerY（与三指拖动同一套排布）。
+                    // 纵向等距排开，质心正好落在 centerY（与四指拖动同一套排布）。
                     this.y = centerY + span * (index - (pointerCount - 1) / 2f)
                     pressure = 1f
                     size = 1f
@@ -681,7 +681,11 @@ object DebugGestureProbe {
         send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
         clock += 16
         send(MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3, clock)
+        clock += 16
+        send(MotionEvent.ACTION_POINTER_DOWN or (3 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 4, clock)
         clock += holdMs.coerceAtLeast(0)
+        clock += 16
+        send(MotionEvent.ACTION_POINTER_UP or (3 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 4, clock)
         clock += 16
         send(MotionEvent.ACTION_POINTER_UP or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3, clock)
         clock += 16
@@ -691,13 +695,13 @@ object DebugGestureProbe {
     }
 
     /**
-     * 三指拖动：三指中点沿 (dx, dy) 匀速走 [frames] 帧，间距同时按 [spanDriftPx] 匀速漂移。
+     * 四指拖动：四指中点沿 (dx, dy) 匀速走 [frames] 帧，间距同时按 [spanDriftPx] 匀速漂移。
      *
-     * 为什么两件事要一起注入：三指通道的**卖点**就是「间距怎么变都不影响滚动」，
+     * 为什么两件事要一起注入：四指通道的**卖点**就是「间距怎么变都不影响滚动」，
      * 只测中点等于把这条通道最想解决的问题跳过去了。默认漂移 0 是纯平移，
-     * 给正值就是「三指一边张开一边划」——真机上最容易被误判成捏合的那种动作。
+     * 给正值就是「四指一边张开一边划」——真机上最容易被误判成捏合的那种动作。
      */
-    private fun injectThreeFingerDrag(
+    private fun injectFourFingerDrag(
         pad: InputPadView,
         dx: Int,
         dy: Int,
@@ -710,7 +714,7 @@ object DebugGestureProbe {
         if (width <= 0 || height <= 0) return
         val centerX = width / 2f
         val centerY = height / 2f
-        // 三指排成一条竖线：间距 120px 起步，落在同一列上，中点就是 centerX/centerY。
+        // 四指排成一条竖线：间距 120px 起步，落在同一列上，中点就是 centerX/centerY。
         var span = height / 8f
         val count = frames.coerceAtLeast(1)
         var clock = SystemClock.uptimeMillis()
@@ -751,24 +755,29 @@ object DebugGestureProbe {
             MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
             3, centerX, centerY, span, clock,
         )
+        clock += 16
+        send(
+            MotionEvent.ACTION_POINTER_DOWN or (3 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            4, centerX, centerY, span, clock,
+        )
         val drift = spanDriftPx.toFloat()
         for (i in 1..count) {
             clock += 16
             send(
-                MotionEvent.ACTION_MOVE, 3,
+                MotionEvent.ACTION_MOVE, 4,
                 centerX + dx.toFloat() * i / count,
                 centerY + dy.toFloat() * i / count,
                 span + drift * i / count,
                 clock,
             )
         }
-        // 抬手指之前先报一次：三指通道的现场（通道=三指、触点=3、判定=滚动、格数）
+        // 抬手指之前先报一次：四指通道的现场（通道=四指、触点=4、判定=滚动、格数）
         // 只有手势进行中才看得到，抬手之后诊断层又回到「空」。
         onLive()
         clock += 16
         send(
-            MotionEvent.ACTION_POINTER_UP or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
-            3, centerX + dx, centerY + dy, span + drift, clock,
+            MotionEvent.ACTION_POINTER_UP or (3 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            4, centerX + dx, centerY + dy, span + drift, clock,
         )
         clock += 16
         send(MotionEvent.ACTION_UP, 1, centerX + dx, centerY + dy, span + drift, clock)

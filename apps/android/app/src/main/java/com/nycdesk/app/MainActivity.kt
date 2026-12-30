@@ -1370,7 +1370,7 @@ class MainActivity : Activity() {
             pad.onButton = { button, x, y, down, fromDoubleTap ->
                 lastPoint = NormalizedPoint(x, y)
                 // 按键帧单独留痕：真机验收要按 host 日志数 down/up 的配对，
-                // 而「谁发的这一帧」（手势 / 三指轻触 / 锁存）只有这一侧说得清。
+                // 而「谁发的这一帧」（手势 / 四指轻触 / 锁存）只有这一侧说得清。
                 Log.i(
                     "NYCDESK",
                     "gesture_out=button button=" + button + " down=" + down +

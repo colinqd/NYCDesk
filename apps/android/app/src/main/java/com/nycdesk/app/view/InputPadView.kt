@@ -326,7 +326,7 @@ class InputPadView(context: Context) : View(context) {
     /**
      * 双指间距（像素）；**只有恰好两指时**才给值。
      *
-     * 三指以上不给：三指通道的输入是「三指中点」，间距对它没有意义，
+     * 双指之外不给：四指通道的输入是「四指中点」，间距对它没有意义，
      * 喂进去只会让上一层的判定代码多一个「要不要看它」的分支。
      */
     private fun spanOf(event: MotionEvent): Float {
