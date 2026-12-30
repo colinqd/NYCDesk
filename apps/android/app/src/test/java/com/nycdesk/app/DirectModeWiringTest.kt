@@ -43,6 +43,43 @@ class DirectModeWiringTest {
     }
 
     @Test
+    fun `点画面只记焦点不弹键盘且弹键盘入口仍在底栏键盘槽`() {
+        val main = MainActivitySource.textOf("MainActivity.kt")
+        val tap = MainActivitySource.sectionIn(main, "pad.onTap = {", "pad.onRelease = {")
+        assertTrue("点画面仍要记下「远端焦点已知」", tap.contains("directFocusKnown = true"))
+        assertTrue("点画面不许再弹 IME（NYCD-488：默认直连后每点一下都弹键盘）", !tap.contains("showDirectIme"))
+        val dock = MainActivitySource.textOf("MainActivityDock.kt")
+        assertTrue("直连模式弹键盘的明确入口是底栏键盘槽", dock.contains("showDirectIme(\"dock_keyboard\")"))
+        assertTrue("进直连模式仍要弹一次键盘", direct.contains("directImeField?.post { showDirectIme(reason, retry = true) }"))
+    }
+
+    @Test
+    fun `切到触摸板模式必须给出可见提示`() {
+        val input = MainActivitySource.textOf("MainActivityInput.kt")
+        val mode = MainActivitySource.sectionIn(
+            input,
+            "internal fun MainActivity.applyInputMode(",
+            "internal fun MainActivity.refreshModeLabel(",
+        )
+        assertTrue("切模式要写读数行", mode.contains("coordReadout.text = notice"))
+        assertTrue("切模式要弹提示（误触第二行「指针模式」后不再静默）", mode.contains("Toast.makeText(this, notice"))
+        assertTrue("提示必须说清触摸板的语义与怎么切回", mode.contains("滑动移光标，轻点=左键"))
+    }
+
+    @Test
+    fun `键盘动画期间布局回调不再重复刷新几何`() {
+        val ime = MainActivitySource.textOf("MainActivityIme.kt")
+        val section = MainActivitySource.sectionIn(
+            ime,
+            "private fun MainActivity.onStageLayoutForIme()",
+            "internal fun MainActivity.logImeLift(",
+        )
+        val guard = section.indexOf("if (imeAnimating) return")
+        val sync = section.indexOf("syncImeLift(animated = false)")
+        assertTrue("动画期间的布局回调必须在 syncImeLift 之前早退", guard >= 0 && sync > guard)
+    }
+
+    @Test
     fun `直连键条把修饰键与特殊键接到各自入口`() {
         assertTrue(
             "键条点击：锁存键走 toggleModifierKey，特殊键走 sendSpecialKey（与缓冲面板一致）",

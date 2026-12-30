@@ -717,14 +717,18 @@ internal fun MainActivity.refreshQuickStates() {
         SessionDock.ROW_LATCH_LEFT,
         if (mouseButtons.held == MouseButtons.LEFT) "按着" else "松开",
     )
+    setDockRowValue(
+        SessionDock.ROW_LATCH_MIDDLE,
+        if (mouseButtons.held == MouseButtons.MIDDLE) "按着" else "松开",
+    )
 }
 
-/** 快捷动作高亮的状态来源：隐私屏 on / 左键 latched / 指针模式为触摸板。 */
+/** 快捷动作高亮的状态来源：隐私屏 on / 左键与中键 latched。 */
 internal fun MainActivity.quickActiveFor(id: String): Boolean = SessionDock.quickActionActive(
     id,
     privacyOn = remoteControl.snapshot().privacyOn,
     leftLatched = mouseButtons.held == MouseButtons.LEFT,
-    touchpad = inputMode == PointerMotionPlanner.Mode.Incremental,
+    middleLatched = mouseButtons.held == MouseButtons.MIDDLE,
 )
 
 /** 当前倍数，两位小数：`1.00x` 与 `1.40x` 的差别必须看得出来（.1f 会把它抹平）。 */

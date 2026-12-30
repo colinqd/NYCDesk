@@ -90,6 +90,14 @@ struct InputStats {
   // 对端报了本机不存在的 display_id、已回退主屏的次数。独立计数是为了让
   // 「对端屏表与本机不一致」这类配置错误可观测；日志只打第一条，不刷屏。
   std::uint64_t display_fallback{};
+  // 已注入成功的输入按类型拆分（宿主日志诊断，不上线）：只有 applied 一个总数时，
+  // 「光标不动」分不清是没收到 move（全是点击帧）还是 move 注进去了却没落到输入桌面
+  // （NYCD-488：applied=342 而 OS 光标 75 秒没动，事后无法回答这 342 条是什么）。
+  std::uint64_t abs_moves{};
+  std::uint64_t rel_moves{};
+  std::uint64_t buttons{};
+  std::uint64_t wheels{};
+  std::uint64_t keys{};
 };
 
 enum class ReleaseReason : std::uint8_t {

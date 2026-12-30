@@ -227,6 +227,16 @@ internal fun MainActivity.applyInputMode(mode: PointerMotionPlanner.Mode) {
     updatePointerGain()
     refreshModeLabel()
     Log.i("NYCDESK", "input_mode=${if (mode == PointerMotionPlanner.Mode.Absolute) "absolute" else "incremental"}")
+    // 切到触摸板必须当场说清语义（NYCD-488）：轻点只发按键、不动光标，落点永远是远端光标
+    // 当前所在处。没有这条提示时，误触「指针模式」的人只会看到「鼠标失灵」——而模式不落盘，
+    // 杀 App 又「自己好了」，正是 12-28 与 12-30 两次复发的形态（入口已收进「更多」抽屉）。
+    val notice = if (mode == PointerMotionPlanner.Mode.Absolute) {
+        "指针模式：绝对定位（点画面哪儿，光标到哪儿）"
+    } else {
+        "指针模式：触摸板（滑动移光标，轻点=左键；在「更多」抽屉点「指针模式」切回绝对定位）"
+    }
+    coordReadout.text = notice
+    Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
 }
 
 internal fun MainActivity.refreshModeLabel() {

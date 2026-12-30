@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 /**
  * 第二行快捷动作块的真实量测与状态渲染（NYCD-486）。
  *
- * 纯模型（[SessionDockTest]）只能证明「隐私屏开 / 左键锁存 / 触摸板模式该高亮」；这里让 Android
+ * 纯模型（[SessionDockTest]）只能证明「隐私屏开 / 左键锁存 / 中键锁存该高亮」；这里让 Android
  * 框架自己量 48dp 格、并验收 `render(value, active)` 真的把当前值写进小字、把强调色落到文字上。
  * 不建真 MainActivity（见 [com.nycdesk.app.support.MainActivitySource]）。
  */

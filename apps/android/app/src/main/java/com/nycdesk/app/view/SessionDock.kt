@@ -23,9 +23,11 @@ package com.nycdesk.app.view
  *  6. 「摄像头」「声音」是两条独立的同意开关（用户 2026-12-05）：只开声音不开画面是合理需求，
  *     所以它们各占一格，**不互相替换**。
  *  7. **第二行快捷动作**（2026-12-30 用户拍板「按你的建议来」）：把「更多」抽屉里最高频的 5 件事
- *     （[QUICK_IDS]：适应屏幕 / 旋转方向 / 隐私屏 / 按住左键 / 指针模式）摆在第二行，**不是槽位**
+ *     （[QUICK_IDS]：适应屏幕 / 旋转方向 / 隐私屏 / 按住左键 / 按住中键）摆在第二行，**不是槽位**
  *     （不参与 [SLOT_MAX]、不进 [LEVEL_ONE]、没有分组），可整行折叠（[QuickFold]，默认展开）。
  *     点击与抽屉走同一份动作分发，状态小字/高亮也由同一组 setter 刷新。
+ *     **「指针模式」不进第二行**（NYCD-488）：一点即静默改变输入语义、紧挨常驻底栏极易误触，
+ *     两次「鼠标失灵」都是它被误触后触摸板模式只发按键帧、光标不动；它留在抽屉输入组里。
  *
  * 图标为什么用自绘 vector：仓库没有任何图标库，引一个依赖只为几枚图标不合算；而文字
  * （「⌨ 键盘输入」那类）在 360dp 宽的竖屏上根本排不下 7 个，正是改前常驻条撑出屏幕的原因。
@@ -243,8 +245,14 @@ object SessionDock {
      */
     const val QUICK_MAX = 5
 
-    /** 第二行固定顺序（用户 2026-12-30）：适应屏幕 → 旋转方向 → 隐私屏 → 按住左键 → 指针模式。 */
-    val QUICK_IDS: List<String> = listOf(ROW_FIT, ROW_ROTATE, ROW_PRIVACY, ROW_LATCH_LEFT, ROW_MODE)
+    /**
+     * 第二行固定顺序：适应屏幕 → 旋转方向 → 隐私屏 → 按住左键 → 按住中键。
+     *
+     * 第 5 枚是「按住中键」而不是「指针模式」（NYCD-488）：快捷动作一点即生效，而指针模式
+     * 改的是**输入语义**（绝对定位 ⇄ 触摸板），误触后轻点画面不再移动光标，看起来就是
+     * 「鼠标失灵」。中键与左键成对、有高亮状态、不改任何语义。指针模式仍在抽屉输入组里。
+     */
+    val QUICK_IDS: List<String> = listOf(ROW_FIT, ROW_ROTATE, ROW_PRIVACY, ROW_LATCH_LEFT, ROW_LATCH_MIDDLE)
 
     /**
      * 第二行的一枚快捷动作：不是 [Slot]（不参与 [SLOT_MAX]、没有分组与图标），
@@ -284,18 +292,18 @@ object SessionDock {
     }
 
     /**
-     * 快捷动作当前是否高亮：隐私屏 on、按住左键 latched、指针模式为触摸板（非默认的绝对定位）。
+     * 快捷动作当前是否高亮：隐私屏 on、按住左键 / 按住中键 latched。
      * 其余两枚（适应屏幕 / 旋转方向）只显示当前值，不靠高亮表达状态。
      */
     fun quickActionActive(
         id: String,
         privacyOn: Boolean,
         leftLatched: Boolean,
-        touchpad: Boolean,
+        middleLatched: Boolean,
     ): Boolean = when (id) {
         ROW_PRIVACY -> privacyOn
         ROW_LATCH_LEFT -> leftLatched
-        ROW_MODE -> touchpad
+        ROW_LATCH_MIDDLE -> middleLatched
         else -> false
     }
 
