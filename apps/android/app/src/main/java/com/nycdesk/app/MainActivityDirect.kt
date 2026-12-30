@@ -15,6 +15,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import com.nycdesk.app.input.DirectImeBridge
 import com.nycdesk.app.input.KeyboardComposer
+import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.session.state.SessionOverlay
 import com.nycdesk.app.view.ModifierBarView
 import com.nycdesk.app.view.UiPalette
@@ -34,7 +35,9 @@ import com.nycdesk.app.view.UiPalette
  * （NYCD-455：密码变体会杀死中文组词，这里绝不再犯）。
  */
 internal fun MainActivity.buildDirectIme() {
-    keyboardDirect = prefs().getBoolean(KEY_KEYBOARD_DIRECT, false)
+    // 缺省直连（用户 2026-12-30 批准：系统输入法直发更好用）；显式切回缓冲面板的用户
+    // 已落盘 false，这里原样尊重。
+    keyboardDirect = prefs().getBoolean(KEY_KEYBOARD_DIRECT, true)
     val initial = if (keyboardDirect) View.VISIBLE else View.GONE
     val field = EditText(this)
     // afterTextChanged 是「变化已完全落定」的那一拍：组词区间此时才是终态（onTextChanged
@@ -60,7 +63,8 @@ internal fun MainActivity.buildDirectIme() {
     field.visibility = initial
     directImeField = field
     val bar = ModifierBarView(this).apply {
-        onKey = { key -> toggleModifierKey(key) }
+        // 锁存键与常驻特殊键走同一条回调：与缓冲面板 onActionKey 同一分流（toggle vs 单次击键）。
+        onKey = { key -> if (key.toggle) toggleModifierKey(key) else sendSpecialKey(key) }
         // 键条标签是模式开关的另一头：回缓冲面板（dock「键盘」槽在直连态只管拉起 IME）。
         onSwitchBack = {
             exitDirectMode("bar_switch")
@@ -94,8 +98,11 @@ internal fun MainActivity.onDirectInputChanged() {
     // 发出，或定稿字被当组词吞掉。afterTextChanged 回调时区间已是终态，此处读无竞争。
     val composingStart = span?.let { spanned.getSpanStart(it) } ?: -1
     val composingEnd = span?.let { spanned.getSpanEnd(it) } ?: -1
+    // 锁存修饰键快照与组词区间同一拍在 UI 线程取：ModifierState 只在 UI 线程改（点键条），
+    // 输入线程只收现成的不可变集合。
+    val locked = modifierState.lockedScanCodes
     inputExecutor.execute {
-        val plan = directIme.plan(text, composingStart, composingEnd)
+        val plan = directIme.plan(text, composingStart, composingEnd, locked)
         if (plan.actions.isEmpty()) return@execute
         try {
             deliverKeyboardChunk(session, KeyboardComposer.Chunk(0, plan.committed.length, plan.actions))
@@ -106,8 +113,20 @@ internal fun MainActivity.onDirectInputChanged() {
             return@execute
         }
         directIme.ack(plan.committed)
+        // 一次投递带完锁存修饰键就松开（与 sendSpecialKey 的 releaseAfterStroke 同口径）：
+        // 不释放的话 Ctrl+C 之后每个字都会变成 Ctrl+X 快捷键。投递失败不释放（不 ack）。
+        if (locked.isNotEmpty()) {
+            runOnUiThread {
+                modifierState.releaseAfterStroke()
+                refreshLatchedKeys()
+            }
+        }
         // 「sent」在投递成功之后落：失败时基准不动、读数已有报错，日志不再提前抢答。
-        Log.i("NYCDESK", "direct_ime=sent chars=" + plan.committed.length + " actions=" + plan.actions.size)
+        Log.i(
+            "NYCDESK",
+            "direct_ime=sent chars=" + plan.committed.length + " actions=" + plan.actions.size +
+                " mods=" + ModifierState.maskOf(locked),
+        )
     }
 }
 

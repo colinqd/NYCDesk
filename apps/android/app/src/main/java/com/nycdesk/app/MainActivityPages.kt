@@ -1441,7 +1441,7 @@ internal fun MainActivity.buildSessionPane(): View {
     // 灵敏度滑杆与判定器在这里对齐一次（滑杆随「更多」抽屉一起建好）。
     setWheelSensitivity(loadWheelSensitivity(), persist = false)
 
-    // 直连文本输入（缺省关）：隐形落点 + 修饰键条在断线浮层之前建好，开合见 MainActivityDirect。
+    // 直连文本输入（缺省开，2026-12-30 起）：隐形落点 + 键条在断线浮层之前建好，开合见 MainActivityDirect。
     buildDirectIme()
 
     // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
