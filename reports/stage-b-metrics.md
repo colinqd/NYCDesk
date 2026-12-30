@@ -23,21 +23,21 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/win_media` | 72 | 16335 |
+| `native/win_media` | 72 | 16378 |
 | `native/linux_media` | 53 | 8313 |
-| `apps/android/app/src/main` | 114 | 17354 |
+| `apps/android/app/src/main` | 114 | 17384 |
 
-平台合计：**42002** 行。
+平台合计：**42075** 行。
 
-**复用率 = 128647 / (128647 + 42002) = 75.4%** → PASS（阈值 ≥ 60%）
+**复用率 = 128647 / (128647 + 42075) = 75.4%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 42002，分母可区分。
+> 判定依据：平台层 LOC = 42075，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：29508 / 2154571，重复率 **1.37%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 32319 / 余量 2811，input_digest `ed710456c492`。
+重复 token：29610 / 2158104，重复率 **1.37%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 32372 / 余量 2762，input_digest `cbf729e08a24`。
 
-诊断口径（额外纳入 Python 工具链）：36168 / 2292391 token，**1.58%**。
+诊断口径（额外纳入 Python 工具链）：36270 / 2295924 token，**1.58%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -69,19 +69,19 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 16 | 2189 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 86 | 12121 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 4 | 332 | 共享 |
-| `native/win_media` | 72 | 16335 | 平台 |
+| `native/win_media` | 72 | 16378 | 平台 |
 | `native/linux_media` | 53 | 8313 | 平台 |
-| `apps/android/app/src/main` | 114 | 17354 | 平台 |
+| `apps/android/app/src/main` | 114 | 17384 | 平台 |
 | `protocol` | 11 | 4644 | 工具/文档（不计入复用率） |
 | `tools` | 128 | 26236 | 工具/文档（不计入复用率） |
-| `tests` | 237 | 44415 | 工具/文档（不计入复用率） |
+| `tests` | 238 | 44529 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录预算（`[boundary].platform_loc_budget`；未登记目录用默认 15100 行）→ PASS。
 
-- `native/win_media` 16335 / 16750（目录登记） → PASS
+- `native/win_media` 16378 / 16750（目录登记） → PASS
 - `native/linux_media` 8313 / 15100（默认） → PASS
-- `apps/android/app/src/main` 17354 / 18520（目录登记） → PASS
+- `apps/android/app/src/main` 17384 / 18520（目录登记） → PASS
 
 ## 4. 门禁判定汇总
 
@@ -90,6 +90,6 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | 复用率 | 75.4% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.37% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.58% | — | 观测项 |
-| 平台目录 LOC | 42002 | 各目录 ≤ 其预算（默认 15100） | PASS |
+| 平台目录 LOC | 42075 | 各目录 ≤ 其预算（默认 15100） | PASS |
 
 > 数字可由以下命令复现：`python tools/ci/metrics.py`（本文件即其输出）。

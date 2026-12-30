@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "6f1ca55c776ee9c3",
-          "value": 32319,
-          "why": "NYCD-476 修 NYCD-474 F1/F5/F4：代码变更后刷新 dup 棘轮基线"
+          "digest": "33a0e8f379a38580",
+          "value": 32372,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "abs_headroom": {
-          "digest": "61f5869c42cc56c1",
-          "value": 2811,
-          "why": "NYCD-476 修 NYCD-474 F1/F5/F4：代码变更后刷新 dup 棘轮基线"
+          "digest": "a0d9819c45694767",
+          "value": 2762,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "e8dd9b35e2bb9f09",
-          "value": 29508,
-          "why": "NYCD-476 修 NYCD-474 F1/F5/F4：代码变更后刷新 dup 棘轮基线"
+          "digest": "d455a9fd77b1ee2b",
+          "value": 29610,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "files": {
-          "digest": "e3e69eaf6c365e40",
-          "value": 1482,
-          "why": "NYCD-471：桌面端远程解锁 FFI v1.36（dup 刷新 32102/32317，余 215）"
+          "digest": "248aa2bdd0032920",
+          "value": 1486,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "5e25f75085ffbde8",
-          "value": "ed710456c4922f9f0fd231b013aa4acf39f3905f3441232ece2dbaf781e0b51d",
-          "why": "NYCD-476 修 NYCD-474 F1/F5/F4：代码变更后刷新 dup 棘轮基线"
+          "digest": "4fd21eee75495bb5",
+          "value": "cbf729e08a24182d813c6221ccd34aa199a823921774c2e388fc6974b486fb31",
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "9f0f8d165830e2c9",
-          "value": 2154571,
-          "why": "NYCD-476 修 NYCD-474 F1/F5/F4：代码变更后刷新 dup 棘轮基线"
+          "digest": "de17736c01b60363",
+          "value": 2158104,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
