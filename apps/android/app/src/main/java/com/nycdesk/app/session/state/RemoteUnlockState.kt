@@ -38,7 +38,11 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
     var peerLocked: Boolean? = null
         private set
 
-    /** 用户的解锁入口是否可用：只有确认「锁着」时才可用。 */
+    /**
+     * 锁状态与次数的粗判（**不含**服务可用性）：只描述「锁着、没在途、还有次数」。
+     *
+     * 入口与发送的唯一判据是 [gate] == READY —— 不要再用它做门禁（NYCD-474 F2）。
+     */
     val canAttempt: Boolean get() = peerLocked == true && pendingSeq == null && attemptsLeft > 0
 
     /** 已经用掉的机会（每次真的把口令发出去算一次）。 */
@@ -139,14 +143,16 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
     }
 
     /**
-     * 用户点了「解锁」。返回这一帧要用的 seq；null = 现在不许发（给 [blockedReason]）。
+     * 用户点了「解锁」。返回这一帧要用的 seq；null = 现在不许发（给 [gateReason] / [blockedReason]）。
+     *
+     * 门禁只认 [gate] == READY：服务状态未知 / 已停止 / 无交互会话时一律不分配 seq ——
+     * 界面入口（底栏与抽屉）与发送层共用同一条 fail-closed 判据，任何入口绕过 gate 包装
+     * 也发不出口令、扣不了次数（NYCD-474 F2）。
      *
      * 空口令直接算一次用法错误但**不消耗机会**：那不是一次尝试，只是一次手滑。
      */
     fun beginAttempt(password: String): Long? {
-        if (peerLocked != true) return null
-        if (pendingSeq != null) return null
-        if (attemptsLeft <= 0) return null
+        if (gate() != UnlockGate.READY) return null
         if (password.isEmpty()) return null
         val seq = nextSeq++
         pendingSeq = seq
