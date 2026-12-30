@@ -9,8 +9,8 @@ package com.nycdesk.app.view
  *
  * 现在的规矩（每条都有单测 [SessionDockTest] / [SessionDockLayoutTest]）：
  *
- *  1. **一个**底栏，**槽位不超过 [SLOT_MAX] 个**；它不再贴死某条边，位置由用户拖（见
- *     [FloatingToolbar]），尺寸只由槽位数决定（[SessionDockLayout.bar]）。
+ *  1. **一个**底栏，第一行**槽位不超过 [SLOT_MAX] 个**；它不再贴死某条边，位置由用户拖（见
+ *     [FloatingToolbar]），尺寸只由形状决定（[SessionDockLayout.bar]）。
  *  2. 槽位按功能归类，顺序固定（用户的位置记忆不会跳）：键盘(输入) → 文件(传输) →
  *     鼠标(输入) → 声音(输入/同意) → 摄像头(显示) → 远程解锁(信息) → 更多(系统)。
  *  3. **键盘与文件是一级**：点一次就到位，不许经过任何抽屉。其余入口也都是一级，
@@ -22,6 +22,10 @@ package com.nycdesk.app.view
  *     它的位置由远程解锁顶上，抽屉入口变成 [ROW_DETAIL]。
  *  6. 「摄像头」「声音」是两条独立的同意开关（用户 2026-12-05）：只开声音不开画面是合理需求，
  *     所以它们各占一格，**不互相替换**。
+ *  7. **第二行快捷动作**（2026-12-30 用户拍板「按你的建议来」）：把「更多」抽屉里最高频的 5 件事
+ *     （[QUICK_IDS]：适应屏幕 / 旋转方向 / 隐私屏 / 按住左键 / 指针模式）摆在第二行，**不是槽位**
+ *     （不参与 [SLOT_MAX]、不进 [LEVEL_ONE]、没有分组），可整行折叠（[QuickFold]，默认展开）。
+ *     点击与抽屉走同一份动作分发，状态小字/高亮也由同一组 setter 刷新。
  *
  * 图标为什么用自绘 vector：仓库没有任何图标库，引一个依赖只为几枚图标不合算；而文字
  * （「⌨ 键盘输入」那类）在 360dp 宽的竖屏上根本排不下 7 个，正是改前常驻条撑出屏幕的原因。
@@ -50,17 +54,11 @@ object SessionDock {
     const val LOCK_SCREEN = "lock_screen"
 
     /**
-     * 槽位上限。改大之前先问：360dp 宽的竖屏放得下几个槽？
-     * 7 枚 × 48dp = 336dp，加两侧 8dp 边距正好 352dp ≤ 360dp；再往上加就必须先把
-     * 每枚压到 48dp 以下（触摸下限），或者改成两行。
-     */
-    /**
-     * 底栏槽位上限。
+     * 底栏**第一行**槽位上限。
      *
-     * 360dp 竖屏下每枚 ≥48dp，7 枚已经是能放下的极限。2026-12-12 起实际只放 4 枚
-     * （键盘 / 鼠标 / 解锁 / 更多）：摄像头、声音、文件三条通道搬到了会话控制页。
-     * 上限**不跟着降**——它是「放得下」的天花板，不是当前布局的快照；降成 4 就等于
-     * 以后想加第五枚时这条约束再也报不出来。
+     * 360dp 竖屏下每枚 ≥48dp，7 枚 × 48dp = 336dp 加两侧 8dp 边距正好 352dp ≤ 360dp，
+     * 已经是能放下的极限。上限**不跟着当前布局降**——它是「放得下」的天花板，不是快照。
+     * 2026-12-30 的第二行快捷动作**不是槽位**，走 [QUICK_MAX]，不许把这里改成 12 糊过去。
      */
     const val SLOT_MAX = 7
 
@@ -229,6 +227,70 @@ object SessionDock {
         return ordered + all.filter { row -> !GROUP_ORDER.contains(row.group) }
     }
 
+    // ---------------- 第二行快捷动作（不是槽位） ----------------
+
+    /**
+     * 第二行快捷动作上限：360dp 竖屏上 5 枚 × 48dp = 240dp 居中放在 336dp 里，端头还留得下
+     * 32dp 折叠钮；第 6 枚就排不进第二行的 48dp 格了。与 [SLOT_MAX] 是两套口径。
+     */
+    const val QUICK_MAX = 5
+
+    /** 第二行固定顺序（用户 2026-12-30）：适应屏幕 → 旋转方向 → 隐私屏 → 按住左键 → 指针模式。 */
+    val QUICK_IDS: List<String> = listOf(ROW_FIT, ROW_ROTATE, ROW_PRIVACY, ROW_LATCH_LEFT, ROW_MODE)
+
+    /**
+     * 第二行的一枚快捷动作：不是 [Slot]（不参与 [SLOT_MAX]、没有分组与图标），
+     * 但 id / 文案 / 读屏说明与「更多」抽屉里同一行同源，点击也走同一个分发。
+     */
+    data class QuickAction(
+        val id: String,
+        val label: String,
+        val description: String,
+    )
+
+    /**
+     * 第二行快捷动作表：顺序固定，文案与说明直接取自 [rows] 的同 id 行（同一份真相）。
+     * 超过 [QUICK_MAX] 直接抛错 —— 第二行放不下第 6 枚。
+     */
+    fun quickActions(): List<QuickAction> {
+        val byId = rows().associateBy { it.id }
+        return QUICK_IDS.map { id ->
+            val row = requireNotNull(byId[id]) { "快捷动作 $id 不在抽屉行里" }
+            QuickAction(row.id, row.label, row.description)
+        }.also { require(it.size <= QUICK_MAX) { "快捷动作超过 $QUICK_MAX 个：${it.map { q -> q.id }}" } }
+    }
+
+    /**
+     * 第二行快捷动作的折叠状态：默认展开，状态由 prefs 记忆（键在 MainActivityConstants）。
+     * 纯状态迁移放这里，界面只负责读写 prefs 与重排。
+     */
+    data class QuickFold(val expanded: Boolean = DEFAULT_EXPANDED) {
+        fun toggled(): QuickFold = copy(expanded = !expanded)
+
+        companion object {
+            const val DEFAULT_EXPANDED: Boolean = true
+
+            /** 没存过（null）按默认展开；存过就照存的来。 */
+            fun decode(stored: Boolean?): QuickFold = QuickFold(stored ?: DEFAULT_EXPANDED)
+        }
+    }
+
+    /**
+     * 快捷动作当前是否高亮：隐私屏 on、按住左键 latched、指针模式为触摸板（非默认的绝对定位）。
+     * 其余两枚（适应屏幕 / 旋转方向）只显示当前值，不靠高亮表达状态。
+     */
+    fun quickActionActive(
+        id: String,
+        privacyOn: Boolean,
+        leftLatched: Boolean,
+        touchpad: Boolean,
+    ): Boolean = when (id) {
+        ROW_PRIVACY -> privacyOn
+        ROW_LATCH_LEFT -> leftLatched
+        ROW_MODE -> touchpad
+        else -> false
+    }
+
     /** 必须一级可见的入口：点一次就到位，任何一层抽屉里出现它们都算错。 */
     val LEVEL_ONE: List<String> = listOf(KEYBOARD)
 }
@@ -249,15 +311,29 @@ data class DockRect(val left: Int, val top: Int, val right: Int, val bottom: Int
 }
 
 /**
+ * 底栏形状：第一行 [slots] 枚槽位（≤ [SessionDock.SLOT_MAX]），第二行 [quickActions] 枚快捷动作
+ * （[expanded] 时展开；折叠或没有快捷动作时只有一行）。竖屏 [rows] 是行数，横屏是列数。
+ */
+data class DockShape(
+    val slots: Int,
+    val quickActions: Int = 0,
+    val expanded: Boolean = false,
+) {
+    val rows: Int get() = if (quickActions > 0 && expanded) 2 else 1
+}
+
+/**
  * 底栏 / 抽屉 / 面板的摆放数学。
  *
  * 底栏**不再贴在固定的一条边上**（用户 2026-12-05：「1页面的菜单栏应该可以随意拖动」）：
- * 它的**尺寸**只由槽位数决定（[bar]），**位置**由归一化锚点算（[FloatingToolbar.place]，
- * 与鼠标面板同一套 `ToolbarAnchor`）。所以这一层只回答两件事：底栏多大、抽屉开在哪。
+ * 它的**尺寸**只由形状决定（[bar]：第一行槽位 × [UiPalette.SLOT_DP]，展开时两行），
+ * **位置**由归一化锚点算（[FloatingToolbar.place]，与鼠标面板同一套 `ToolbarAnchor`）。
+ * 所以这一层只回答两件事：底栏多大、抽屉开在哪。
  *
  * 抽屉（更多 / 详情 / 文件 / 输入区）与底栏**永远不重叠**：抽屉开在底栏所在一侧**之外**的
- * 那一半（底栏在下半屏就往上方开，在上半屏就往下方开；横屏同理左右）。这一条是几何上成立的，
- * 不是摆放顺序凑出来的 —— 单测按 1080×2400 与 2400×1080、以及 11 个拖动位置各算一遍。
+ * 那一半（底栏在下半屏就往上方开，在上半屏就往下方开；横屏同理左右），并且按 [footprint]
+ * 一起避开折叠钮。这一条是几何上成立的，不是摆放顺序凑出来的 —— 单测按 1080×2400 与
+ * 2400×1080、11 个拖动位置、展开/折叠各算一遍。
  *
  * 为什么不是「抽屉固定在屏幕底边」：底栏拖到屏幕正中时，固定的抽屉会正好压住它，用户就没法
  * 用同一枚按钮把抽屉收回去。跟着底栏开则永远不会挡住它 —— 代价是抽屉的位置会随底栏移动，
@@ -272,65 +348,147 @@ object SessionDockLayout {
 
     private fun gapPx(density: Float): Int = UiPalette.px(UiPalette.SHEET_GAP_DP, density)
 
-    private fun slotPx(density: Float): Int = UiPalette.px(UiPalette.SLOT_DP, density)
-
     fun isPortrait(stageWidth: Int, stageHeight: Int): Boolean = stageHeight >= stageWidth
 
     /**
      * 底栏尺寸（左上角恒为 (0,0)）：竖屏横排、横屏竖排，长度 = 槽位数 × [UiPalette.SLOT_DP]，
-     * 厚度 = [UiPalette.DOCK_DP]，两个方向都被「屏内 + 两侧边距」夹一次。
+     * 厚度 = 行数 × [UiPalette.DOCK_DP]（展开两行、折叠回单行），两个方向都被「屏内 + 两侧边距」夹一次。
      *
      * 为什么返回的是尺寸而不是坐标：底栏现在可以拖到任意位置，坐标由锚点算
      * （见 [FloatingToolbar.place]）。把小屏夹取留在这里，是因为「放不下的那部分」是屏幕事实，
      * 与用户拖到哪儿无关 —— 调用方只拿尺寸去摆，不会各写一份夹取。
      */
-    fun bar(stageWidth: Int, stageHeight: Int, density: Float, slotCount: Int): DockRect {
+    fun bar(stageWidth: Int, stageHeight: Int, density: Float, shape: DockShape): DockRect {
         val margin = marginPx(density)
         val thickness = dockPx(density)
-        val slots = slotPx(density) * slotCount.coerceAtLeast(1)
+        val slots = UiPalette.px(UiPalette.SLOT_DP, density) * shape.slots.coerceAtLeast(1)
         return if (isPortrait(stageWidth, stageHeight)) {
             val width = minOf(slots, (stageWidth - 2 * margin).coerceAtLeast(thickness))
-            DockRect(0, 0, width, minOf(thickness, stageHeight))
+            DockRect(0, 0, width, minOf(thickness * shape.rows, stageHeight))
         } else {
             val height = minOf(slots, (stageHeight - 2 * margin).coerceAtLeast(thickness))
-            DockRect(0, 0, minOf(thickness, stageWidth), height)
+            DockRect(0, 0, minOf(thickness * shape.rows, stageWidth), height)
         }
     }
 
     /**
-     * 槽位沿底栏**等分**（竖屏横排、横屏竖排），最后一枚吃掉除不尽的余数。
+     * 第一行槽位沿底栏**等分**（竖屏横排、横屏竖排），最后一枚吃掉除不尽的余数。
      *
      * 为什么是等分而不是固定 56dp：屏幕宽度有 320dp 也有 411dp，固定宽度在小屏上会把
      * 最右那几枚挤出底栏（NYCD-126 的老毛病）。等分之后每枚 = 底栏长 / 槽位数，
-     * 360dp 竖屏是 57dp/枚、320dp 竖屏是 50dp/枚，都还在触摸下限之上。
-     * 极短的横屏（高不足 `槽位数 × 48dp`）上等分后会低于 48dp —— 那是屏幕本身的限制，
-     * 界面的对策是「横屏贴侧边」而不是把它摊在底部，见 [bar]。
+     * 360dp 竖屏是 48dp/枚、320dp 竖屏是 43dp/枚（小屏物理限制，见 [bar]）。
+     * 展开时第一行只占底栏厚度的一半（另一行是 [quickActions]）。
      */
-    fun slots(bar: DockRect, slotCount: Int): List<DockRect> {
-        if (slotCount <= 0) return emptyList()
+    fun slots(bar: DockRect, shape: DockShape): List<DockRect> {
+        val count = shape.slots
+        if (count <= 0) return emptyList()
         val portrait = bar.width >= bar.height
         return if (portrait) {
-            val step = bar.width / slotCount
-            (0 until slotCount).map { index ->
+            val rowHeight = bar.height / shape.rows
+            val step = bar.width / count
+            (0 until count).map { index ->
                 val left = bar.left + step * index
-                val right = if (index == slotCount - 1) bar.right else bar.left + step * (index + 1)
-                DockRect(left, bar.top, right, bar.bottom)
+                val right = if (index == count - 1) bar.right else bar.left + step * (index + 1)
+                DockRect(left, bar.top, right, bar.top + rowHeight)
             }
         } else {
-            val step = bar.height / slotCount
-            (0 until slotCount).map { index ->
+            val colWidth = bar.width / shape.rows
+            val step = bar.height / count
+            (0 until count).map { index ->
                 val top = bar.top + step * index
-                val bottom = if (index == slotCount - 1) bar.bottom else bar.top + step * (index + 1)
-                DockRect(bar.left, top, bar.right, bottom)
+                val bottom = if (index == count - 1) bar.bottom else bar.top + step * (index + 1)
+                DockRect(bar.left, top, bar.left + colWidth, bottom)
             }
         }
     }
+
+    /**
+     * 第二行快捷动作：5 枚 × 48dp **整体居中**在底栏长度里（竖屏第二行、横屏第二列），
+     * 端头两侧各留出一块给 [collapse]（360dp 竖屏每侧 48dp，折叠钮 32dp 不抢格）。
+     * 折叠或没有快捷动作时返回空表。
+     *
+     * 屏幕窄到 5 × 48dp + 两侧折叠钮放不下时（< 304dp），格子按可用宽度等比缩，
+     * 始终不与折叠钮重叠；320dp 小屏仍正好是 5 × 48dp。
+     */
+    fun quickActions(bar: DockRect, shape: DockShape, density: Float): List<DockRect> {
+        if (shape.rows < 2) return emptyList()
+        val count = shape.quickActions
+        val slot = UiPalette.px(UiPalette.SLOT_DP, density)
+        val control = UiPalette.px(UiPalette.CONTROL_DP, density)
+        return if (bar.width >= bar.height) {
+            val rowHeight = bar.height / 2
+            val top = bar.top + bar.height - rowHeight
+            val cell = minOf(slot, ((bar.width - 2 * control).coerceAtLeast(0)) / count)
+            val total = cell * count
+            val start = bar.left + (bar.width - total) / 2
+            (0 until count).map { index ->
+                DockRect(start + index * cell, top, start + (index + 1) * cell, bar.bottom)
+            }
+        } else {
+            val colWidth = bar.width / 2
+            val left = bar.left + bar.width - colWidth
+            val cell = minOf(slot, ((bar.height - 2 * control).coerceAtLeast(0)) / count)
+            val total = cell * count
+            val start = bar.top + (bar.height - total) / 2
+            (0 until count).map { index ->
+                DockRect(left, start + index * cell, bar.right, start + (index + 1) * cell)
+            }
+        }
+    }
+
+    /**
+     * 折叠钮矩形（[UiPalette.CONTROL_DP] = 32dp，不是槽位、不占 48dp 格）：
+     *  * 展开时贴在第二行端头（竖屏第二行右端、横屏第二列底端），落在第二行两侧留白里；
+     *  * 收起后贴在底栏角、落在抽屉开的那一侧（与 [sheet] 选边同一判据），既不压槽位，
+     *    也不会跑到屏外；抽屉按 [footprint] 避让它。
+     */
+    fun collapse(stageWidth: Int, stageHeight: Int, density: Float, bar: DockRect, shape: DockShape): DockRect {
+        val size = UiPalette.px(UiPalette.CONTROL_DP, density)
+        val portrait = isPortrait(stageWidth, stageHeight)
+        if (shape.rows >= 2) {
+            return if (portrait) {
+                val rowHeight = bar.height / 2
+                val top = bar.top + bar.height - rowHeight + ((rowHeight - size).coerceAtLeast(0)) / 2
+                DockRect(bar.right - size, top, bar.right, top + size)
+            } else {
+                val colWidth = bar.width / 2
+                val left = bar.left + bar.width - colWidth + ((colWidth - size).coerceAtLeast(0)) / 2
+                DockRect(left, bar.bottom - size, left + size, bar.bottom)
+            }
+        }
+        val margin = marginPx(density)
+        val gap = gapPx(density)
+        return if (portrait) {
+            val above = (bar.top - gap - margin).coerceAtLeast(0)
+            val below = (stageHeight - margin - (bar.bottom + gap)).coerceAtLeast(0)
+            val rawTop = if (below > above) bar.bottom else bar.top - size
+            val top = rawTop.coerceIn(0, (stageHeight - size).coerceAtLeast(0))
+            DockRect(bar.right - size, top, bar.right, top + size)
+        } else {
+            val toLeft = (bar.left - gap - margin).coerceAtLeast(0)
+            val toRight = (stageWidth - margin - (bar.right + gap)).coerceAtLeast(0)
+            val rawLeft = if (toRight > toLeft) bar.right else bar.left - size
+            val left = rawLeft.coerceIn(0, (stageWidth - size).coerceAtLeast(0))
+            DockRect(left, bar.bottom - size, left + size, bar.bottom)
+        }
+    }
+
+    /** 底栏（含折叠钮）的整体矩形：抽屉要避开的是它，不只是槽位条。 */
+    fun footprint(bar: DockRect, collapse: DockRect): DockRect = DockRect(
+        minOf(bar.left, collapse.left),
+        minOf(bar.top, collapse.top),
+        maxOf(bar.right, collapse.right),
+        maxOf(bar.bottom, collapse.bottom),
+    )
 
     /**
      * 抽屉 / 面板的矩形：开在底栏**空间更大的那一侧**，与底栏之间留 `gap`。
      *
      * 竖屏：底栏在下半屏 → 抽屉在它上方；底栏在上半屏 → 抽屉在它下方（否则抽屉会被顶出屏幕）。
      * 横屏同理左右。抽屉的长度方向仍然占满可用宽度/高度，因为它是「表格式的一列行」。
+     *
+     * [bar] 传底栏的避让矩形：展开时就是槽位条，收起时用 [footprint] 把贴在底栏角的折叠钮
+     * 一起包进来 —— 抽屉既不会压住底栏，也不会压住展开/收起的那枚小钮。
      *
      * [widthDp]、[heightDp] 是内容想要的名义尺寸；实际尺寸还要被「可用区域」夹一次：
      * 一是那一侧真的有多少空间，二是「最多占画面多少」（竖屏 0.55），保证抽屉打开时画面还看得见。

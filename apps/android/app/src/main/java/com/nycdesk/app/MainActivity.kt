@@ -170,6 +170,13 @@ class MainActivity : Activity() {
     internal val dockSlotLabels = LinkedHashMap<String, TextView>()
     internal val dockSlotIcons = LinkedHashMap<String, ImageView>()
 
+    /// 第二行快捷动作（5 枚，与「更多」抽屉同一分发）：整行可折叠，默认展开，状态记在 prefs。
+    internal var dockQuickExpanded = true
+    internal var dockQuickRow: LinearLayout? = null
+    internal var dockCollapse: TextView? = null
+    internal val dockQuickTiles = LinkedHashMap<String, View>()
+    internal val dockQuickValues = LinkedHashMap<String, TextView>()
+
     /// 底栏在屏幕上的位置（归一化，与鼠标面板同一套 [ToolbarAnchor]）与「正在拖」标志。
     ///
     /// 用户 2026-12-05 的原话是「1页面的菜单栏应该可以随意拖动」。存归一化而不是像素的理由

@@ -88,10 +88,13 @@ internal fun MainActivity.installAnchoredDrag(
                 if (started && !moving && hypot(dx, dy) > slop) moving = true
                 if (moving) {
                     // 拖动全程只夹在 stage 内：松手位置就是最终位置（8dp 内才吸边）。
+                    // 夹取按 host（整条底栏）算，不按手柄 v 算 —— 从任一小按钮拖都不许把整条拖出屏。
+                    val hostW = maxOf(host.width, v.width)
+                    val hostH = maxOf(host.height, v.height)
                     lp.leftMargin = (startLeft + dx).roundToInt()
-                        .coerceIn(0, (stage.width - v.width).coerceAtLeast(0))
+                        .coerceIn(0, (stage.width - hostW).coerceAtLeast(0))
                     lp.topMargin = (startTop + dy).roundToInt()
-                        .coerceIn(0, (stage.height - v.height).coerceAtLeast(0))
+                        .coerceIn(0, (stage.height - hostH).coerceAtLeast(0))
                     host.layoutParams = lp
                 }
                 true
@@ -242,45 +245,69 @@ internal fun MainActivity.persistPanelAnchor() {
 // ---------- 常驻底栏与四块面板（NYCD-142：重建归类与布局） ----------
 
 /**
- * 建常驻底栏：尺寸由槽位数决定，位置由 [dockAnchor] 决定（默认右下），最多 [SessionDock.SLOT_MAX] 个槽位。
+ * 建常驻底栏：尺寸由形状决定（[SessionDockLayout.bar]），位置由 [dockAnchor] 决定（默认右下）。
  *
- * 槽位由 [SessionDock.slots] 一处决定（顺序、图标、读屏文案、上限都在那边，有单测）。
- * 界面若另写一套顺序，单测验的就不是用户看到的那一行了。
+ * 第一行 7 枚槽位由 [SessionDock.slots] 决定（顺序、图标、读屏文案、上限都在那边，有单测）；
+ * 第二行 5 枚快捷动作由 [SessionDock.quickActions] 决定（与抽屉同一分发），可整行折叠
+ * （默认展开，状态记在 prefs）。折叠钮是独立的 32dp 小钮，不占槽位格。
  *
- * 拖动：每一枚槽位**长按起步**（见 [installAnchoredDrag]）把整条底栏挪走。整条可拖、但必须
- * 长按，是因为底栏上没有任何空白区域可以当手柄，而 360dp 竖屏也再塞不下一根专门的手柄。
+ * 拖动：每一枚槽位 / 快捷动作 / 折叠钮都**长按起步**（见 [installAnchoredDrag]）把整条底栏
+ * 挪走。整条可拖、但必须长按，是因为底栏上没有任何空白区域可以当手柄。
+ *
+ * 底栏与折叠钮一起进 stage（折叠钮后加、在底栏之上，断线浮层再压在它们之上）。
  */
-internal fun MainActivity.buildDock(): View {
+internal fun MainActivity.buildDock() {
     val bar = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
+        orientation = LinearLayout.VERTICAL
         background = surfaceBackground(UiPalette.RADIUS_DP)
-        setPadding(dp(2), dp(2), dp(2), dp(2))
+        clipToOutline = true
         contentDescription = "会话底栏（长按任意按钮可拖动整条底栏）"
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { gravity = Gravity.TOP or Gravity.START }
     }
-    rebuildDockSlots(bar)
     dockAnchor = loadDockAnchor()
+    dockQuickExpanded = loadDockQuickFold().expanded
     dock = bar
-    return bar
+    rebuildDockSlots(bar)
+    val collapse = buildDockCollapse()
+    dockCollapse = collapse
+    bar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        placeDockCollapse()
+        placeDirectBar()
+    }
+    stage.addView(bar)
+    stage.addView(collapse)
+    updateDockCollapse()
 }
 
 /**
- * 按当前倍数重建槽位，并把排列方向跟屏幕方向对齐（竖屏横排、横屏竖排）。
+ * 按当前方向重建底栏两行（竖屏两行横排、横屏两列竖排）。
  *
  * 为什么整排重建而不是只改 orientation：槽位的宽度分配在两个方向上是两种 layoutParams
  * （横排是 weight 撑宽、竖排是 weight 撑高），只改方向会让「竖屏横排的那套尺寸」留在
- * 竖排里，结果是一列很宽的方块。
+ * 竖排里，结果是一列很宽的方块。第二行 5 枚固定 48dp 格居中（不参与 weight），
+ * 折叠钮是 stage 上的独立小钮（见 [buildDockCollapse]），位置由 [placeDockCollapse] 摆。
  */
 internal fun MainActivity.rebuildDockSlots(bar: LinearLayout) {
     val portrait = portrait()
-    bar.orientation = if (portrait) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+    val density = resources.displayMetrics.density
+    bar.orientation = if (portrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
     bar.removeAllViews()
     dockSlots.clear()
     dockSlotLabels.clear()
     dockSlotIcons.clear()
+    dockQuickTiles.clear()
+    dockQuickValues.clear()
+    val primary = LinearLayout(this).apply {
+        orientation = if (portrait) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        layoutParams = if (portrait) {
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        } else {
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+    }
     for (slot in SessionDock.slots(unlockLabel = remoteUnlock.gateLabel())) {
         val tile = buildDockSlot(slot)
         val lp = if (portrait) {
@@ -288,7 +315,37 @@ internal fun MainActivity.rebuildDockSlots(bar: LinearLayout) {
         } else {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        bar.addView(tile, lp)
+        primary.addView(tile, lp)
+    }
+    bar.addView(primary)
+    val quickRow = LinearLayout(this).apply {
+        orientation = if (portrait) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        layoutParams = if (portrait) {
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        } else {
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+    }
+    val cell = UiPalette.px(UiPalette.SLOT_DP, density)
+    for (action in SessionDock.quickActions()) {
+        val tile = buildDockQuickTile(action)
+        val lp = if (portrait) {
+            LinearLayout.LayoutParams(cell, ViewGroup.LayoutParams.MATCH_PARENT)
+        } else {
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cell)
+        }
+        quickRow.addView(tile, lp)
+    }
+    bar.addView(quickRow)
+    dockQuickRow = quickRow
+    quickRow.visibility = if (dockQuickExpanded) View.VISIBLE else View.GONE
+    // 转屏重建底栏时，抽屉行里已经投影好的当前值/读屏描述/忙态是唯一真相，直接抄给新块。
+    for (action in SessionDock.quickActions()) {
+        dockQuickValues[action.id]?.text = dockRowValues[action.id]?.text ?: ""
+        dockQuickTiles[action.id]?.contentDescription =
+            dockRows[action.id]?.contentDescription ?: action.description
+        dockRows[action.id]?.alpha?.let { dockQuickTiles[action.id]?.alpha = it }
     }
     updateDockStates()
 }
@@ -325,10 +382,20 @@ internal fun MainActivity.buildDockSlot(slot: SessionDock.Slot): View {
     tile.addView(icon)
     tile.addView(label)
     tile.setOnClickListener { onDockSlotTapped(slot.id) }
-    // 长按整条底栏一起走：底栏上没有空白可以当手柄（每一枚都是按钮），
-    // 而 360dp 竖屏也放不下第八格专门的手柄（见 SessionDock.SLOT_MAX）。
+    installDockDrag(tile)
+    dockSlots[slot.id] = tile
+    dockSlotIcons[slot.id] = icon
+    dockSlotLabels[slot.id] = label
+    return tile
+}
+
+/**
+ * 底栏上任一按钮的长按拖动（槽位 / 快捷动作 / 折叠钮共用）：长按起步把整条底栏挪走。
+ * 底栏上没有空白可以当手柄（每一枚都是按钮），长按起步避免「手抖 10dp 变拖走」。
+ */
+internal fun MainActivity.installDockDrag(handle: View) {
     installAnchoredDrag(
-        handle = tile,
+        handle = handle,
         target = { dock },
         anchorRead = { dockAnchor },
         anchorWrite = { next ->
@@ -339,11 +406,162 @@ internal fun MainActivity.buildDockSlot(slot: SessionDock.Slot): View {
         draggingWrite = { dockDragging = it },
         startDelayMs = ViewConfiguration.getLongPressTimeout().toLong(),
     )
-    dockSlots[slot.id] = tile
-    dockSlotIcons[slot.id] = icon
-    dockSlotLabels[slot.id] = label
+}
+
+/**
+ * 第二行的一枚快捷动作：点击走与「更多」抽屉**同一份**分发 [onDrawerRowTapped]，
+ * 状态小字/读屏描述由 [setDockRowValue] / [setDockRowContentDescription] 同步，
+ * 高亮由 [refreshQuickStates] 从状态机推。长按同样拖动整条底栏。
+ */
+internal fun MainActivity.buildDockQuickTile(action: SessionDock.QuickAction): View {
+    val tile = QuickDockTile(this, action).apply {
+        contentDescription = action.description
+        background = dockTileBackground(active = false)
+        setOnClickListener {
+            Log.i("NYCDESK", "quick_action=" + action.id)
+            onDrawerRowTapped(action.id)
+        }
+    }
+    installDockDrag(tile)
+    dockQuickTiles[action.id] = tile
+    dockQuickValues[action.id] = tile.valueView
     return tile
 }
+
+/**
+ * 第二行快捷动作块：名字 10sp + 当前值 8sp 上下两行，48dp × 48dp 格（[UiPalette.SLOT_DP]）。
+ * 名字与抽屉行同源；当前值与高亮由 [render] 落字/上色（状态机是唯一真相）。
+ */
+class QuickDockTile(context: Context, action: SessionDock.QuickAction) : LinearLayout(context) {
+    val labelView: TextView = TextView(context)
+    val valueView: TextView = TextView(context)
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+        isClickable = true
+        isFocusable = true
+        labelView.apply {
+            text = action.label
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setTextColor(UiPalette.INK_ARGB)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        valueView.apply {
+            text = ""
+            textSize = 8f
+            gravity = Gravity.CENTER
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        addView(labelView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(valueView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    /** 当前值与高亮一起落地：小字写状态，高亮用强调色（描边底由调用方换）。 */
+    fun render(value: String, active: Boolean) {
+        valueView.text = value
+        labelView.setTextColor(if (active) UiPalette.ACCENT_ARGB else UiPalette.INK_ARGB)
+        valueView.setTextColor(if (active) UiPalette.ACCENT_ARGB else UiPalette.INK_MUTED_ARGB)
+    }
+}
+
+/** 折叠钮：32dp 小钮（[UiPalette.CONTROL_DP]），不是 slot、不占 48dp 格；位置由 [placeDockCollapse] 摆。 */
+internal fun MainActivity.buildDockCollapse(): TextView {
+    val size = UiPalette.px(UiPalette.CONTROL_DP, resources.displayMetrics.density)
+    val button = TextView(this).apply {
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTextColor(UiPalette.INK_ARGB)
+        background = surfaceBackground(UiPalette.RADIUS_TILE_DP)
+        isClickable = true
+        isFocusable = true
+        layoutParams = FrameLayout.LayoutParams(size, size).apply { gravity = Gravity.TOP or Gravity.START }
+        setOnClickListener { toggleDockQuickRow() }
+    }
+    installDockDrag(button)
+    return button
+}
+
+/** 第二行折叠状态：从 prefs 读回（没存过 → 默认展开）。 */
+internal fun MainActivity.loadDockQuickFold(): SessionDock.QuickFold =
+    SessionDock.QuickFold.decode(
+        if (prefs().contains(KEY_DOCK_QUICK_EXPANDED)) {
+            prefs().getBoolean(KEY_DOCK_QUICK_EXPANDED, SessionDock.QuickFold.DEFAULT_EXPANDED)
+        } else {
+            null
+        },
+    )
+
+/** 点折叠钮：切换第二行、写 prefs、重排底栏与抽屉几何。 */
+internal fun MainActivity.toggleDockQuickRow() {
+    val next = SessionDock.QuickFold(dockQuickExpanded).toggled()
+    dockQuickExpanded = next.expanded
+    prefs().edit().putBoolean(KEY_DOCK_QUICK_EXPANDED, next.expanded).apply()
+    applyDockQuickExpanded()
+    Log.i("NYCDESK", "dock_quick_expanded=" + next.expanded)
+}
+
+/** 把第二行的显隐落到视图并重排（底栏变单行/两行，抽屉几何跟着变）。 */
+internal fun MainActivity.applyDockQuickExpanded() {
+    dockQuickRow?.visibility = if (dockQuickExpanded) View.VISIBLE else View.GONE
+    updateDockCollapse()
+    placeSheet()
+}
+
+/** 折叠钮的箭头与读屏文案：竖屏上下收展、横屏左右收展。 */
+internal fun MainActivity.updateDockCollapse() {
+    val button = dockCollapse ?: return
+    val portrait = portrait()
+    button.text = when {
+        portrait && dockQuickExpanded -> "▴"
+        portrait -> "▾"
+        dockQuickExpanded -> "◂"
+        else -> "▸"
+    }
+    button.contentDescription = if (dockQuickExpanded) "收起第二行快捷动作" else "展开第二行快捷动作"
+}
+
+/** 按底栏矩形摆折叠钮（展开时在第二行端头，折叠时贴底栏角、落在抽屉那一侧）。 */
+@Suppress("ComplexCondition") // 同 placeSheet：四边与尺寸一起判，避免只改一边时漏排。
+internal fun MainActivity.placeDockCollapse(bar: DockRect) {
+    val button = dockCollapse ?: return
+    val density = resources.displayMetrics.density
+    val rect = SessionDockLayout.collapse(stage.width, stage.height, density, bar, dockShape())
+    val lp = button.layoutParams as? FrameLayout.LayoutParams ?: return
+    if (lp.width != rect.width || lp.height != rect.height ||
+        lp.leftMargin != rect.left || lp.topMargin != rect.top
+    ) {
+        lp.width = rect.width
+        lp.height = rect.height
+        lp.leftMargin = rect.left
+        lp.topMargin = rect.top
+        button.layoutParams = lp
+    }
+    updateDockCollapse()
+}
+
+/** 底栏拖动时（layout 回调）按底栏当下位置重摆折叠钮，折叠钮跟着整条走。 */
+internal fun MainActivity.placeDockCollapse() {
+    val view = dock ?: return
+    val lp = view.layoutParams as? FrameLayout.LayoutParams ?: return
+    if (view.width <= 0 || view.height <= 0) return
+    placeDockCollapse(
+        DockRect(lp.leftMargin, lp.topMargin, lp.leftMargin + view.width, lp.topMargin + view.height),
+    )
+}
+
+/** 当前底栏形状：第一行 7 槽 + 第二行 5 快捷动作（展开/折叠由 [dockQuickExpanded] 决定）。 */
+internal fun MainActivity.dockShape(): DockShape = DockShape(
+    slots = SessionDock.slots().size,
+    quickActions = SessionDock.QUICK_IDS.size,
+    expanded = dockQuickExpanded,
+)
 
 /**
  * 底栏槽位被点：键盘 / 文件 / 鼠标 / 声音 / 摄像头 / 解锁 / 更多各自一件事，**点一次就到位**。
@@ -460,7 +678,7 @@ internal fun MainActivity.openFileManager() {
     fileManagerPage.openManager()
 }
 
-/** 底栏的状态投影：哪一枚生效中（强调色 + 描边）、文件活动计数、三个开关的小字。 */
+/** 底栏的状态投影：哪一枚生效中（强调色 + 描边）、文件活动计数、三个开关的小字、第二行快捷动作高亮。 */
 internal fun MainActivity.updateDockStates() {
     setSlotActive(SessionDock.KEYBOARD, overlay.keyboard)
     setSlotActive(SessionDock.FILE, overlay.file)
@@ -470,9 +688,9 @@ internal fun MainActivity.updateDockStates() {
     dockSlotLabels[SessionDock.FILE]?.text = fileLabel
     dockSlots[SessionDock.FILE]?.contentDescription =
         "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）· " + fileLabel
-    // 倍数读数从底栏搬到了「更多 → 适应屏幕」那一行：底栏这一格让给了摄像头开关
-    // （8 枚 48dp 放不进 360dp 竖屏，见 SessionDock.SLOT_MAX）。
+    // 倍数读数落在「适应屏幕」这一行（抽屉行与第二行快捷动作的小字同一份值）。
     setDockRowValue(SessionDock.ROW_FIT, currentZoomLabel())
+    refreshQuickStates()
     applyUnlockUi()
     applyMediaUi()
 }
@@ -485,6 +703,30 @@ internal fun MainActivity.setSlotActive(id: String, active: Boolean) {
     dockSlotLabels[id]?.setTextColor(if (active) UiPalette.ACCENT_ARGB else UiPalette.INK_MUTED_ARGB)
 }
 
+/** 第二行快捷动作的外观：生效中 = 强调色小字 + 描边底；其余 = 前景色 + 透明底。 */
+internal fun MainActivity.setQuickActive(id: String, active: Boolean) {
+    val tile = dockQuickTiles[id] ?: return
+    tile.background = dockTileBackground(active)
+    (tile as? QuickDockTile)?.render(dockQuickValues[id]?.text?.toString().orEmpty(), active)
+}
+
+/** 第二行快捷动作的状态刷新（[updateDockStates] 与状态 setter 共用同一入口）。 */
+internal fun MainActivity.refreshQuickStates() {
+    for (id in SessionDock.QUICK_IDS) setQuickActive(id, quickActiveFor(id))
+    setDockRowValue(
+        SessionDock.ROW_LATCH_LEFT,
+        if (mouseButtons.held == MouseButtons.LEFT) "按着" else "松开",
+    )
+}
+
+/** 快捷动作高亮的状态来源：隐私屏 on / 左键 latched / 指针模式为触摸板。 */
+internal fun MainActivity.quickActiveFor(id: String): Boolean = SessionDock.quickActionActive(
+    id,
+    privacyOn = remoteControl.snapshot().privacyOn,
+    leftLatched = mouseButtons.held == MouseButtons.LEFT,
+    touchpad = inputMode == PointerMotionPlanner.Mode.Incremental,
+)
+
 /** 当前倍数，两位小数：`1.00x` 与 `1.40x` 的差别必须看得出来（.1f 会把它抹平）。 */
 internal fun MainActivity.currentZoomLabel(): String = String.format(Locale.US, "%.2fx", viewport.scale)
 
@@ -496,10 +738,12 @@ internal fun MainActivity.portrait(): Boolean =
 /**
  * 底栏与四块面板落位。
  *
- * 底栏：尺寸只由槽位数决定（[SessionDockLayout.bar]），位置由 [dockAnchor] 算
+ * 底栏：尺寸只由形状决定（[SessionDockLayout.bar]：7 槽 + 可折叠第二行），位置由 [dockAnchor] 算
  * （[FloatingToolbar.place]，与鼠标面板同一套）。转屏、换尺寸、弹输入法（Activity 是
  * adjustResize，stage 会缩）都走这一条 —— 归一化锚点在这里自动重新展开成像素。
  * 拖动过程中跳过重排：否则 stage 的 layout 回调会在每个 MOVE 之后把底栏拽回原位。
+ * 折叠钮按底栏矩形单独摆（[placeDockCollapse]）；抽屉按 [SessionDockLayout.footprint]
+ * （底栏 + 折叠钮）避让，展开/折叠都压不住它们。
  */
 @Suppress("ComplexCondition") // 四边与尺寸同时相等才跳过重排，拆开会让「只改了一边」漏掉。
 internal fun MainActivity.placeSheet() {
@@ -508,15 +752,15 @@ internal fun MainActivity.placeSheet() {
     val stageH = stage.height
     if (stageW <= 0 || stageH <= 0) return
     val density = resources.displayMetrics.density
-    val size = SessionDockLayout.bar(
-        stageW, stageH, density, SessionDock.slots().size,
-    )
+    val shape = dockShape()
+    val size = SessionDockLayout.bar(stageW, stageH, density, shape)
     val margin = dp(UiPalette.MARGIN_DP)
     val pos = FloatingToolbar.place(dockAnchor, size.width, size.height, stageW, stageH, margin)
     val bar = DockRect(pos.left, pos.top, pos.left + size.width, pos.top + size.height)
     dock?.let { view ->
         val wantPortrait = SessionDockLayout.isPortrait(stageW, stageH)
-        if ((view.orientation == LinearLayout.HORIZONTAL) != wantPortrait) rebuildDockSlots(view)
+        val outer = if (wantPortrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        if (view.orientation != outer) rebuildDockSlots(view)
         val lp = view.layoutParams as? FrameLayout.LayoutParams ?: return@let
         if (dockDragging) return@let
         if (lp.width != bar.width || lp.height != bar.height ||
@@ -535,9 +779,14 @@ internal fun MainActivity.placeSheet() {
                 " stage=" + stageW + "x" + stageH,
         )
     }
-    placeOneSheet(moreSheet, SessionDock.MORE, bar, MORE_SHEET_HEIGHT_DP)
-    placeOneSheet(detailSheet, SessionDock.DETAIL, bar, DETAIL_SHEET_HEIGHT_DP)
-    placeOneSheet(filePanel, SessionDock.FILE, bar, FILE_SHEET_HEIGHT_DP)
+    if (dockDragging) placeDockCollapse() else placeDockCollapse(bar)
+    val footprint = SessionDockLayout.footprint(
+        bar,
+        SessionDockLayout.collapse(stageW, stageH, density, bar, shape),
+    )
+    placeOneSheet(moreSheet, SessionDock.MORE, footprint, MORE_SHEET_HEIGHT_DP)
+    placeOneSheet(detailSheet, SessionDock.DETAIL, footprint, DETAIL_SHEET_HEIGHT_DP)
+    placeOneSheet(filePanel, SessionDock.FILE, footprint, FILE_SHEET_HEIGHT_DP)
     // 键盘面板不跟底栏走：它有自己的锚点（可拖到任意位置），见 [placeKeyboardPanel]。
     placeKeyboardPanel()
 }
@@ -1014,9 +1263,14 @@ internal fun MainActivity.onDrawerRowTapped(id: String) {
     Log.i("NYCDESK", "drawer_row=" + id)
 }
 
-/** 一行「当前值」的唯一落字点：读到的人与读屏软件看到的是同一句。 */
+/**
+ * 一行「当前值」的唯一落字点：读到的人与读屏软件看到的是同一句。
+ * 第二行快捷动作是同一批 id 的另一块界面（小字与高亮），这里一起刷新。
+ */
 internal fun MainActivity.setDockRowValue(id: String, value: String) {
     dockRowValues[id]?.text = value
+    dockQuickValues[id]?.text = value
+    if (dockQuickTiles.containsKey(id)) setQuickActive(id, quickActiveFor(id))
 }
 
 /** 一行的可用性：不可点时压透明度 —— 自绘行没有 disabled 态，「按不动」与「没反应」得分开。 */
@@ -1025,6 +1279,11 @@ internal fun MainActivity.setDockRowEnabled(id: String, enabled: Boolean) {
         row.isEnabled = enabled
         row.isClickable = enabled
         row.alpha = if (enabled) 1f else 0.45f
+    }
+    dockQuickTiles[id]?.let { tile ->
+        tile.isEnabled = enabled
+        tile.isClickable = enabled
+        tile.alpha = if (enabled) 1f else 0.45f
     }
 }
 
@@ -1041,11 +1300,17 @@ internal fun MainActivity.setDockRowBusyClickable(id: String, busy: Boolean) {
         row.isClickable = true
         row.alpha = if (busy) 0.45f else 1f
     }
+    dockQuickTiles[id]?.let { tile ->
+        tile.isEnabled = true
+        tile.isClickable = true
+        tile.alpha = if (busy) 0.45f else 1f
+    }
 }
 
 /** 一行「当前值」的语义变化（锁存中 / 方向已锁定）要能读出来，不只是颜色变。 */
 internal fun MainActivity.setDockRowContentDescription(id: String, text: String) {
     dockRows[id]?.contentDescription = text
+    dockQuickTiles[id]?.contentDescription = text
 }
 
 /**
@@ -1218,8 +1483,18 @@ internal fun MainActivity.keyboardArea(): KeyboardShelf.Area = KeyboardShelf.Are
     width = stage.width,
     height = stage.height,
     minVisiblePx = dp(KeyboardShelf.MIN_VISIBLE_DP),
-    bottomInsetPx = KeyboardShelf.bottomInsetPx(resources.displayMetrics.density),
+    bottomInsetPx = dockKeyboardInsetPx(),
 )
+
+/**
+ * 键盘面板默认位置要给底栏让出的高度：展开两行 96dp + 缝；折叠时是单行 48dp + 贴在底栏角的
+ * 折叠钮 32dp + 缝。底栏从单行变两行后还按旧的 56dp 让位会让面板压住第二行。
+ */
+internal fun MainActivity.dockKeyboardInsetPx(): Int {
+    val rows = if (dockQuickExpanded) 2 else 1
+    val tab = if (dockQuickExpanded) 0 else UiPalette.CONTROL_DP
+    return dp(UiPalette.DOCK_DP * rows + tab + UiPalette.SHEET_GAP_DP)
+}
 
 internal fun MainActivity.loadKeyboardAnchor(): ToolbarAnchor {
     val raw = prefs().getString(KEY_KEYBOARD_PANEL_ANCHOR, null)

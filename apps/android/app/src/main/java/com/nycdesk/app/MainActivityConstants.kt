@@ -170,6 +170,9 @@ internal const val KEY_KEYBOARD_DIRECT = "keyboard_direct"
 /// 所以老用户升级后看到的还是那条贴着边缘的底栏，只是现在可以拖走（用户 2026-12-05）。
 internal const val KEY_DOCK_ANCHOR = "dock_anchor"
 
+/// 底栏第二行快捷动作是否展开（默认展开；用户 2026-12-30 拍板可折叠，状态记在 prefs）。
+internal const val KEY_DOCK_QUICK_EXPANDED = "dock_quick_expanded"
+
 internal val DOCK_ANCHOR_DEFAULT = ToolbarAnchor(1.0, 1.0)
 
 /**

@@ -245,6 +245,98 @@ class SessionDockTest {
         assertTrue(slots().size > SessionDock.LEVEL_ONE.size)
     }
 
+    @Test
+    fun `第二行 5 枚快捷动作顺序固定——与抽屉行同源，且不是槽位`() {
+        val actions = SessionDock.quickActions()
+        assertEquals("第二行固定 5 枚", 5, actions.size)
+        assertEquals("QUICK_MAX 是第二行上限", 5, SessionDock.QUICK_MAX)
+        assertEquals(
+            "顺序固定：适应屏幕 / 旋转方向 / 隐私屏 / 按住左键 / 指针模式",
+            listOf(
+                SessionDock.ROW_FIT,
+                SessionDock.ROW_ROTATE,
+                SessionDock.ROW_PRIVACY,
+                SessionDock.ROW_LATCH_LEFT,
+                SessionDock.ROW_MODE,
+            ),
+            actions.map { it.id },
+        )
+        assertEquals(SessionDock.QUICK_IDS, actions.map { it.id })
+        val slotIds = slots().map { it.id }
+        val rows = SessionDock.rows().associateBy { it.id }
+        for (action in actions) {
+            assertFalse("快捷动作 ${action.id} 不是第一行槽位", slotIds.contains(action.id))
+            assertTrue("${action.id} 的短标签不能为空", action.label.isNotBlank())
+            assertTrue("${action.id} 缺少读屏说明", action.description.length >= 8)
+            assertEquals("文案必须与抽屉行同源", rows.getValue(action.id).label, action.label)
+            assertEquals("说明必须与抽屉行同源", rows.getValue(action.id).description, action.description)
+        }
+        assertEquals("SLOT_MAX 仍是第一行的 7", 7, SessionDock.SLOT_MAX)
+        assertEquals("第一行仍是 7 枚槽位", SessionDock.SLOT_MAX, slots().size)
+    }
+
+    @Test
+    fun `第二行折叠默认展开，切换与坏值回落都有确定结果`() {
+        assertTrue("默认展开", SessionDock.QuickFold.DEFAULT_EXPANDED)
+        assertEquals("没存过就展开", SessionDock.QuickFold(expanded = true), SessionDock.QuickFold.decode(null))
+        assertEquals(SessionDock.QuickFold(expanded = true), SessionDock.QuickFold.decode(true))
+        assertEquals(SessionDock.QuickFold(expanded = false), SessionDock.QuickFold.decode(false))
+        assertFalse("点一次收起", SessionDock.QuickFold().toggled().expanded)
+        assertTrue("再点一次展开", SessionDock.QuickFold(expanded = false).toggled().expanded)
+    }
+
+    @Test
+    fun `有状态快捷动作的高亮只由状态机推——隐私屏、按住左键、指针模式`() {
+        assertFalse(
+            "隐私屏关不高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_PRIVACY, privacyOn = false, leftLatched = false, touchpad = false,
+            ),
+        )
+        assertTrue(
+            "隐私屏开高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_PRIVACY, privacyOn = true, leftLatched = false, touchpad = false,
+            ),
+        )
+        assertTrue(
+            "左键锁存高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_LATCH_LEFT, privacyOn = false, leftLatched = true, touchpad = false,
+            ),
+        )
+        assertFalse(
+            "左键松开不高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_LATCH_LEFT, privacyOn = false, leftLatched = false, touchpad = true,
+            ),
+        )
+        assertTrue(
+            "触摸板模式高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_MODE, privacyOn = false, leftLatched = false, touchpad = true,
+            ),
+        )
+        assertFalse(
+            "绝对定位不高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_MODE, privacyOn = true, leftLatched = true, touchpad = false,
+            ),
+        )
+        assertFalse(
+            "适应屏幕不靠高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_FIT, privacyOn = true, leftLatched = true, touchpad = true,
+            ),
+        )
+        assertFalse(
+            "旋转方向不靠高亮",
+            SessionDock.quickActionActive(
+                SessionDock.ROW_ROTATE, privacyOn = true, leftLatched = true, touchpad = true,
+            ),
+        )
+    }
+
     private fun knownGroups(): Set<String> = setOf(
         SessionDock.GROUP_INPUT,
         SessionDock.GROUP_VIEW,
