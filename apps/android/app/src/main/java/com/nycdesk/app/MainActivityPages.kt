@@ -1047,16 +1047,16 @@ internal fun MainActivity.buildSettingsPage(): View {
     settingsWheelLabel = ui.hint("")
     wheelBox.addView(settingsWheelLabel)
     settingsWheelBar = SeekBar(this).apply {
-        max = ((TouchGestureTracker.MAX_WHEEL_SENSITIVITY -
-            TouchGestureTracker.MIN_WHEEL_SENSITIVITY) * SENSITIVITY_STEPS_PER_UNIT).toInt()
-        progress = ((wheelSensitivity - TouchGestureTracker.MIN_WHEEL_SENSITIVITY) *
+        max = ((WheelFeel.MAX_WHEEL_SENSITIVITY -
+            WheelFeel.MIN_WHEEL_SENSITIVITY) * SENSITIVITY_STEPS_PER_UNIT).toInt()
+        progress = ((wheelSensitivity - WheelFeel.MIN_WHEEL_SENSITIVITY) *
             SENSITIVITY_STEPS_PER_UNIT).toInt()
         contentDescription = "滚轮灵敏度"
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
                     setWheelSensitivity(
-                        TouchGestureTracker.MIN_WHEEL_SENSITIVITY +
+                        WheelFeel.MIN_WHEEL_SENSITIVITY +
                             progress.toFloat() / SENSITIVITY_STEPS_PER_UNIT,
                     )
                 }
@@ -1229,6 +1229,7 @@ internal fun MainActivity.showPage(page: AppShell.Page) {
  *     ├ videoPlaceholder —— 首帧前的 PARTIAL 提示（不拦触摸）
  *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
  *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（调试读数，默认 GONE）
+ *     ├ wheelBar         —— 半透明滚轮条：贴右缘中段，只在自己矩形内吃触摸（面板/底栏/键盘之下）
  *     ├ moreSheet        ┐
  *     ├ detailSheet      │ 四块面板，共用一块几何（[SessionDockLayout.sheet]），
  *     ├ filePanel        │ 同一时刻最多一块可见（[SessionOverlay]）
@@ -1262,6 +1263,8 @@ internal fun MainActivity.buildSessionPane(): View {
         placeSheet()
         // 鼠标面板仍是归一化锚点：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
         placeMousePanel()
+        // 滚轮条贴右缘中段：转屏/尺寸变化后按新 stage 重算矩形（40dp 宽、45% 高、边界夹取）。
+        placeWheelBar()
         // 直连修饰键条贴在底栏上方：底栏高度随布局变，键条跟着夹一次。
         placeDirectBar()
         // 转屏/分屏之后「可视区」变了：不上报，被控端会继续按旧窗口裁剪，
@@ -1325,10 +1328,8 @@ internal fun MainActivity.buildSessionPane(): View {
     inputPad = pad
     // 摄像头画布不在这里：它是控制页通道卡的一块（见 buildCameraCanvas）。
     // 2026-12-14 之前这里还挂着第二块浮动小窗，两处都能接流，已整段删除。
-    // 判定器只认这两个字段：放大到有得挪了吗（双指平移 vs 滚远端页面），
-    // 以及位移换算成几格。
-    pad.panMode = viewport.isPannable
-    pad.wheelSensitivity = wheelSensitivity
+    // 双指只做本端缩放 + 平移：1x 时宿主 applyPan 返回 false（无效果、不发包），
+    // 放大后平移视口。滚轮走半透明滚轮条（下方 buildWheelBar），不再由输入面发出。
 
     // 倍率读数改住在底栏「画面」槽的小字里（[updateDockStates]）：那一枚既是读数，
     // 也是「点一下回到整幅适应并居中」的入口 —— 于是专门显示倍数的浮动胶囊可以不要了，
@@ -1420,6 +1421,10 @@ internal fun MainActivity.buildSessionPane(): View {
     }
     stage.addView(unencryptedBadge)
 
+    // 半透明滚轮条（NYCD-485）：压在输入面之上、面板/底栏/键盘之下 ——
+    // 只在自身矩形内吃触摸，其余区域照常落到输入面；被面板/底栏/键盘压住时让它们先拿事件。
+    stage.addView(buildWheelBar())
+
     // ---- 面板与底栏（NYCD-142）----
     //
     // z 序（自下而上）：四块面板 → 鼠标面板 → 常驻底栏 → 断线浮层。
@@ -1453,6 +1458,7 @@ internal fun MainActivity.buildSessionPane(): View {
     // 全部走「从状态机推」这一条路，界面不自己攒第二份状态。
     diagReadout = loadDiagReadout()
     applyDiagReadout()
+    applyWheelBarVisibility()
     refreshModeLabel()
     refreshOrientationLabels()
     applyRemoteControlUi()

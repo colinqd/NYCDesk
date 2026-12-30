@@ -121,6 +121,7 @@ object SessionDock {
     const val ROW_LATCH_LEFT = "latch_left"
     const val ROW_LATCH_MIDDLE = "latch_middle"
     const val ROW_MODE = "mode"
+    const val ROW_WHEEL_BAR = "wheel_bar"
     const val ROW_PRIVACY = "privacy"
     const val ROW_PRIVACY_BLOCK_INPUT = "privacy_block_input"
     const val ROW_PRIVACY_MUTE_LINK = "privacy_mute_link"
@@ -205,6 +206,13 @@ object SessionDock {
             Row(ROW_LATCH_LEFT, "按住左键", "按下锁存左键，再按一次松开（拖窗口 / 拖选文本 / 拖文件）", GROUP_INPUT, layout = RowLayout.COMPACT),
             Row(ROW_LATCH_MIDDLE, "按住中键", "按下锁存中键，再按一次松开（3D 旋转 / 画布拖拽）", GROUP_INPUT, layout = RowLayout.COMPACT),
             Row(ROW_MODE, "指针模式", "绝对定位（指哪打哪）与触摸板（手指走多少光标走多少）", GROUP_INPUT, layout = RowLayout.COMPACT),
+            Row(
+                ROW_WHEEL_BAR,
+                "滚轮条",
+                "贴右缘的半透明滚轮条：上下拖动滚动页面，点上半上滚一格、点下半下滚一格（默认开）",
+                GROUP_INPUT,
+                layout = RowLayout.COMPACT,
+            ),
             // 锁屏远端与远程解锁已经是底栏一级槽位（LOCK_SCREEN / UNLOCK），抽屉里不再重复两行。
             Row(ROW_PRIVACY, "隐私屏", "被控端本地屏幕变黑，远端画面不受影响", GROUP_REMOTE, layout = RowLayout.COMPACT),
             Row(

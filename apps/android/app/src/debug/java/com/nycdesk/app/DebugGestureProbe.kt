@@ -23,10 +23,10 @@ import com.nycdesk.app.view.InputPadView
 /**
  * 调试变体专用的手势注入通道（**只在可调试构建里注册**）。
  *
- * 为什么需要它：双指手势（滚轮、捏合缩放）无法从 adb 表达——`adb shell input` 只发单指，
+ * 为什么需要它：双指手势（捏合缩放、平移视口）无法从 adb 表达——`adb shell input` 只发单指，
  * 本机没有 root，`sendevent` 写 /dev/input 被 SELinux 拒绝，instrumentation 在这台机器上
- * 起不来。要自动化验收「双指滑动 → 远端滚轮」，只能在进程内把**真实的 MotionEvent**
- * 序列喂给 [InputPadView]。
+ * 起不来。要自动化验收「双指拖动 → 本端平移视口 / 双指捏合 → 本端缩放」，只能在进程内把
+ * **真实的 MotionEvent** 序列喂给 [InputPadView]。
  *
  * 边界（刻意收窄）：
  *   * 只在 `android:debuggable=true` 的构建里注册；release 构建里这个类不会被注册，
@@ -34,7 +34,8 @@ import com.nycdesk.app.view.InputPadView
  *   * 只做「产生触摸事件」，不碰协议、不发包、不做坐标换算——事件进入 View 之后
  *     走的手势判定、归一化、发送路径与真人手指完全同一条。
  *   * 用法：`adb shell am broadcast -a com.nycdesk.app.DEBUG_GESTURE --es gesture scroll --ei dy 400`
- *     （双指拖动）或 `... --es gesture pinch --ei span0 300 --ei span1 600`（双指捏合 → 2.0x）。
+ *     （双指拖动 → 平移视口；手势名沿用 scroll 兼容既有脚本）或
+ *     `... --es gesture pinch --ei span0 300 --ei span1 600`（双指捏合 → 2.0x）。
  *
  * 2026-11-26 追加：同一台机器上 instrumented 测试也装不上去（MIUI 对 test APK 的
  * `INSTALL_FAILED_USER_RESTRICTED`，需要人在手机上点确认），设备身份那两条关键用例
@@ -87,7 +88,7 @@ object DebugGestureProbe {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.getStringExtra("gesture")) {
-                    // 双指拖动：1x 下是滚远端页面，放大后是平移本端视口（路由在会话层）。
+                    // 双指拖动：平移本端视口（1x 时 applyPan 返回 false，无效果）。
                     // dx 走横向、dy 走纵向，两个默认值互斥：只给一个轴时另一个不许带噪声，
                     // 否则「横向拖动」会被纵向位移污染，方向问题就说不清是哪条轴。
                     "scroll" -> padProvider()?.let {
@@ -107,7 +108,7 @@ object DebugGestureProbe {
                     // 带真实噪声的双指拖动：两根手指**各自独立**抖动（±jitter_mm 毫米）、
                     // 间距另加 drift_dp 峰峰的缓慢漂移、中点匀速走 dy。60Hz 真实节奏。
                     // 与 JVM 夹具（TouchGestureTrackerTest.noisyTwoFingerDrag）同一套噪声模型，
-                    // 这样「单测绿」与「真机绿」说的是同一件事。
+                    // 这样「单测绿」与「真机绿」说的是同一件事（都判平移、不误判成缩放）。
                     "noisy" -> padProvider()?.let {
                         injectNoisyDrag(
                             it,
@@ -136,7 +137,7 @@ object DebugGestureProbe {
                             intent.getIntExtra("hold_ms", 0),
                         ) { reportDiag(it, "drag") }
                     }
-                    // 复位缩放：几何是输入路由的判据（1x 走滚轮、放大后走平移），
+                    // 复位缩放：几何是输入路由的判据（1x 时平移无效果、放大后平移视口），
                     // 不给出复位入口就无法在同一段会话里分别量两条路。
                     // 双击：两下点按落在 300ms 窗口内、同一处。它是本地缩放（1x↔2x）的唯一入口，
                     // 而 adb 发不出「两下都在窗口内」这种时序 —— 只能进程内造。
@@ -165,34 +166,10 @@ object DebugGestureProbe {
                                 " alpha=${String.format(java.util.Locale.US, "%.2f", v.alpha)}",
                         )
                     }
-                    // 四指轻触 = 中键单击：四指落下、原地全抬（阈值内）。
-                    // adb 只能发单指，而这条判据的两个量（时长、中点位移）都要求四根真手指，
-                    // 所以只能在进程内造 MotionEvent —— 进 View 之后走的手势判定与归一化
-                    // 与真人手指完全同一条。
-                    "fourfingertap" -> padProvider()?.let {
-                        injectFourFingerTap(
-                            it,
-                            intent.getIntExtra("x", 0),
-                            intent.getIntExtra("y", 0),
-                            intent.getIntExtra("hold_ms", 40),
-                        )
-                        reportDiag(it, "fourfingertap")
-                    }
                     // 鼠标面板的真实屏幕矩形与各按钮矩形：自动化要把面板拖到别处、
                     // 要点面板上的锁存按钮，而 uiautomator 在 30fps 视频下取不到 idle state。
                     "panel" -> panelProvider()?.let { v ->
                         dumpView(v, "panel")
-                    }
-                    // 四指拖动 = 滚轮的**无歧义**通道：四指中点位移走同一套
-                    // 「40dp 一格 + 速度自适应 + 惯性 + 单轴优先」，间距变化一律忽略。
-                    "fourfinger" -> padProvider()?.let {
-                        injectFourFingerDrag(
-                            it,
-                            intent.getIntExtra("dx", 0),
-                            intent.getIntExtra("dy", 300),
-                            intent.getIntExtra("frames", 30),
-                            intent.getIntExtra("span_drift", 0),
-                        ) { reportDiag(it, "fourfinger") }
                     }
                     // L1 旁路开关（只给验收 A/B）：off=true 时手势期间不重排画面，
                     // 也就是「本地变换存在之前」的行为。
@@ -315,7 +292,7 @@ object DebugGestureProbe {
         (root as? ViewGroup)?.let { dump(it, label + ".") }
     }
 
-    /** 注入结束后把判定现场打一行日志：验收脚本按 verdict / 格数断言，不用截图数格子。 */
+    /** 注入结束后把判定现场打一行日志：验收脚本按 verdict / 两个进度断言，不用截图猜。 */
     private fun reportDiag(pad: InputPadView, tag: String) {
         Log.i("NYCDESK", "probe_gesture=$tag ${pad.currentDiag().summary()}")
     }
@@ -325,7 +302,7 @@ object DebugGestureProbe {
 
     /**
      * 双指平移：两指同时沿 (dx, dy) 移动，中点位移超过拖动阈值后由手势层定性为
-     * 「双指滚动」（1x）或「双指平移」（放大，见会话层的路由）。
+     * 「双指平移」（本端视口，不发任何远端包；1x 时无效果）。
      *
      * 两指始终**上下**分开 height/4：横向拖动时它们的间距不变，捏合判据只看间距，
      * 所以横向拖不会被误判成缩放。
@@ -496,7 +473,7 @@ object DebugGestureProbe {
      * 带真实噪声的双指拖动（60Hz）：两根手指各自独立抖动、间距缓慢漂移、中点匀速。
      *
      * 为什么非要有这条：[injectTwoFingerDrag] 让两指严格对称、间距恒定，判据永远不会被
-     * 「间距」抢走，于是旧夹具 20/20 判滚动 —— 而用户真手一划就是滚不动。噪声的形状
+     * 「间距」抢走，于是旧夹具 20/20 判平移 —— 而用户真手一划容易被误判成缩放。噪声的形状
      * （幅度、频率、两指是否同相）决定仲裁会不会在头几帧锁成缩放，必须在真机的输入面上量。
      */
     private fun injectNoisyDrag(
@@ -633,154 +610,6 @@ object DebugGestureProbe {
         tap(holdMove = false)
         clock += gap
         tap(holdMove = true)
-    }
-
-    /**
-     * 四指轻触：四指在画面中心竖排落下，原地停 [holdMs] 后逐根抬起。
-     *
-     * 两个判据都要真实：**时长**从第四指落下算起（<400ms 才算轻触），**中点位移**为 0
-     * （不能靠「反正没动」假定，事件序列里确实没有一条 MOVE）。
-     * 四指排成一条竖线是为了让中点正好落在 centerX/centerY —— 中键的落点断言才有确定值。
-     */
-    private fun injectFourFingerTap(pad: InputPadView, xPx: Int, yPx: Int, holdMs: Int) {
-        val width = pad.width
-        val height = pad.height
-        if (width <= 0 || height <= 0) return
-        val centerX = if (xPx > 0) xPx.toFloat() else width / 2f
-        val centerY = if (yPx > 0) yPx.toFloat() else height / 2f
-        val span = height / 8f
-        var clock = SystemClock.uptimeMillis()
-        val downTime = clock
-
-        fun send(action: Int, pointerCount: Int, nextClock: Long) {
-            val properties = Array(pointerCount) { index ->
-                MotionEvent.PointerProperties().apply {
-                    id = index
-                    toolType = MotionEvent.TOOL_TYPE_FINGER
-                }
-            }
-            val coords = Array(pointerCount) { index ->
-                MotionEvent.PointerCoords().apply {
-                    this.x = centerX
-                    // 纵向等距排开，质心正好落在 centerY（与四指拖动同一套排布）。
-                    this.y = centerY + span * (index - (pointerCount - 1) / 2f)
-                    pressure = 1f
-                    size = 1f
-                }
-            }
-            val event = MotionEvent.obtain(
-                downTime, nextClock, action, pointerCount, properties, coords,
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
-            )
-            pad.dispatchTouchEvent(event)
-            event.recycle()
-        }
-
-        send(MotionEvent.ACTION_DOWN, 1, clock)
-        clock += 16
-        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
-        clock += 16
-        send(MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3, clock)
-        clock += 16
-        send(MotionEvent.ACTION_POINTER_DOWN or (3 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 4, clock)
-        clock += holdMs.coerceAtLeast(0)
-        clock += 16
-        send(MotionEvent.ACTION_POINTER_UP or (3 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 4, clock)
-        clock += 16
-        send(MotionEvent.ACTION_POINTER_UP or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3, clock)
-        clock += 16
-        send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
-        clock += 16
-        send(MotionEvent.ACTION_UP, 1, clock)
-    }
-
-    /**
-     * 四指拖动：四指中点沿 (dx, dy) 匀速走 [frames] 帧，间距同时按 [spanDriftPx] 匀速漂移。
-     *
-     * 为什么两件事要一起注入：四指通道的**卖点**就是「间距怎么变都不影响滚动」，
-     * 只测中点等于把这条通道最想解决的问题跳过去了。默认漂移 0 是纯平移，
-     * 给正值就是「四指一边张开一边划」——真机上最容易被误判成捏合的那种动作。
-     */
-    private fun injectFourFingerDrag(
-        pad: InputPadView,
-        dx: Int,
-        dy: Int,
-        frames: Int,
-        spanDriftPx: Int,
-        onLive: () -> Unit,
-    ) {
-        val width = pad.width
-        val height = pad.height
-        if (width <= 0 || height <= 0) return
-        val centerX = width / 2f
-        val centerY = height / 2f
-        // 四指排成一条竖线：间距 120px 起步，落在同一列上，中点就是 centerX/centerY。
-        var span = height / 8f
-        val count = frames.coerceAtLeast(1)
-        var clock = SystemClock.uptimeMillis()
-        val downTime = clock
-
-        fun send(action: Int, pointerCount: Int, midX: Float, midY: Float, spanPx: Float, nextClock: Long) {
-            val properties = Array(pointerCount) { index ->
-                MotionEvent.PointerProperties().apply {
-                    id = index
-                    toolType = MotionEvent.TOOL_TYPE_FINGER
-                }
-            }
-            val coords = Array(pointerCount) { index ->
-                MotionEvent.PointerCoords().apply {
-                    // 纵向等距排开，质心正好落在 midY。
-                    x = midX
-                    y = midY + spanPx * (index - (pointerCount - 1) / 2f)
-                    pressure = 1f
-                    size = 1f
-                }
-            }
-            val event = MotionEvent.obtain(
-                downTime, nextClock, action, pointerCount, properties, coords,
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
-            )
-            pad.dispatchTouchEvent(event)
-            event.recycle()
-        }
-
-        send(MotionEvent.ACTION_DOWN, 1, centerX, centerY, span, clock)
-        clock += 16
-        send(
-            MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
-            2, centerX, centerY, span, clock,
-        )
-        clock += 16
-        send(
-            MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
-            3, centerX, centerY, span, clock,
-        )
-        clock += 16
-        send(
-            MotionEvent.ACTION_POINTER_DOWN or (3 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
-            4, centerX, centerY, span, clock,
-        )
-        val drift = spanDriftPx.toFloat()
-        for (i in 1..count) {
-            clock += 16
-            send(
-                MotionEvent.ACTION_MOVE, 4,
-                centerX + dx.toFloat() * i / count,
-                centerY + dy.toFloat() * i / count,
-                span + drift * i / count,
-                clock,
-            )
-        }
-        // 抬手指之前先报一次：四指通道的现场（通道=四指、触点=4、判定=滚动、格数）
-        // 只有手势进行中才看得到，抬手之后诊断层又回到「空」。
-        onLive()
-        clock += 16
-        send(
-            MotionEvent.ACTION_POINTER_UP or (3 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
-            4, centerX + dx, centerY + dy, span + drift, clock,
-        )
-        clock += 16
-        send(MotionEvent.ACTION_UP, 1, centerX + dx, centerY + dy, span + drift, clock)
     }
 
     private fun injectPinch(pad: InputPadView, span0Px: Int, span1Px: Int) {

@@ -252,13 +252,14 @@ class SessionDockLayoutTest {
         assertEquals(listOf(3), CompactDockGrid.rowSizes(3, 3))
         assertEquals(listOf(2), CompactDockGrid.rowSizes(2, 3))
         assertEquals(emptyList<Int>(), CompactDockGrid.rowSizes(0, 3))
-        // 与抽屉真实行数对得上（360dp 竖屏 3 列）：显示 5、输入 5、远端 4。
+        // 与抽屉真实行数对得上（360dp 竖屏 3 列）：显示 5、输入 6（NYCD-485 加滚轮条）、远端 4。
         val rows = SessionDock.rows().filter { it.layout == SessionDock.RowLayout.COMPACT }
-        for (group in listOf(SessionDock.GROUP_VIEW, SessionDock.GROUP_INPUT)) {
-            val count = rows.count { it.group == group }
-            assertEquals("$group 应有 5 枚紧凑按钮", 5, count)
-            assertEquals(listOf(3, 2), CompactDockGrid.rowSizes(count, 3))
-        }
+        val viewCount = rows.count { it.group == SessionDock.GROUP_VIEW }
+        assertEquals("显示组应有 5 枚紧凑按钮", 5, viewCount)
+        assertEquals(listOf(3, 2), CompactDockGrid.rowSizes(viewCount, 3))
+        val inputCount = rows.count { it.group == SessionDock.GROUP_INPUT }
+        assertEquals("输入组应有 6 枚紧凑按钮", 6, inputCount)
+        assertEquals(listOf(3, 3), CompactDockGrid.rowSizes(inputCount, 3))
         val remote = rows.count { it.group == SessionDock.GROUP_REMOTE }
         assertEquals("远端组应有 4 枚紧凑按钮", 4, remote)
         assertEquals(listOf(2, 2), CompactDockGrid.rowSizes(remote, 3))

@@ -89,18 +89,18 @@ class WheelRepeatTest {
     // ---------- 方向与协议格宽 ----------
 
     @Test
-    fun directionsUseTheGestureWheelSignConvention() {
-        // 手势滚轮的约定是「手指向下 = 内容下移 = 正 delta」（见 TouchGestureTracker.onWheel），
+    fun directionsUseTheWheelBarSignConvention() {
+        // 滚轮条的约定是「手指向下 = 内容下移 = 正 delta」（与旧手势滚轮同口径），
         // 中缝 ▲ 是「向上滚 = 内容下移」，必须与它同号。
-        assertEquals("▲ 是正 delta", TouchGestureTracker.DEFAULT_WHEEL_UNIT, WheelFeel.notchDelta(up))
-        assertEquals("▼ 是负 delta", -TouchGestureTracker.DEFAULT_WHEEL_UNIT, WheelFeel.notchDelta(down))
+        assertEquals("▲ 是正 delta", WheelFeel.WHEEL_UNIT, WheelFeel.notchDelta(up))
+        assertEquals("▼ 是负 delta", -WheelFeel.WHEEL_UNIT, WheelFeel.notchDelta(down))
         assertEquals("+120 是 Windows 的 WHEEL_DELTA", 120, WheelFeel.notchDelta(up))
     }
 
     @Test
     fun notchWidthComesFromTheSingleSharedConstant() {
-        // 格宽只能有一个来源：手势滚轮那条路上用的 DEFAULT_WHEEL_UNIT。
-        assertEquals(TouchGestureTracker.DEFAULT_WHEEL_UNIT, WheelFeel.WHEEL_UNIT)
+        // 格宽只能有一个来源：滚轮条与中缝箭头共用 WheelFeel.WHEEL_UNIT。
+        assertEquals(120, WheelFeel.WHEEL_UNIT)
         assertEquals("两格就是两倍格宽", 240, WheelFeel.notchDelta(up, 2))
         assertEquals("方向 × 格数", -360, WheelFeel.notchDelta(down, 3))
     }

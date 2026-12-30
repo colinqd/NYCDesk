@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import com.nycdesk.app.input.TouchGestureTracker
@@ -65,23 +64,18 @@ class InputPadView(context: Context) : View(context) {
      */
     var onButton: ((button: String, x: Int, y: Int, down: Boolean, fromDoubleTap: Boolean) -> Unit)? = null
 
-    /** 滚轮：delta 为 120 的倍数（正 = 向上滚）；x/y 为滚轮发生时的归一化光标位置。 */
-    var onWheel: ((delta: Int, x: Int, y: Int) -> Unit)? = null
-
     /**
      * 单击（直连模式「点画面弹键盘」用）：判定器只在单击这条路上触发它，
      * 拖动/长按/锁存都不算 —— 见 [TouchGestureTracker.onTap]。
      */
     var onTap: ((x: Float, y: Float) -> Unit)? = null
 
-    /** 横向滚轮（schema_rev 11）：delta 为 120 的倍数（正 = 内容右移）；坐标口径同 [onWheel]。 */
-    var onHWheel: ((delta: Int, x: Int, y: Int) -> Unit)? = null
-
     /**
      * 双指平移本端视口的位移（本 View 像素，方向与手指一致）。
      *
      * 只有双指拖动会走到这里：单指永远驱动远端光标，平移视口并入双指手势
      * （放大后单指滑动仍然要能移光标 —— 用户的原话是「缩放后不再能跟随」）。
+     * 1x 时宿主 `applyPan` 返回 false，因此没有效果、也不发任何远端包。
      */
     var onPan: ((dx: Float, dy: Float) -> Unit)? = null
 
@@ -91,26 +85,6 @@ class InputPadView(context: Context) : View(context) {
      * 缩放是**本端**行为（只改画面摆放与落点映射），不发任何协议消息——远端分辨率没变。
      */
     var onZoom: ((focusX: Float, focusY: Float, factor: Float) -> Unit)? = null
-
-    /**
-     * 双指拖动是平移本端视口还是滚远端页面：由宿主按「放大到有得挪了吗」每帧同步。
-     *
-     * 单指**不再**受任何模式影响 —— 它在任何缩放级别下都只移动远端光标（2026-12-02 用户原话：
-     * 「放大缩小后失去了鼠标实时跟随，需要恢复」）。视口平移的入口是边缘拖动与双指平移。
-     */
-    var panMode: Boolean
-        get() = tracker.twoFingerPansViewport
-        set(value) {
-            if (tracker.twoFingerPansViewport == value) return
-            tracker.twoFingerPansViewport = value
-        }
-
-    /** 滚轮灵敏度（0.5–3.0）；持久化在宿主侧，这里只做转发。 */
-    var wheelSensitivity: Float
-        get() = tracker.wheelSensitivity
-        set(value) {
-            tracker.wheelSensitivity = value
-        }
 
     /**
      * 手指全部离屏（正常抬手或手势被取消）：橡皮筋回弹要等到这一刻才开始收。
@@ -141,9 +115,9 @@ class InputPadView(context: Context) : View(context) {
     /**
      * 是否在画面左上角画手势诊断（默认关）。
      *
-     * 为什么要它能开：用户能提供的只有一句「双指拖动滚不动」，而判定成缩放/平移/未定
-     * 与「判成滚动但格数一直是 0」是完全不同的三件事。把判定、两个进度和已发格数摆在
-     * 画面上，他复现一次截图就能把问题定位到层，不用来回猜「他是不是处在放大态」。
+     * 为什么要它能开：用户能提供的只有一句「双指拖动画面不动」，而判定成缩放/平移/未定
+     * 是完全不同的三件事。把判定与两个进度摆在画面上，他复现一次截图就能把问题定位到层，
+     * 不用来回猜「他是不是处在放大态」。
      */
     var showGestureDiag: Boolean = false
         set(value) {
@@ -179,8 +153,6 @@ class InputPadView(context: Context) : View(context) {
     private val tracker = TouchGestureTracker(
         longPressTimeoutMs = TouchGestureTracker.DEFAULT_LONG_PRESS_TIMEOUT_MS,
         tapSlopPx = TouchGestureTracker.DEFAULT_TAP_SLOP_DP * density,
-        wheelStepPx = TouchGestureTracker.DEFAULT_WHEEL_STEP_DP * density,
-        wheelUnit = TouchGestureTracker.DEFAULT_WHEEL_UNIT,
         pinchSlopPx = TouchGestureTracker.DEFAULT_PINCH_SLOP_DP * density,
         pinchDeadZonePx = TouchGestureTracker.DEFAULT_PINCH_DEAD_ZONE_DP * density,
     )
@@ -205,44 +177,6 @@ class InputPadView(context: Context) : View(context) {
     private var longPressScheduled = false
 
     /**
-     * 抬手惯性驱动：每帧问判定器「到此刻一共该发多少格」，由它自己补齐增量。
-     *
-     * 用 postOnAnimation 而不是固定 sleep：掉帧时下一次调用会把差额一次补上，
-     * 而固定间隔的定时器在掉帧时会算错时间轴（内容一卡一卡地走）。
-     */
-    private val inertiaTicker = object : Runnable {
-        override fun run() {
-            inertiaScheduled = false
-            if (tracker.advanceInertia(SystemClock.uptimeMillis())) {
-                scheduleInertia()
-            } else {
-                // 惯性收尾：打一行总账。验收要的是「这一甩一共滚了几格」，而惯性发生在抬手之后，
-                // 探针那条注入摘要读不到它 —— 只有这里能给出完整数字。
-                val d = tracker.diag()
-                android.util.Log.i(
-                    "NYCDESK",
-                    "gesture_out=inertia_done wheel=${d.wheelNotches} hwheel=${d.hWheelNotches}",
-                )
-                if (showGestureDiag) invalidate()
-            }
-        }
-    }
-    private var inertiaScheduled = false
-
-    private fun scheduleInertia() {
-        if (inertiaScheduled) return
-        inertiaScheduled = true
-        postOnAnimation(inertiaTicker)
-    }
-
-    /** 停掉惯性并撤掉驱动：再次触摸、手势取消、控件离开窗口时都要走这里。 */
-    private fun cancelInertia() {
-        inertiaScheduled = false
-        removeCallbacks(inertiaTicker)
-        tracker.stopInertia()
-    }
-
-    /**
      * 丢弃进行中的手势（切模式/断连时调用）。
      *
      * 为什么要这个：用户是按着手指去点模式切换按钮的，切换那一刻这根手指仍在输入面上。
@@ -251,7 +185,6 @@ class InputPadView(context: Context) : View(context) {
      */
     fun cancelGesture() {
         cancelLongPressTimer()
-        cancelInertia()
         tracker.cancel()
         lastX = -1f
         lastY = -1f
@@ -282,27 +215,19 @@ class InputPadView(context: Context) : View(context) {
             if (point != null) onButton?.invoke(button, point.first, point.second, down, fromDoubleTap)
             invalidate()
         }
-        tracker.onWheel = { delta, x, y ->
-            val point = normalize(x, y)
-            if (point != null) onWheel?.invoke(delta, point.first, point.second)
-        }
-        tracker.onHWheel = { delta, x, y ->
-            val point = normalize(x, y)
-            if (point != null) onHWheel?.invoke(delta, point.first, point.second)
-        }
         tracker.onZoom = { x, y, factor ->
             onZoom?.invoke(x, y, factor)
             invalidate()
         }
         tracker.onTap = { x, y -> onTap?.invoke(x, y) }
         tracker.onRelease = { onRelease?.invoke() }
-        // 定性那一刻落一行日志：onWheel/onZoom 只在真发帧时响，照不出「被判成缩放所以没有滚轮」
+        // 定性那一刻落一行日志：onZoom/onPan 只在真发帧时响，照不出「被判成缩放所以没平移」
         // 这一层，而这正是 2026-11-28 用户报「双指拖动滚不动」的最可能形态。
-        tracker.onDecide = { verdict, pinch, scroll ->
+        tracker.onDecide = { verdict, pinch, pan ->
             android.util.Log.i(
                 "NYCDESK",
                 "gesture_out=decide verdict=${verdict.name.lowercase(Locale.US)}" +
-                    " pinch=${twoDecimals(pinch)} scroll=${twoDecimals(scroll)}",
+                    " pinch=${twoDecimals(pinch)} pan=${twoDecimals(pan)}",
             )
             if (showGestureDiag) invalidate()
         }
@@ -326,7 +251,7 @@ class InputPadView(context: Context) : View(context) {
     /**
      * 双指间距（像素）；**只有恰好两指时**才给值。
      *
-     * 双指之外不给：四指通道的输入是「四指中点」，间距对它没有意义，
+     * 双指之外不给：三指及以上让给系统截屏，间距对它没有意义，
      * 喂进去只会让上一层的判定代码多一个「要不要看它」的分支。
      */
     private fun spanOf(event: MotionEvent): Float {
@@ -397,8 +322,6 @@ class InputPadView(context: Context) : View(context) {
                 // 输入面铺在整块会话区域上，父容器不许中途拦截：一旦被抢走，手势会收到
                 // ACTION_CANCEL，光标挪一下就断，手指还在动却没反应。
                 parent?.requestDisallowInterceptTouchEvent(true)
-                // 手指一落下就掐掉惯性：用户的手已经在画面上了，内容还在自己走会「抢」不动。
-                cancelInertia()
                 tracker.down(event.x, event.y, event.eventTime, event.pointerCount)
                 // 锁存开关已经按着某个键时，长按逻辑让位：那根手指的意图是「拖那个键」，
                 // 再排一次长按定时器就会在拖动途中多出一次右键单击（判定器还会再拦一次，
@@ -407,7 +330,7 @@ class InputPadView(context: Context) : View(context) {
                 return touchHandled()
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                // 第二根手指落下：撤销长按定时器，交给判定器决定捏合还是滚动。
+                // 第二根手指落下：撤销长按定时器，交给判定器决定捏合还是平移。
                 cancelLongPressTimer()
                 tracker.down(
                     centroidX(event), centroidY(event), event.eventTime,
@@ -419,7 +342,6 @@ class InputPadView(context: Context) : View(context) {
                 // 一旦移动，长按就不再成立（判定器自己也会按阈值复核）。
                 tracker.move(
                     centroidX(event), centroidY(event), event.pointerCount, spanOf(event),
-                    event.eventTime,
                 )
                 return touchHandled()
             }
@@ -431,8 +353,6 @@ class InputPadView(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 cancelLongPressTimer()
                 tracker.up(event.x, event.y, event.eventTime, 0)
-                // 抬手有可能甩出惯性（判定器自己按末速度决定发不发）。
-                if (tracker.isInertiaActive) scheduleInertia()
                 onGestureEnd?.invoke()
                 lastX = -1f
                 lastY = -1f
@@ -441,7 +361,6 @@ class InputPadView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelLongPressTimer()
-                cancelInertia()
                 tracker.cancel()
                 lastX = -1f
                 lastY = -1f
@@ -466,7 +385,6 @@ class InputPadView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         cancelLongPressTimer()
-        cancelInertia()
         super.onDetachedFromWindow()
     }
 }

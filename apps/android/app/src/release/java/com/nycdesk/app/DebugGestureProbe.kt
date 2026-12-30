@@ -9,7 +9,7 @@ import com.nycdesk.app.view.InputPadView
  * 调试手势注入通道 —— **release 源集**（生产二进制里没有这条路径）。
  *
  * 真实实现在 `src/debug/`：它把 adb 广播翻成真实的 MotionEvent 喂给输入板，
- * 用来验收双指手势（滚轮/捏合）—— `adb shell input` 只能发单指，本机没有 root。
+ * 用来验收双指手势（平移/捏合）—— `adb shell input` 只能发单指，本机没有 root。
  * 那份代码**不进 release 构建**，所以生产包里既没有这条注入路径、也没有那个 A/B 开关，
  * 而不是"存在但被 `isDebuggable` 挡着"（那种判据只要有一处判错就是生产事故）。
  *
