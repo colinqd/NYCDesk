@@ -825,7 +825,7 @@ internal fun MainActivity.onDrawerRowTapped(id: String) {
         )
         SessionDock.ROW_LOCK_SCREEN -> onLockScreenTapped()
         SessionDock.ROW_PRIVACY -> onPrivacyScreenTapped()
-        SessionDock.ROW_UNLOCK -> onUnlockTapped()
+        SessionDock.ROW_UNLOCK -> onUnlockSlotTapped()
         SessionDock.ROW_UNLOCK_SERVICE -> onUnlockServiceTapped()
         // 详情从底栏搬到了这里（用户 2026-12-05）：它是「看读数」，与解锁是两件事。
         SessionDock.ROW_DETAIL -> applyOverlay(overlay.tap(SessionDock.DETAIL), "row_detail")
