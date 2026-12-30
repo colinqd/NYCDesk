@@ -627,6 +627,75 @@ class KeyboardPanelRenderTest {
     }
 
     @Test
+    fun `直连键条常驻特殊键与键位展开且点击不抢输入框焦点`() {
+        val ctx = context()
+        val root = FrameLayout(ctx)
+        val field = EditText(ctx).apply { isFocusableInTouchMode = true }
+        root.addView(field, FrameLayout.LayoutParams(px(1), px(1)))
+        val bar = ModifierBarView(ctx)
+        root.addView(bar, FrameLayout.LayoutParams(px(360), ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(px(360), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(px(640), View.MeasureSpec.EXACTLY),
+        )
+        root.layout(0, 0, px(360), px(640))
+        assertTrue("隐形输入框先拿住焦点", field.requestFocus())
+        assertTrue(field.hasFocus())
+
+        val pressed = ArrayList<String>()
+        bar.onKey = { key -> pressed.add(key.id) }
+        assertEquals(
+            "常驻特殊键按屏上顺序：Esc/Tab/方向/Home/End/PgUp/PgDn/Del",
+            listOf("esc", "tab", "left", "up", "down", "right", "home", "end", "pgup", "pgdn", "del"),
+            ModifierBarView.BAR_SPECIAL_KEY_IDS,
+        )
+        for (id in ModifierBarView.BAR_SPECIAL_KEY_IDS) {
+            val key = KeyboardPad.SPECIAL_KEYS.first { it.id == id }
+            val button = bar.specialButtons.getValue(id)
+            assertEquals("特殊键读同一份键位表", key.label, button.text.toString())
+            assertEquals(key.description, button.contentDescription)
+            button.performClick()
+        }
+        assertEquals(ModifierBarView.BAR_SPECIAL_KEY_IDS, pressed)
+        assertTrue("点特殊键后焦点必须仍在隐形输入框（否则系统 IME 会收起）", field.hasFocus())
+
+        findViewByText(bar, "键位 ▾")!!.performClick()
+        assertTrue("「键位」展开后露出 F1–F12 等键", bar.moreShown())
+        for (id in ModifierBarView.BAR_MORE_KEY_IDS + KeyboardPad.FUNCTION_KEYS.map { it.id }) {
+            assertTrue("键位展开区缺 $id", bar.specialButtons.containsKey(id))
+        }
+        bar.specialButtons.getValue("ins").performClick()
+        bar.specialButtons.getValue("f1").performClick()
+        bar.specialButtons.getValue("f12").performClick()
+        assertEquals(ModifierBarView.BAR_SPECIAL_KEY_IDS + listOf("ins", "f1", "f12"), pressed)
+        for (button in bar.buttons.values + bar.specialButtons.values) {
+            assertFalse("键条按钮不许可获焦：会抢走隐形输入框焦点、收起 IME", button.isFocusable)
+            assertFalse("键条按钮不许可获焦（触屏模式）", button.isFocusableInTouchMode)
+        }
+        assertTrue("展开后点键也不许抢走焦点", field.hasFocus())
+    }
+
+    @Test
+    fun `竖屏360dp直连键条主行可横滑且高度不压画面`() {
+        val bar = ModifierBarView(context())
+        val width = px(360)
+        bar.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        assertTrue("收起时键条高度不得超过 56dp：${bar.measuredHeight}px", bar.measuredHeight <= px(56))
+        val scroll = bar.getChildAt(0) as android.widget.HorizontalScrollView
+        val row = scroll.getChildAt(0)
+        assertTrue("15 颗常驻键必须放在可横滑的主行里（360dp 放不下）", row.measuredWidth > width)
+        findViewByText(bar, "键位 ▾")!!.performClick()
+        bar.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        assertTrue("展开键位后高度不得超过 200dp：${bar.measuredHeight}px", bar.measuredHeight <= px(200))
+    }
+
+    @Test
     fun `直连落点不吃画面触控（手势 passthrough）`() {
         val ctx = context()
         val root = FrameLayout(ctx)

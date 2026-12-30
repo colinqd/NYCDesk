@@ -84,6 +84,30 @@ object TextDiffPlanner {
     }
 
     /**
+     * 把一段要走文本通道的文字按 [KeyboardComposer.TEXT_FRAME_MAX_UNITS] 切成多条文本动作。
+     *
+     * 宿主 `WinInput::Text` 单条超过 4096 UTF-16 码元会整条丢弃（`kMaxCodeUnits`），长粘贴
+     * 扛在一帧上就会静默丢字；这里按 256 码元分帧连续发，只有第一块保留原 [replaceLen]
+     * （回改只对已注入文本的末尾生效一次），后续一律纯追加；段界不切 UTF-16 代理对。
+     */
+    fun textActions(text: String, replaceLen: Int = 0): List<Action.Text> {
+        if (text.length <= KeyboardComposer.TEXT_FRAME_MAX_UNITS) {
+            return listOf(Action.Text(text, replaceLen))
+        }
+        val actions = ArrayList<Action.Text>()
+        var begin = 0
+        var first = true
+        while (begin < text.length) {
+            var end = minOf(begin + KeyboardComposer.TEXT_FRAME_MAX_UNITS, text.length)
+            if (end < text.length && Character.isHighSurrogate(text[end - 1])) end -= 1
+            actions.add(Action.Text(text.substring(begin, end), if (first) replaceLen else 0))
+            first = false
+            begin = end
+        }
+        return actions
+    }
+
+    /**
      * 一次击键的完整动作序列：锁存修饰键按固定顺序 down → 键本身 down/up → 修饰键逆序 up。
      *
      * 每条动作携带的 `modifiers` 是**该动作之后**的修饰键位掩码。远端按这个掩码把修饰键
