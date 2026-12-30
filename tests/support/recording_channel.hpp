@@ -31,6 +31,9 @@ class RecordingChannel final : public nycdesk::transport::Channel {
     messages.emplace_back(payload.data, payload.data + payload.size);
     return nycdesk::Status::Ok;
   }
+  nycdesk::Status SendSensitiveMessage(nycdesk::ByteSpan payload) override {
+    return SendMessage(payload);
+  }
   nycdesk::Status PollMessage(std::vector<std::uint8_t>* out) override {
     (void)out;
     return nycdesk::Status::NotFound;

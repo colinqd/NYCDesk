@@ -1028,6 +1028,21 @@ internal fun MainActivity.setDockRowEnabled(id: String, enabled: Boolean) {
     }
 }
 
+/**
+ * 隐私屏行「忙但可点」：busy 时保留压暗的禁用外观，但仍接收点击。
+ *
+ * 不能用 [setDockRowEnabled] 关掉可点性：Android 在 `isClickable=false`（或 disabled）时
+ * 根本不会把点击送进 `onDrawerRowTapped`，用户看到的还是「点了没反应」，也打不出
+ * `privacy_tap ... busy=true` 的日志。防重复发送由状态机的 pending 判定兜底。
+ */
+internal fun MainActivity.setDockRowBusyClickable(id: String, busy: Boolean) {
+    dockRows[id]?.let { row ->
+        row.isEnabled = true
+        row.isClickable = true
+        row.alpha = if (busy) 0.45f else 1f
+    }
+}
+
 /** 一行「当前值」的语义变化（锁存中 / 方向已锁定）要能读出来，不只是颜色变。 */
 internal fun MainActivity.setDockRowContentDescription(id: String, text: String) {
     dockRows[id]?.contentDescription = text

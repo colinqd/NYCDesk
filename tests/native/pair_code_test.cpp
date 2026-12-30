@@ -67,6 +67,7 @@ class DuplexChannel final : public transport::Channel {
     peer_->queue_.emplace_back(payload.data, payload.data + payload.size);
     return Status::Ok;
   }
+  Status SendSensitiveMessage(ByteSpan payload) override { return SendMessage(payload); }
   Status PollMessage(std::vector<std::uint8_t>* out) override {
     std::lock_guard<std::mutex> lock(mutex_);
     if (queue_.empty()) {
