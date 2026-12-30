@@ -477,7 +477,7 @@ class MainActivity : Activity() {
      * 记住的锁屏密码（功能 1）：密文在 SharedPreferences，密钥在 AndroidKeyStore。
      *
      * 只在「点解锁发出去」到「收到 ack」之间持有这一次的明文（[pendingUnlockPassword]），
-     * 收到结论立刻置 null；磁盘上永远只有密文。开关关掉时 [UnlockSecretStore] 自己会清。
+     * 收到结论立刻清零；磁盘上永远只有密文。开关关掉时 [UnlockSecretStore] 自己会清。
      */
     internal val unlockSecrets: UnlockSecretStore by lazy {
         UnlockSecretStore(
@@ -489,8 +489,14 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 本次在途解锁的明文，仅用于成功之后写回 Keystore；收到 ack 即清空引用。 */
-    internal var pendingUnlockPassword: String? = null
+    /**
+     * 本次在途解锁的口令（可擦持有者，仅用于成功之后写回 Keystore）。
+     *
+     * 收到 ack、发送失败、35s 超时、以及会话结束（断线/主动断开）都必须清零 —— 会话结束时
+     * pendingSeq 已被 onSessionEnded 清掉，迟到的 ack 与超时都会被状态机拒绝，所以清理不能
+     * 只挂在结论路径上（NYCD-474 F3）。
+     */
+    internal val pendingUnlockPassword = PendingSecret()
 
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
     internal var edgePanPush = EdgeAutoPan.Push()
