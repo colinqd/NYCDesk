@@ -1371,6 +1371,7 @@ internal fun MainActivity.enterControlUi() {
     sessionPane.visibility = View.GONE
     controlPane.visibility = View.VISIBLE
     applyImmersive(false)
+    clearImeLift()
     // 断线提示只属于上一次断掉的那条会话：新会话落地时必须清掉。
     controlNotice.visibility = View.GONE
     controlNotice.text = ""
@@ -1415,6 +1416,7 @@ internal fun MainActivity.leavePictureUi() {
     applyOverlay(SessionOverlay.NONE, "leave_picture")
     sessionPane.visibility = View.GONE
     applyImmersive(false)
+    clearImeLift()
     controlPane.visibility = View.VISIBLE
     applyControlUi()
 }
@@ -1460,6 +1462,7 @@ internal fun MainActivity.exitSessionUi() {
     // 面板一律收起：会话结束了还开着输入区或详情，用户不知道该从哪下手。
     // 诊断读数与鼠标面板的位置仍然记住（它们跨会话有意义）。
     applyOverlay(SessionOverlay.NONE, "exit_session")
+    clearImeLift()
 }
 
 /**
@@ -1533,5 +1536,7 @@ internal fun MainActivity.hideIme(token: android.os.IBinder? = null) {
     val t = token ?: keyboardPanel?.field?.windowToken ?: currentFocus?.windowToken ?: return
     manager.hideSoftInputFromWindow(t, 0)
     Log.i("NYCDESK", "ime_hide")
+    // 兜底：系统没派发隐藏事件/动画尾巴时，也要把键盘避让的 lift 清零（RustDesk #16650 的教训）。
+    scheduleImeLiftResidualCheck()
 }
 
