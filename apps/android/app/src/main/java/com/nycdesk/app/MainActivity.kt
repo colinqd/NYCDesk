@@ -1441,10 +1441,11 @@ class MainActivity : Activity() {
             // 滚轮不再走输入面/双指：半透明滚轮条（buildWheelBar）与鼠标面板 ▲/▼
             // 共用 verticalWheel（= wheelHandler(horizontal = false)），协议字段与日志口径不变。
 
-            // 直连模式下点画面 = 焦点探测 + 弹键盘：先点后打（字落在最后点中的窗口）。
-            // 只挂在单击这一条路上 —— 拖动、长按右键、锁存拖动都不弹键盘。
+            // 直连模式下点画面 = 只做焦点探测，不弹键盘（NYCD-488）：默认直连之后每点一下
+            // 画面都弹系统 IME，点按被键盘开/收吃掉、远端光标走不动。弹键盘只留明确入口：
+            // 底栏键盘槽（dock_keyboard）与进直连模式（enterDirectMode）。
             pad.onTap = { _, _ ->
-                if (keyboardDirect) { directFocusKnown = true; showDirectIme("screen_tap") }
+                if (keyboardDirect) directFocusKnown = true
             }
 
             pad.onRelease = {

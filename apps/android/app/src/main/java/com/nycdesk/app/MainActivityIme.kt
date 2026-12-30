@@ -232,6 +232,9 @@ private fun MainActivity.onStageLayoutForIme() {
         return
     }
     if (imeHeightPx <= 0) return
+    // 键盘动画期间由 onProgress 逐帧落几何；这里再走一遍 refreshGeometry 只会把每帧的
+    // 布局与读数刷新翻倍（NYCD-488：一次弹收 111 次 surfaceview_layout）。onEnd 按终态收口。
+    if (imeAnimating) return
     syncImeLift(animated = false)
 }
 

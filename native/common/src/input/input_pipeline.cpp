@@ -134,6 +134,7 @@ Status InputPipeline::Apply(const protocol::Input& in) {
       const Status status = backend_.MouseButton(in.button, in.down);
       if (IsOk(status)) {
         ++stats_.applied;
+        ++stats_.buttons;
       }
       return status;
     }
@@ -155,6 +156,7 @@ Status InputPipeline::Apply(const protocol::Input& in) {
           in.hwheel != 0 ? backend_.MouseWheelX(in.hwheel) : backend_.MouseWheel(in.wheel);
       if (IsOk(status)) {
         ++stats_.applied;
+        ++stats_.wheels;
       }
       return status;
     }
@@ -172,6 +174,7 @@ Status InputPipeline::Apply(const protocol::Input& in) {
       const Status status = backend_.Key(in.scan_code, in.down, ToModifiers(in.modifiers));
       if (IsOk(status)) {
         ++stats_.applied;
+        ++stats_.keys;
         // 记下来给 covered_key 用：上屏文本到达时，靠它判「这段字符是不是这条键的副本」
         // （判据是本会话里这条键注入过，见 ApplyText 的注释）。
         NoteInjectedKey(in.scan_code, ToModifiers(in.modifiers));
@@ -361,6 +364,7 @@ Status InputPipeline::PressBackspace() {
   if (IsOk(up)) {
     NoteKeyUp(kBackspaceScanCode);
     ++stats_.applied;
+    ++stats_.keys;
   }
   return up;
 }
@@ -394,7 +398,8 @@ Status InputPipeline::DeliverPendingMove() {
   has_pending_move_ = false;
 
   Status status = Status::Ok;
-  if (move.dx != 0 || move.dy != 0) {
+  const bool relative = move.dx != 0 || move.dy != 0;
+  if (relative) {
     status = backend_.MouseRelative(RelDelta{move.dx, move.dy});
   } else {
     // 绝对坐标只认 x_norm/y_norm：schema 已把 x/y 标成 DEPRECATED（「仅解码兼容」），
@@ -418,6 +423,11 @@ Status InputPipeline::DeliverPendingMove() {
   }
   if (IsOk(status)) {
     ++stats_.applied;
+    if (relative) {
+      ++stats_.rel_moves;
+    } else {
+      ++stats_.abs_moves;
+    }
     // 只记「真的落地」的那一次：被后端拒掉的移动没有改变屏幕上的像素，
     // 拿它去逼一帧只会白白编码一张一模一样的图。
     last_pointer_move_us_ = clock_.NowUs();

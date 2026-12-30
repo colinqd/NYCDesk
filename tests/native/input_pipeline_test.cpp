@@ -378,6 +378,41 @@ TEST(input_pipeline_merges_relative_moves) {
   CHECK_EQ(pipeline.stats().merged_moves, std::uint64_t{1});
 }
 
+// 宿主日志的 input_stats 按类型拆分（NYCD-488）：只有 applied 一个总数时，
+// 「光标不动」分不清是没收到 move 还是 move 注进去了却没落地。
+TEST(input_pipeline_stats_break_down_applied_by_kind) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 5000, 5000)), Status::Ok);
+  pipeline.Flush();
+  CHECK_EQ(pipeline.Apply(MakeRelativeMove(2, 3, -4)), Status::Ok);
+  pipeline.Flush();
+  CHECK_EQ(pipeline.Apply(MakeButton(3, MouseButton::Left, true)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeButton(4, MouseButton::Left, false)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeWheel(5, -120)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(6, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(7, 0x001E, false)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeReleaseAll(8)), Status::Ok);
+
+  const nycdesk::input::InputStats& stats = pipeline.stats();
+  CHECK_EQ(stats.abs_moves, std::uint64_t{1});
+  CHECK_EQ(stats.rel_moves, std::uint64_t{1});
+  CHECK_EQ(stats.buttons, std::uint64_t{2});
+  CHECK_EQ(stats.wheels, std::uint64_t{1});
+  CHECK_EQ(stats.keys, std::uint64_t{2});
+  CHECK_EQ(stats.release_all_count, std::uint64_t{1});
+  CHECK_EQ(stats.applied, std::uint64_t{8});
+
+  // 注入失败的移动不进拆分计数（否则「发过」会被读成「落地过」）。
+  backend.fail_absolute = Status::IoError;
+  CHECK_EQ(pipeline.Apply(MakeMove(9, 1000, 1000)), Status::Ok);
+  CHECK_EQ(pipeline.Flush(), Status::IoError);
+  CHECK_EQ(pipeline.stats().abs_moves, std::uint64_t{1});
+  CHECK_EQ(pipeline.stats().delivery_errors, std::uint64_t{1});
+}
+
 // Button 绝不合并：连点 3 次必须 3 个事件且顺序不变（down/up/down）。
 TEST(input_pipeline_buttons_never_merge) {
   FakeInputBackend backend;

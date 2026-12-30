@@ -234,14 +234,20 @@ Status RunHost(const HostConfig& config) {
     const input::InputStats& stats = pipeline.stats();
     std::printf(
         "input_stats applied=%llu dropped_stale=%llu merged_moves=%llu rejected=%llu release_all=%llu "
-        "text_applied=%llu text_rejected=%llu\n",
+        "text_applied=%llu text_rejected=%llu abs_moves=%llu rel_moves=%llu buttons=%llu wheels=%llu "
+        "keys=%llu\n",
         static_cast<unsigned long long>(stats.applied),
         static_cast<unsigned long long>(stats.dropped_stale),
         static_cast<unsigned long long>(stats.merged_moves),
         static_cast<unsigned long long>(stats.rejected),
         static_cast<unsigned long long>(stats.release_all_count),
         static_cast<unsigned long long>(stats.text_applied),
-        static_cast<unsigned long long>(stats.text_rejected));
+        static_cast<unsigned long long>(stats.text_rejected),
+        static_cast<unsigned long long>(stats.abs_moves),
+        static_cast<unsigned long long>(stats.rel_moves),
+        static_cast<unsigned long long>(stats.buttons),
+        static_cast<unsigned long long>(stats.wheels),
+        static_cast<unsigned long long>(stats.keys));
     std::fflush(stdout);
     log::Event event("input.stats");
     event.Role("host")
@@ -251,7 +257,12 @@ Status RunHost(const HostConfig& config) {
         .Count("rejected", stats.rejected)
         .Count("release_all", stats.release_all_count)
         .Count("text_applied", stats.text_applied)
-        .Count("text_rejected", stats.text_rejected);
+        .Count("text_rejected", stats.text_rejected)
+        .Count("abs_moves", stats.abs_moves)
+        .Count("rel_moves", stats.rel_moves)
+        .Count("buttons", stats.buttons)
+        .Count("wheels", stats.wheels)
+        .Count("keys", stats.keys);
     event_sink.Write(event);
   };
 
