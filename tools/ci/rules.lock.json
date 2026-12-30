@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "18f7df55eb059e8d",
-          "value": 32287,
-          "why": "NYCD-473: 抽测试公共夹具后刷新 dup 基线（dup 32102→29302，headroom 215→2986）"
+          "digest": "8dc38a0cca9518cd",
+          "value": 32306,
+          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
         },
         "abs_headroom": {
-          "digest": "9d393029065a5135",
-          "value": 2985,
-          "why": "NYCD-473: 抽测试公共夹具后刷新 dup 基线（dup 32102→29302，headroom 215→2986）"
+          "digest": "1ff006fc1ff9c40f",
+          "value": 2902,
+          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "b877c9b93edc8483",
-          "value": 29302,
-          "why": "NYCD-473: 抽测试公共夹具后刷新 dup 基线（dup 32102→29302，headroom 215→2986）"
+          "digest": "9e92a6082ce41ce5",
+          "value": 29404,
+          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
         },
         "files": {
-          "digest": "e3e69eaf6c365e40",
-          "value": 1482,
-          "why": "NYCD-471：桌面端远程解锁 FFI v1.36（dup 刷新 32102/32317，余 215）"
+          "digest": "485d997d70d9483c",
+          "value": 1483,
+          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "c207f90e0e03c9b8",
-          "value": "76e9b74131bf517d18cc5dccd7c015e8487cfbc55419819057d0cd942cad6105",
-          "why": "NYCD-473: 抽测试公共夹具后刷新 dup 基线（dup 32102→29302，headroom 215→2986）"
+          "digest": "db2f5168feece616",
+          "value": "ec83b9eef0582236f8d3d52ae50b586a3fdcc027bb3a4d20467466da2328bc06",
+          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "eed6f17af38443a2",
-          "value": 2152485,
-          "why": "NYCD-473: 抽测试公共夹具后刷新 dup 基线（dup 32102→29302，headroom 215→2986）"
+          "digest": "7863366a9687365f",
+          "value": 2153722,
+          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
