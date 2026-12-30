@@ -18,7 +18,6 @@ import com.nycdesk.app.input.KeyboardComposer
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.session.state.SessionOverlay
 import com.nycdesk.app.view.ModifierBarView
-import com.nycdesk.app.view.UiPalette
 
 // ---------- 直连文本输入（C 融合第二步，缺省输入方式）----------
 //
@@ -193,11 +192,11 @@ internal fun MainActivity.showDirectIme(reason: String, retry: Boolean = true) {
     if (!directFocusKnown) coordReadout.text = "先点一下远端的目标窗口，再开始打字（字会落在最后点中的窗口里）"
 }
 
-/** 修饰键条贴在底栏上方：stage 每次重摆（弹收 IME / 转屏）都按底栏当下高度夹一次。 */
+/** 修饰键条贴在底栏（含折叠钮）上方：stage 每次重摆（弹收 IME / 转屏 / 折叠第二行）都按当下形状夹一次。 */
 internal fun MainActivity.placeDirectBar() {
     val bar = directBar ?: return
     val lp = bar.layoutParams as? FrameLayout.LayoutParams ?: return
-    val bottom = (dock?.height ?: 0) + dp(UiPalette.MARGIN_DP)
+    val bottom = dockKeyboardInsetPx()
     if (lp.bottomMargin == bottom) return
     bar.layoutParams = lp.apply { bottomMargin = bottom }
 }

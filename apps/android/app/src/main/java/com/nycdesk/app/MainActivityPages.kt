@@ -1235,7 +1235,7 @@ internal fun MainActivity.showPage(page: AppShell.Page) {
  *     ├ filePanel        │ 同一时刻最多一块可见（[SessionOverlay]）
  *     ├ keyboardPanel    ┘（键盘面板也在这层，但位置由它自己的锚点决定）
  *     ├ mousePanel       —— 浮动鼠标面板（唯一可拖动的一块，位置走 ToolbarAnchor）
- *     ├ dock             —— 常驻底栏：键盘 / 文件 / 鼠标 / 画面 / 详情 / 更多（≤6 槽）
+ *     ├ dock + dockCollapse —— 常驻底栏（第一行 7 槽 + 第二行 5 快捷动作，可折叠）+ 32dp 折叠钮
  *     └ droppedOverlay   —— 断线浮层
  *
  * 浮动覆盖层的两条约束：它的测量不参与 stage 的尺寸，所以**不影响**视频内容矩形与黑边；
@@ -1440,8 +1440,8 @@ internal fun MainActivity.buildSessionPane(): View {
 
     stage.addView(buildMousePanel())
 
-    // 底栏最后加：它永远是所有面板上面那一块。
-    stage.addView(buildDock())
+    // 底栏最后加（底栏 + 折叠钮一起进 stage）：它永远是所有面板上面那一块。
+    buildDock()
 
     // 灵敏度滑杆与判定器在这里对齐一次（滑杆随「更多」抽屉一起建好）。
     setWheelSensitivity(loadWheelSensitivity(), persist = false)
