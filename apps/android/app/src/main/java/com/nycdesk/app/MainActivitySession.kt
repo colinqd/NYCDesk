@@ -481,10 +481,21 @@ internal fun MainActivity.sendLockScreenRequest(s: SessionClient) {
 internal fun MainActivity.onPrivacyScreenTapped() {
     val s = session
     if (s == null) {
+        Log.i(
+            "NYCDESK",
+            "privacy_tap target=" + (if (remoteControl.privacyOn) "off" else "on") +
+                " busy=" + (remoteControl.pendingPrivacySeq != null) + " no_session=1",
+        )
         showError("尚未连接，无法切换远端隐私屏")
         return
     }
-    val request = remoteControl.privacyTap() ?: return
+    val request = remoteControl.privacyTap()
+    if (request == null) {
+        if (remoteControl.pendingPrivacySeq != null) {
+            showSessionNotice("上一个隐私屏请求还在等回应…")
+        }
+        return
+    }
     sendPrivacyRequest(s, request)
 }
 
@@ -498,6 +509,12 @@ internal fun MainActivity.sendPrivacyRequest(
     scheduleRemoteControlTimeout(request.seq)
     inputExecutor.execute {
         try {
+            Log.i(
+                "NYCDESK",
+                "privacy_send seq=" + request.seq +
+                    " enabled=" + (if (request.enabled) 1 else 0) +
+                    " block_input=" + (if (request.blockInput) 1 else 0),
+            )
             s.setPrivacyScreen(request.seq, request.enabled, request.blockInput)
         } catch (e: Exception) {
             runOnUiThread {
@@ -512,6 +529,9 @@ internal fun MainActivity.sendPrivacyRequest(
 internal fun MainActivity.onPrivacyBlockInputToggled(enabled: Boolean) {
     val request = remoteControl.setBlockInput(enabled)
     if (request == null) {
+        if (remoteControl.pendingPrivacySeq != null) {
+            showSessionNotice("上一个隐私屏请求还在等回应…")
+        }
         applyRemoteControlUi()
         return
     }
@@ -638,7 +658,7 @@ internal fun MainActivity.applyRemoteControlUi() {
         !snapshot.lockRequested && !snapshot.lockBusy,
     )
     setDockRowValue(SessionDock.ROW_PRIVACY, snapshot.privacyLabel)
-    setDockRowEnabled(SessionDock.ROW_PRIVACY, !snapshot.privacyBusy)
+    setDockRowBusyClickable(SessionDock.ROW_PRIVACY, snapshot.privacyBusy)
     privacyBlockInputSwitch?.isChecked = snapshot.blockInputEnabled
     privacyBlockInputSwitch?.isEnabled = !snapshot.privacyBusy
     setDockRowValue(SessionDock.ROW_PRIVACY_BLOCK_INPUT, remoteControl.inputBlockStatusText())

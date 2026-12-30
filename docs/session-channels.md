@@ -267,9 +267,11 @@ schema_rev 14 起就有，宿主（`host_runner.cpp` 的 `SetUnlockServiceHandle
   内层 `json::Value` 里的口令副本（`python protocol/codegen/secret_wipe_test.py` 守住）；宿主
   `peer_session.cpp` 的 unlock 分支再用 `UnlockWireWipe` 擦外层 root/body（含 decode 失败路径）。
 * **发送路径**：`PeerSession::SendUnlock` 把 `protocol::Unlock` 编码后用 RAII guard 擦 body，
-  并**直接 `channel_.SendMessage`**，不经 `SendPayload`/`SendQueue` —— `SendQueue` 会把
-  payload 复制进队列且队列项析构不擦除，明文会留在队列内存里；unlock 是低频小消息，直发可接受。
-  `phase_ != Active` 返回 `InvalidArgument`。
+  并走 `channel_.SendSensitiveMessage`（不经 `SendPayload`/`SendQueue` —— `SendQueue` 会把
+  payload 复制进队列且队列项析构不擦除，明文会留在队列内存里）。`MessageChannel` 对敏感帧
+  在 `SendSome` 交出后立刻 `SecureZero` 已消费区间，`Close`/断链/析构时清零未写出的残留，
+  扩容换块前先清零旧块；普通消息仍走 `SendMessage` 的零额外开销路径。unlock 是低频小消息，
+  直发可接受。`phase_ != Active` 返回 `InvalidArgument`。
 * **接收路径**：`IsUnlockAckJson` 解码 `unlock_ack`，`control_acks_received_++` 后交给
   `unlock_ack_handler_`（异常吞掉）；`client_runner` 只打 `unlock_ack seq=%u ok=%d error_code=%s`
   （不打 message、不打口令），再调 `UnlockClient::OnAck` 与 FFI 回调。老对端

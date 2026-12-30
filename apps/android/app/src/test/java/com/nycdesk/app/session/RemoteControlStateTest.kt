@@ -480,4 +480,150 @@ class RemoteControlStateTest {
         // 序号重新开始：新会话的 ack 不该被当成上一场的迟到应答。
         assertEquals(1L, state.confirmLock())
     }
+
+    @Test
+    fun privacy_logsTapBusyAckIgnoredAndBlockInputToggle() {
+        val lines = mutableListOf<String>()
+        val state = RemoteControlState(log = { lines += it })
+
+        val first = state.privacyTap()!!
+        assertEquals(listOf("privacy_tap target=on busy=false"), lines)
+        assertNull("在途时再点不产生第二个请求", state.privacyTap())
+        assertEquals("privacy_tap target=on busy=true pending_seq=1", lines.last())
+
+        state.onPrivacyAck(
+            first.seq + 5,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            errorCode = "",
+            message = "",
+        )
+        assertEquals(
+            "privacy_ack_ignored seq=6 pending=1 ok=1 enabled=1 capture_excluded=1 input_blocked=0 err=",
+            lines.last(),
+        )
+        assertEquals(first.seq, state.pendingPrivacySeq)
+
+        state.onPrivacyAck(
+            first.seq,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = true,
+            errorCode = "",
+            message = "",
+        )
+        assertEquals(
+            "privacy_ack seq=1 ok=1 enabled=1 capture_excluded=1 input_blocked=1 err=",
+            lines.last(),
+        )
+        assertTrue(state.privacyOn)
+
+        state.onPrivacyAck(99L, ok = true, enabled = false, captureExcluded = false, errorCode = "LATE", message = "")
+        assertEquals(
+            "privacy_ack_ignored seq=99 pending=none ok=1 enabled=0 capture_excluded=0 input_blocked=0 err=LATE",
+            lines.last(),
+        )
+        assertTrue("迟到的 ack 不改写实际状态", state.privacyOn)
+
+        val update = state.setBlockInput(false)!!
+        assertEquals("block_input_toggle enabled=0 busy=false", lines.last())
+        assertTrue(update.enabled)
+        assertFalse(update.blockInput)
+
+        assertNull("在途时切开关不产生第二个请求", state.setBlockInput(true))
+        assertEquals("block_input_toggle enabled=1 busy=true pending_seq=2", lines.last())
+        assertFalse("在途时偏好也不许被改写", state.blockInputEnabled)
+
+        state.onPrivacyAck(
+            update.seq,
+            ok = true,
+            enabled = true,
+            captureExcluded = true,
+            inputBlocked = false,
+            errorCode = "",
+            message = "",
+        )
+        val off = state.privacyTap()!!
+        assertFalse(off.enabled)
+        assertEquals("privacy_tap target=off busy=false", lines.last())
+    }
+
+    @Test
+    fun privacy_logsTimeoutSendFailurePeerErrorAndSessionEnded() {
+        val lines = mutableListOf<String>()
+
+        val timeout = RemoteControlState(log = { lines += it })
+        val a = timeout.privacyTap()!!
+        assertTrue(timeout.onTimeout(a.seq))
+        assertEquals("privacy_timeout seq=1", lines.last())
+
+        val send = RemoteControlState(log = { lines += it })
+        val b = send.privacyTap()!!
+        send.onSendFailed(b.seq, "socket closed")
+        assertEquals("privacy_send_failed seq=1 reason=socket closed", lines.last())
+        assertNull(send.pendingPrivacySeq)
+
+        val peer = RemoteControlState(log = { lines += it })
+        peer.privacyTap()!!
+        peer.onPeerError("VERSION_UNSUPPORTED", "unsupported\nsession message")
+        assertEquals(
+            "privacy_peer_error seq=1 code=VERSION_UNSUPPORTED msg=unsupported session message",
+            lines.last(),
+        )
+        assertNull(peer.pendingPrivacySeq)
+
+        val ended = RemoteControlState(log = { lines += it })
+        val d = ended.privacyTap()!!
+        ended.onPrivacyAck(d.seq, ok = true, enabled = true, captureExcluded = true, errorCode = "", message = "")
+        ended.onSessionEnded()
+        assertEquals("privacy_session_ended pending=none on=1", lines.last())
+        assertFalse(ended.privacyOn)
+    }
+
+    @Test
+    fun privacy_ackGuardAbsorbsDoubleTapButAllowsDeliberateRetoggle() {
+        var now = 1_000L
+        val lines = mutableListOf<String>()
+        val state = RemoteControlState(
+            nowMs = { now },
+            ackGuardMs = RemoteControlState.PRIVACY_ACK_GUARD_MS,
+            log = { lines += it },
+        )
+        val on = state.privacyTap()!!
+        now += 30
+        state.onPrivacyAck(on.seq, ok = true, enabled = true, captureExcluded = true, errorCode = "", message = "")
+        now += 120
+
+        assertNull("ack 后紧跟的第二次点击（双击）必须被吸收", state.privacyTap())
+        assertEquals("privacy_tap target=off busy=false ignored=ack_guard", lines.last())
+        assertTrue("被吸收的点击不能反向发出请求", state.privacyOn)
+        assertNull(state.pendingPrivacySeq)
+
+        now += RemoteControlState.PRIVACY_ACK_GUARD_MS
+        val off = state.privacyTap()!!
+        assertFalse("窗口过后点击照常生效", off.enabled)
+        assertEquals("privacy_tap target=off busy=false", lines.last())
+    }
+
+    @Test
+    fun privacy_failedAckDoesNotStartGuardWindow() {
+        var now = 1_000L
+        val state = RemoteControlState(nowMs = { now }, ackGuardMs = RemoteControlState.PRIVACY_ACK_GUARD_MS)
+        val on = state.privacyTap()!!
+        now += 30
+        state.onPrivacyAck(
+            on.seq,
+            ok = false,
+            enabled = false,
+            captureExcluded = false,
+            errorCode = "INTERNAL",
+            message = "x",
+        )
+        now += 10
+        val retry = state.privacyTap()
+        assertNotNull("失败后允许立刻重试", retry)
+        assertTrue(retry!!.enabled)
+    }
 }

@@ -15,7 +15,12 @@ package com.nycdesk.app.session.state
  * 时间维度也用序号管理：每条请求带 seq，迟到的 ack 与「根本没回」必须能分开
  * （超时提示与失败提示的处置不同：一个是「远端可能太旧」，一个是「远端拒绝了」）。
  */
-class RemoteControlState(private var nextSeq: Long = 1L) {
+class RemoteControlState(
+    private var nextSeq: Long = 1L,
+    private val nowMs: () -> Long = { 0L },
+    private val ackGuardMs: Long = 0L,
+    private val log: (String) -> Unit = {},
+) {
 
     /** 锁屏按钮第一次点击的结果：需要二次确认，或忽略（已经锁过 / 正在请求）。 */
     enum class LockTap { NeedsConfirm, Ignored }
@@ -52,6 +57,9 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
     /** 隐私屏：请求已发出但还没有 ack。 */
     var pendingPrivacySeq: Long? = null
         private set
+
+    /** 最近一次隐私屏 ack 成功（ok=true）的时刻；用于吸收 ack 后紧跟着的双击抖动。 */
+    private var lastPrivacyAckAtMs: Long? = null
 
     /** 远端已经锁屏（收到 ok=true 的 ack）。会话结束前不会自己恢复。 */
     var lockRequested: Boolean = false
@@ -133,9 +141,20 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
 
     /** 点隐私屏：立即发出（开关类操作不需要二次确认），返回本次请求。 */
     fun privacyTap(): PrivacyRequest? {
-        if (pendingPrivacySeq != null) return null
-        val seq = nextSeq++
+        val pending = pendingPrivacySeq
         val target = !privacyOn
+        val targetText = if (target) "on" else "off"
+        if (pending != null) {
+            log("privacy_tap target=$targetText busy=true pending_seq=$pending")
+            return null
+        }
+        val lastAck = lastPrivacyAckAtMs
+        if (ackGuardMs > 0L && lastAck != null && nowMs() - lastAck in 0 until ackGuardMs) {
+            log("privacy_tap target=$targetText busy=false ignored=ack_guard")
+            return null
+        }
+        log("privacy_tap target=$targetText busy=false")
+        val seq = nextSeq++
         pendingPrivacySeq = seq
         showBanner(if (target) "正在开启隐私屏…" else "正在关闭隐私屏…", BannerKind.Info)
         return PrivacyRequest(seq, target, blockInputEnabled)
@@ -147,8 +166,13 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
      */
     fun setBlockInput(enabled: Boolean): PrivacyRequest? {
         // 在途请求已经带着当时的偏好发出去了：此刻改开关只会让界面与 ack 对不上。
-        if (pendingPrivacySeq != null) return null
+        val pending = pendingPrivacySeq
+        if (pending != null) {
+            log("block_input_toggle enabled=${bit(enabled)} busy=true pending_seq=$pending")
+            return null
+        }
         blockInputEnabled = enabled
+        log("block_input_toggle enabled=${bit(enabled)} busy=false")
         if (!privacyOn) return null
         val seq = nextSeq++
         pendingPrivacySeq = seq
@@ -173,8 +197,20 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         errorCode: String,
         message: String,
     ) {
-        val pending = pendingPrivacySeq ?: return
-        if (seq != pending) return
+        val pending = pendingPrivacySeq
+        if (pending == null || seq != pending) {
+            log(
+                "privacy_ack_ignored seq=$seq pending=${pending ?: "none"} ok=${bit(ok)}" +
+                    " enabled=${bit(enabled)} capture_excluded=${bit(captureExcluded)}" +
+                    " input_blocked=${bit(inputBlocked)} err=$errorCode",
+            )
+            return
+        }
+        log(
+            "privacy_ack seq=$seq ok=${bit(ok)} enabled=${bit(enabled)}" +
+                " capture_excluded=${bit(captureExcluded)} input_blocked=${bit(inputBlocked)}" +
+                " err=$errorCode",
+        )
         pendingPrivacySeq = null
         if (!ok) {
             // 失败时保持原状态：界面显示的必须是远端**实际**的状态，不是我们想要的。
@@ -184,6 +220,7 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         privacyOn = enabled
         privacyDegraded = enabled && !captureExcluded
         privacyInputBlocked = enabled && inputBlocked
+        lastPrivacyAckAtMs = nowMs()
         bannerDismissed = false
         val inputNote = when {
             !enabled -> ""
@@ -296,6 +333,9 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         // 只有正在等应答时才把错误当「这次请求的答复」。平时的其它会话错误与本功能无关，
         // 抢过来显示会把别的问题伪装成「锁屏坏了」。
         if (!waiting) return
+        pendingPrivacySeq?.let { seq ->
+            log("privacy_peer_error seq=$seq code=$code msg=${message.replace('\n', ' ')}")
+        }
         pendingLockSeq = null
         pendingPrivacySeq = null
         val text = if (code == "VERSION_UNSUPPORTED") {
@@ -315,6 +355,7 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
             changed = true
         }
         if (pendingPrivacySeq == seq) {
+            log("privacy_timeout seq=$seq")
             pendingPrivacySeq = null
             showBanner("远端没有响应隐私屏请求（可能版本过旧或链路已断）", BannerKind.Warning)
             changed = true
@@ -333,6 +374,7 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
             text = "锁屏请求没有发出去：${reason.ifBlank { "链路已断" }}"
         }
         if (pendingPrivacySeq == seq) {
+            log("privacy_send_failed seq=$seq reason=${reason.ifBlank { "链路已断" }}")
             pendingPrivacySeq = null
             text = "隐私屏请求没有发出去：${reason.ifBlank { "链路已断" }}"
         }
@@ -349,6 +391,7 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
      * 宿主在会话结束时已经撤掉遮罩，界面继续显示「开」就是在描述一个不存在的状态。
      */
     fun onSessionEnded() {
+        log("privacy_session_ended pending=${pendingPrivacySeq ?: "none"} on=${bit(privacyOn)}")
         pendingLockSeq = null
         pendingPrivacySeq = null
         lockRequested = false
@@ -359,6 +402,7 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         privacyInputBlocked = false
         banner = null
         bannerDismissed = false
+        lastPrivacyAckAtMs = null
         nextSeq = 1L
         lockShareFailed = false
         lastLockShareSeq = 0L
@@ -407,5 +451,10 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
     companion object {
         /** 等 ack 的时限。3s 足够一个局域网往返，又短到用户不会以为「没反应就是坏了」。 */
         const val CONTROL_TIMEOUT_MS: Long = 3000L
+
+        /** ack 成功后短暂忽略再次点击的窗口：吸收「以为没点上」的双击，避免刚关又立刻开回去。 */
+        const val PRIVACY_ACK_GUARD_MS: Long = 400L
     }
 }
+
+private fun bit(value: Boolean): String = if (value) "1" else "0"

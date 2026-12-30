@@ -32,6 +32,7 @@ class RecordingChannel final : public Channel {
     sent.emplace_back(reinterpret_cast<const char*>(payload.data), payload.size);
     return Status::Ok;
   }
+  Status SendSensitiveMessage(ByteSpan payload) override { return SendMessage(payload); }
   Status PollMessage(std::vector<std::uint8_t>*) override { return Status::NotFound; }
   Status Tick(std::uint64_t) override { return Status::Ok; }
   ChannelState state() const override { return ChannelState::Open; }

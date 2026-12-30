@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8dc38a0cca9518cd",
-          "value": 32306,
-          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
+          "digest": "33a0e8f379a38580",
+          "value": 32372,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "abs_headroom": {
-          "digest": "1ff006fc1ff9c40f",
-          "value": 2902,
-          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
+          "digest": "a0d9819c45694767",
+          "value": 2762,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "9e92a6082ce41ce5",
-          "value": 29404,
-          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
+          "digest": "d455a9fd77b1ee2b",
+          "value": 29610,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "files": {
-          "digest": "485d997d70d9483c",
-          "value": 1483,
-          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
+          "digest": "248aa2bdd0032920",
+          "value": 1486,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "db2f5168feece616",
-          "value": "ec83b9eef0582236f8d3d52ae50b586a3fdcc027bb3a4d20467466da2328bc06",
-          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
+          "digest": "4fd21eee75495bb5",
+          "value": "cbf729e08a24182d813c6221ccd34aa199a823921774c2e388fc6974b486fb31",
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "7863366a9687365f",
-          "value": 2153722,
-          "why": "NYCD-475: 刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具，dup=29404 headroom=2902）"
+          "digest": "de17736c01b60363",
+          "value": 2158104,
+          "why": "NYCD-475: 合入 integration（#256/#257）后刷新 dup baseline（改写 stored_identity/tls_identity_lifetime 用例并抽 temp_dir 夹具）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

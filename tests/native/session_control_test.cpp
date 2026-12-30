@@ -9,6 +9,9 @@
 //   3. 排除失败（WDA_EXCLUDEFROMCAPTURE 不可用）必须报降级，而不是报成功：
 //      降级时远端也会黑，功能等于没用，这条位是整个功能里唯一能区分真假成功的地方。
 #include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <vector>
 
 #include "mini_test.hpp"
@@ -708,6 +711,25 @@ TEST(privacy_screen_content_mode_and_fit_rect) {
   rect = FitPrivacyImageRect(0, 100, 1000, 1000);
   CHECK_EQ(rect.width, 0u);
   CHECK_EQ(rect.height, 0u);
+}
+
+// NYCD-474 F5：生产 PaintOverlay 必须真的调上面这两个 helper，而不是自己内联重写判断。
+// 为什么读源码：PaintOverlay 是 win_media 的 Win32 绘制路径，MinGW 公共单测链不到它；
+// 像素行为由 session_control_win_test 覆盖，这条只钉「单测与平台层共用同一条口径」。
+TEST(privacy_screen_paint_overlay_uses_shared_content_helpers) {
+  const std::string path =
+      std::string(NYCDESK_REPO_ROOT) + "/native/win_media/session_control_win.cpp";
+  std::ifstream source(path, std::ios::binary);
+  CHECK(source.is_open());
+  const std::string text((std::istreambuf_iterator<char>(source)),
+                         std::istreambuf_iterator<char>());
+  const std::size_t begin = text.find("void PaintOverlay(");
+  CHECK(begin != std::string::npos);
+  const std::size_t end = text.find("\n}", begin);
+  CHECK(end != std::string::npos);
+  const std::string body = text.substr(begin, end - begin);
+  CHECK(body.find("SelectPrivacyScreenContentMode") != std::string::npos);
+  CHECK(body.find("FallbackPrivacyScreenContentMode") != std::string::npos);
 }
 
 // 锁屏共享失败分类 → 线上原因码（schema_rev 32 的 LockShareReason）。
