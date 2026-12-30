@@ -44,7 +44,7 @@ class DragMoveStreamTest {
 
         tracker.down(100f, 500f, timeMs = 0L)
         // 20 帧走 100px（每帧 5px，约 60Hz 的一小段拖动）。
-        for (i in 1..20) tracker.move(100f + i * 5f, 500f, timeMs = i * 16L)
+        for (i in 1..20) tracker.move(100f + i * 5f, 500f)
 
         // 按下那一帧 + 每一步一帧：整段拖动一条都不能攒着、也不能被阈值去重吃掉。
         assertEquals("拖动 100px 必须逐帧产生绝对定位帧", 21, wire.size)
@@ -68,11 +68,11 @@ class DragMoveStreamTest {
 
         // 同一根手指：按下 → 拖过阈值。第二场手势从新落点起算，去重基准不能跟着上一场走。
         tracker.down(100f, 500f, timeMs = 0L)
-        tracker.move(300f, 500f, timeMs = 100L)
-        tracker.move(300f, 500f, timeMs = 120L)  // 落点未变：不发第二条
+        tracker.move(300f, 500f)
+        tracker.move(300f, 500f)  // 落点未变：不发第二条
         tracker.up(300f, 500f, timeMs = 150L)
         tracker.down(300f, 500f, timeMs = 900L)
-        tracker.move(700f, 900f, timeMs = 1000L)
+        tracker.move(700f, 900f)
 
         assertEquals(listOf("1000,5000", "3000,5000", "7000,9000"), tracks)
     }

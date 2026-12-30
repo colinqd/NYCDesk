@@ -947,19 +947,19 @@ internal fun MainActivity.activityInfoOrientation(requested: RequestedOrientatio
 /** 手势诊断叠加层开关：状态只在输入面上（它是唯一知道判定结果的地方）。 */
 /** 持久化的滚轮灵敏度；丢失/损坏时回到默认（配置坏了不该让 App 起不来）。 */
 internal fun MainActivity.loadWheelSensitivity(): Float = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    .getFloat(KEY_WHEEL_SENSITIVITY, TouchGestureTracker.DEFAULT_WHEEL_SENSITIVITY)
+    .getFloat(KEY_WHEEL_SENSITIVITY, WheelFeel.DEFAULT_WHEEL_SENSITIVITY)
 
 internal fun MainActivity.setWheelSensitivity(value: Float, persist: Boolean = true) {
     wheelSensitivity = value.coerceIn(
-        TouchGestureTracker.MIN_WHEEL_SENSITIVITY,
-        TouchGestureTracker.MAX_WHEEL_SENSITIVITY,
+        WheelFeel.MIN_WHEEL_SENSITIVITY,
+        WheelFeel.MAX_WHEEL_SENSITIVITY,
     )
-    inputPad?.wheelSensitivity = wheelSensitivity
+    wheelBar?.wheelSensitivity = wheelSensitivity
     if (isSensitivityLabelInitialized()) {
         sensitivityLabel.text = String.format(Locale.US, "灵敏度 %.2f×", wheelSensitivity)
     }
     if (isSensitivityBarInitialized()) {
-        val progress = ((wheelSensitivity - TouchGestureTracker.MIN_WHEEL_SENSITIVITY) *
+        val progress = ((wheelSensitivity - WheelFeel.MIN_WHEEL_SENSITIVITY) *
             SENSITIVITY_STEPS_PER_UNIT).toInt()
         if (sensitivityBar.progress != progress) sensitivityBar.progress = progress
     }
@@ -1039,12 +1039,10 @@ internal fun MainActivity.refreshGeometry(relayout: Boolean = true) {
     // 倍率读数落在底栏「画面」槽上：.2f 才看得见 1.00x 与 1.40x 的差别（.1f 会把 1.004
     // 显示成 1.0x，而那种「看不见的放大」正是 2026-11-28 双指拖不动事件的放大器）。
     updateDockStates()
-    // 双指拖动走哪条路由只由一条派生：**放大到有得挪了吗**。每帧重算，
-    // 因为用户在双击缩放的同一瞬间也可能正在双指拖动。
-    inputPad?.panMode = viewport.isPannable
-    inputPad?.wheelSensitivity = wheelSensitivity
+    // 双指拖动固定走本端平移（1x 时 applyPan 返回 false）；滚轮灵敏度由滚轮条自己持有，
+    // setWheelSensitivity 时同步，这里只更新相对位移增益。
     updatePointerGain()
-    // 几何是输入路由的判据之一（双指拖动是平移还是滚页面）。真机上
+    // 几何是输入路由的判据之一（双指只做本端平移，1x 时 applyPan 返回 false 无效果）。真机上
     // 面板上看不到这行字时，logcat 里必须有据可查，否则「为什么不发滚轮包」只能靠猜。
     // 四组数必须**同时**出现在一行里（2026-12-05 两条现场读数都卡在"算出来的矩形"
     // 与"实际设置的尺寸"分不开）：帧像素（形状事实）、视口（contain 的盒子）、

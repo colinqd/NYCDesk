@@ -5,11 +5,11 @@ import kotlin.math.exp
 import kotlin.math.floor
 
 /**
- * 双指滚轮的**手感换算**：速度 → 步长、甩动 → 惯性格数、两轴 → 单轴优先。
+ * 滚轮的**手感换算**：速度 → 步长、甩动 → 惯性格数、两轴 → 单轴优先。
  *
  * 全部是「纯函数 + 常量」，没有任何状态、时间窗统计或随机数：给定输入永远得到同一个输出，
  * JVM 单测直接把锚点钉死。手感参数（阈值、时间常数、格数上限）也集中在这里 ——
- * 它们会被真机反复调，散在判定器里就会「改一个数忘了另一处」。
+ * 它们会被真机反复调，散在调用方里就会「改一个数忘了另一处」。
  *
  * 为什么按**速度**改步长：40dp 一格的固定口径下，慢速微调时一屏要划很久（手指得走出画面），
  * 快速划一屏时又只滚两格（手指几乎要划出屏幕才翻一页）。真实触控板的做法是「慢则细、快则粗」：
@@ -22,21 +22,27 @@ object WheelFeel {
     /**
      * 一格滚轮的协议增量（Windows 的 WHEEL_DELTA）。
      *
-     * **只有这一个来源**：手势滚轮在 [TouchGestureTracker] 里取的是同一个常量，
-     * 中缝箭头的「点一下 = 一格」也走这里。各写一份 120，迟早会有一边改成 40 或 240，
+     * **只有这一个来源**：半透明滚轮条（[WheelBarController]）、中缝箭头的「点一下 = 一格」
+     * 与惯性出格都走这里。各写一份 120，迟早会有一边改成 40 或 240，
      * 表现为「手指划一格与箭头点一下，远端滚的距离不一样」——用户说不出哪里不对，只会觉得飘。
      */
-    const val WHEEL_UNIT: Int = TouchGestureTracker.DEFAULT_WHEEL_UNIT
+    const val WHEEL_UNIT: Int = 120
 
     /**
-     * 中缝箭头的方向符号，与手势滚轮同一个约定：
-     * 手势里「手指向下 = 内容下移 = 正 delta」（见 [TouchGestureTracker.onWheel]），
+     * 滚轮方向符号约定：**内容跟着手指走**。
+     *
+     * 手指向下 = 内容下移 = 正 delta（Windows WHEEL_DELTA 正 = 向上滚，表现是内容下移），
      * 所以「向上滚 = 内容下移」的 ▲ 是**正**号。
      */
     const val NOTCH_UP: Int = +1
 
     /** ▼：内容上移（向下滚），与 [NOTCH_UP] 相反。 */
     const val NOTCH_DOWN: Int = -1
+
+    /** 滚轮灵敏度默认值与上下限（用户交互稿：0.5–3.0，默认 1.0）。 */
+    const val DEFAULT_WHEEL_SENSITIVITY: Float = 1f
+    const val MIN_WHEEL_SENSITIVITY: Float = 0.5f
+    const val MAX_WHEEL_SENSITIVITY: Float = 3f
 
     /** 方向 × 格数 → 协议里的 delta（▲ 一格 = +120，▼ 两格 = −240）。 */
     fun notchDelta(direction: Int, notches: Int = 1): Int = direction * notches * WHEEL_UNIT

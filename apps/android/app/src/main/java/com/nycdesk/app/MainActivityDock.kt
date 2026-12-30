@@ -960,8 +960,8 @@ internal fun MainActivity.buildSensitivityRow(): View {
     }
     row.addView(sensitivityLabel)
     sensitivityBar = SeekBar(this).apply {
-        max = ((TouchGestureTracker.MAX_WHEEL_SENSITIVITY -
-            TouchGestureTracker.MIN_WHEEL_SENSITIVITY) * SENSITIVITY_STEPS_PER_UNIT).toInt()
+        max = ((WheelFeel.MAX_WHEEL_SENSITIVITY -
+            WheelFeel.MIN_WHEEL_SENSITIVITY) * SENSITIVITY_STEPS_PER_UNIT).toInt()
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         contentDescription = "滚轮灵敏度"
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -969,7 +969,7 @@ internal fun MainActivity.buildSensitivityRow(): View {
                 // fromUser 才落盘：程序化的 setProgress（进会话/还原）不该反过来改写配置。
                 if (!fromUser) return
                 setWheelSensitivity(
-                    TouchGestureTracker.MIN_WHEEL_SENSITIVITY +
+                    WheelFeel.MIN_WHEEL_SENSITIVITY +
                         progress.toFloat() / SENSITIVITY_STEPS_PER_UNIT,
                 )
             }
@@ -1006,6 +1006,7 @@ internal fun MainActivity.onDrawerRowTapped(id: String) {
                 PointerMotionPlanner.Mode.Absolute
             },
         )
+        SessionDock.ROW_WHEEL_BAR -> toggleWheelBar()
         SessionDock.ROW_PRIVACY -> onPrivacyScreenTapped()
         SessionDock.ROW_UNLOCK_SERVICE -> onUnlockServiceTapped()
         // 详情从底栏搬到了这里（用户 2026-12-05）：它是「看读数」，与解锁是两件事。

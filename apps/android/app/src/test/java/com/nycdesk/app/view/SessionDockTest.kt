@@ -127,6 +127,7 @@ class SessionDockTest {
             SessionDock.ROW_LATCH_LEFT,
             SessionDock.ROW_LATCH_MIDDLE,
             SessionDock.ROW_MODE,
+            SessionDock.ROW_WHEEL_BAR,
             SessionDock.ROW_PRIVACY,
             SessionDock.ROW_PRIVACY_BLOCK_INPUT,
             SessionDock.ROW_PRIVACY_MUTE_LINK,
@@ -183,7 +184,7 @@ class SessionDockTest {
         assertEquals(
             listOf(
                 SessionDock.ROW_ROTATE, SessionDock.ROW_LOCK, SessionDock.ROW_LATCH_LEFT,
-                SessionDock.ROW_LATCH_MIDDLE, SessionDock.ROW_MODE,
+                SessionDock.ROW_LATCH_MIDDLE, SessionDock.ROW_MODE, SessionDock.ROW_WHEEL_BAR,
             ),
             rows.filter { it.group == SessionDock.GROUP_INPUT }.map { it.id },
         )
