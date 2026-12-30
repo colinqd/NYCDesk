@@ -212,12 +212,18 @@ void PaintOverlay(HWND hwnd) {
     text = g_overlay.content_text;
     image_path = g_overlay.content_image;
   }
-  // 内容优先级：有图片 → WIC 解码居中按比例绘制；无图片有文本 → 绘制文本（支持多行）；
-  // 都没有 → 保持纯黑、不画任何文字（默认画面不是提示牌）。
-  // 图片加载失败保持纯黑（不是回退到自定义文本），失败日志由 DrawPrivacyImage 打。
-  if (!image_path.empty()) {
-    (void)DrawPrivacyImage(dc, client, image_path);
-  } else if (!text.empty()) {
+  // 内容优先级与失败回退走 common 的共享口径（SelectPrivacyScreenContentMode /
+  // FallbackPrivacyScreenContentMode）：单测钉的就是生产实际调用的这一份，不再内联重写。
+  // 图片加载失败按共享口径回退（当前是默认纯黑，不是自定义文本），失败日志由 DrawPrivacyImage 打。
+  session::PrivacyScreenContent content;
+  content.text = win::Utf8FromWide(text);
+  content.image_path = win::Utf8FromWide(image_path);
+  session::PrivacyScreenContentMode mode = session::SelectPrivacyScreenContentMode(content);
+  if (mode == session::PrivacyScreenContentMode::Image &&
+      !DrawPrivacyImage(dc, client, image_path)) {
+    mode = session::FallbackPrivacyScreenContentMode();
+  }
+  if (mode == session::PrivacyScreenContentMode::Text) {
     DrawOverlayText(dc, client, text);
   }
   EndPaint(hwnd, &paint);

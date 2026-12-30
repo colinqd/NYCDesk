@@ -586,8 +586,9 @@ Status PeerSession::SendUnlock(const protocol::Unlock& request) {
     return Status::InvalidArgument;
   }
   // 口令在 wire body 里还有一份：用作用域守卫擦掉，成功/失败/异常都不留明文。
-  // 直发 channel_.SendMessage 绕过 SendPayload/SendQueue：SendQueue 会把 payload 复制进
-  // 队列节点且析构不擦，明文会滞留在队列内存里（unlock 是低频小消息，直发可接受）。
+  // 走 channel_.SendSensitiveMessage 且绕过 SendPayload/SendQueue：SendQueue 会把 payload
+  // 复制进队列节点且析构不擦；SendSensitiveMessage 则保证通道发送缓冲里的副本在交出后
+  // 立刻清零，Close/断链/析构时也清零未写出的残留（unlock 是低频小消息，直发可接受）。
   struct WireWipe {
     std::string* body;
     ~WireWipe() {
@@ -599,7 +600,8 @@ Status PeerSession::SendUnlock(const protocol::Unlock& request) {
   std::string body = protocol::EncodeUnlock(request);
   WireWipe wipe{&body};
   return LogSendFailure(
-      channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
+      channel_.SendSensitiveMessage(
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size())),
       "unlock");
 }
 

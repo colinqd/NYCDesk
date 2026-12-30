@@ -77,6 +77,11 @@ class FakeSocket final : public transport::Socket {
       return Status::InvalidArgument;
     }
     *sent = 0;
+    if (data.data != nullptr && data.size != 0) {
+      // 记住这次交出的字节范围：通道单测用它断言「交出后发送缓冲里的副本已清零」。
+      last_send_span_data_ = data.data;
+      last_send_span_size_ = data.size;
+    }
     if (send_stalled_) {
       return Status::Ok;   // 内核满了：不算错误，只是一个字节都没写出去
     }
@@ -171,6 +176,9 @@ class FakeSocket final : public transport::Socket {
   std::uint32_t recv_timeout_ms() const { return recv_timeout_ms_; }
   std::uint32_t send_timeout_ms() const { return send_timeout_ms_; }
   std::uint64_t send_calls() const { return send_calls_; }
+  // 最近一次 SendSome 收到的非空字节视图（指向通道发送缓冲；测试只在其仍存活时读）。
+  const std::uint8_t* last_send_span_data() const { return last_send_span_data_; }
+  std::size_t last_send_span_size() const { return last_send_span_size_; }
   bool open() const { return open_; }
   // 对端视角的"进程被杀"：等价于 Close，但语义上强调不是优雅关闭。
   void Kill() { Close(); }
@@ -190,6 +198,8 @@ class FakeSocket final : public transport::Socket {
   std::uint32_t recv_timeout_ms_{0};
   std::uint32_t send_timeout_ms_{0};
   std::uint64_t send_calls_{0};
+  const std::uint8_t* last_send_span_data_{nullptr};
+  std::size_t last_send_span_size_{0};
 };
 
 // 一条链路的两端。调用方用 TakeA()/TakeB() 取走所有权（交给 Channel）。

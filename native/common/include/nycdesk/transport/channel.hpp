@@ -131,6 +131,12 @@ class Channel : public MessageSink {
   // 返回 Busy = 队列满（调用方可稍后重试）；InvalidArgument = 载荷超限或已关闭。
   virtual Status SendMessage(ByteSpan payload) = 0;
 
+  // 入队一条敏感载荷（远程解锁口令等）：入队/背压/顺序语义与 SendMessage 完全相同，
+  // 但实现必须保证这些字节交给 socket 后立刻从发送缓冲清零，Close/断链/析构时也清零
+  // 未写出的残留 —— 不能把明文留在发送缓冲的堆块里。普通消息继续走 SendMessage，
+  // 不为此多付擦除开销。实现不得把敏感载荷转发给 SendMessage 蒙混（那样就没有擦除）。
+  virtual Status SendSensitiveMessage(ByteSpan payload) = 0;
+
   // MessageSink 的实现一律忽略分类：一条 TCP 流本来就没有"道"，通道里的顺序就是到达顺序。
   // 它存在只是为了让 wire 层能对着"一个发送口"编程 —— 会话层装的是分级队列，单测装的是通道。
   Status Send(SendClass /*cls*/, ByteSpan payload) override { return SendMessage(payload); }
