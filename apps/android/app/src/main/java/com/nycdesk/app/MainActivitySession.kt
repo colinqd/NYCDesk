@@ -626,13 +626,9 @@ internal fun MainActivity.applyRemoteControlUi() {
             notice.visibility = View.VISIBLE
         }
     }
-    setDockRowValue(SessionDock.ROW_LOCK_SCREEN, snapshot.lockLabel)
-    // 抽屉里的行是自绘的，没有 disabled 态：不压透明度的话「按不动」和「按了没反应」
-    // 在用户眼里是同一件事。
-    setDockRowEnabled(
-        SessionDock.ROW_LOCK_SCREEN,
-        !snapshot.lockRequested && !snapshot.lockBusy,
-    )
+    // 锁屏远端与远程解锁已在底栏（LOCK_SCREEN / UNLOCK 槽位），抽屉里不再有对应行；
+    // 这里只刷仍住在抽屉里的隐私屏三行。抽屉里的行是自绘的，没有 disabled 态：
+    // 不压透明度的话「按不动」和「按了没反应」在用户眼里是同一件事。
     setDockRowValue(SessionDock.ROW_PRIVACY, snapshot.privacyLabel)
     setDockRowEnabled(SessionDock.ROW_PRIVACY, !snapshot.privacyBusy)
     privacyBlockInputSwitch?.isChecked = snapshot.blockInputEnabled
@@ -646,19 +642,15 @@ internal fun MainActivity.applyRemoteControlUi() {
 }
 
 /**
- * 解锁相关的界面（底栏那一格 + 抽屉里的两行）。
+ * 解锁相关的界面（底栏那一格 + 抽屉里的「解锁服务」行）。
  *
  * 可用性只由 [RemoteUnlockState.gate] 决定：服务没跑、被控端没有交互会话、不知道锁没锁、
  * 次数用尽、有待回包 —— 每一种都必须**写清原因**（[RemoteUnlockState.gateReason]）。
  * 底栏那一格永远可点：点了就给原因，而不是压灰让用户猜「为什么不能点」。
+ * 远程解锁本身已与底栏「解锁」槽同动作，2026-12-30 起抽屉里不再重复一行；「解锁服务」
+ * 保留 —— 它是启停被控端解锁服务的唯一入口。
  */
 internal fun MainActivity.applyUnlockUi() {
-    val remaining = remoteUnlock.maxAttempts - remoteUnlock.attemptsLeft
-    setDockRowValue(
-        SessionDock.ROW_UNLOCK,
-        if (remaining > 0 && remoteUnlock.peerLocked == true) "剩 " + remoteUnlock.attemptsLeft + " 次" else "",
-    )
-    setDockRowEnabled(SessionDock.ROW_UNLOCK, remoteUnlock.canAttempt)
     setDockRowValue(SessionDock.ROW_UNLOCK_SERVICE, remoteUnlock.serviceLabel())
     setDockRowEnabled(SessionDock.ROW_UNLOCK_SERVICE, !remoteUnlock.serviceBusy)
 
