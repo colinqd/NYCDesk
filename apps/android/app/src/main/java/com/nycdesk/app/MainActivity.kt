@@ -633,6 +633,20 @@ class MainActivity : Activity() {
     /// 最近一次上报给远端的归一化坐标。锁存左键时就按这个点按下，避免「按下」与「光标所在处」不一致。
     internal var lastPoint = NormalizedPoint(5000, 5000)
 
+    // ---- 系统输入法避让（NYCD-481，见 MainActivityIme.kt）----
+    /// 当前生效的 IME 高度（px，动画中为插值；0 = 键盘收起）。
+    internal var imeHeightPx: Int = 0
+    /// insets 报告的最终 IME 高度（动画结束落定用）。
+    internal var imeTargetHeightPx: Int = 0
+    /// 键盘 insets 动画是否在跑（动画期间由逐帧回调驱动，insets 回调只记目标）。
+    internal var imeAnimating: Boolean = false
+    /// IME 监听是否已安装（wireEvents 调一次）。
+    internal var imeWatcherInstalled: Boolean = false
+    /// 键盘避让的关注点（远端归一化纵坐标 0..1）：最后一次点击/远端光标，缺省 0.5 视口中心。
+    internal var keyboardFocusV: Double = 0.5
+    /// 最近一条 ime_lift 日志（去重）。
+    internal var loggedImeLift: String = ""
+
     /// 浮动鼠标控制器（画成一只小鼠标）：三颗锁存键 + 中缝滚轮的 ▲/▼ + 全部释放。
     /// 位置与展开态与工具条同一套归一化存储。
     internal var mousePanel: MousePanelView? = null
@@ -1263,6 +1277,8 @@ class MainActivity : Activity() {
     internal val CAMERA_WATCH_TICK_MS = 1_000L
 
     private fun wireEvents() {
+        // 系统输入法避让（NYCD-481）：读 IME 高度喂给 viewport（键盘弹出上移画面、收起清零）。
+        installImeLiftWatcher()
         // 角色卡片与方式按钮的点击监听在创建时各自挂好（它们只改一个值，见 switchMode）。
         listOf(connectStringInput).forEach { field ->
             field.addTextChangedListener(AfterTextChanged {
@@ -1376,6 +1392,8 @@ class MainActivity : Activity() {
                     "gesture_out=button button=" + button + " down=" + down +
                         " double=" + fromDoubleTap + " at=" + x + "," + y,
                 )
+                // 键盘避让的关注点 = 最后一次按下的远端落点（键盘开着时按新落点重算上移）。
+                if (down) onRemoteClickFocus(y)
                 val s = session
                 val action = if (down) "按下" else "抬起"
                 if (s == null) {
