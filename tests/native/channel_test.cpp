@@ -636,3 +636,122 @@ TEST(channel_flushes_tls_pending_tail_without_new_plaintext) {
   CHECK_EQ(b->PollMessage(&received), Status::Ok);
   CHECK_EQ(received, payload);
 }
+
+namespace {
+
+// F1（NYCD-474）：敏感消息（远程解锁口令）不能留在 MessageChannel::tx_buf_ 的堆块里。
+// 观察点：FakeSocket 记下 SendSome 收到的发送缓冲视图；通道消费/丢弃字节后，那块内存里
+// 既不能再搜到口令，也不能留非零残渣（负对照会先证明明文确实进过缓冲）。
+const char kSensitivePassword[] = "hunter2-nycd476";
+
+bool BytesAllZero(const std::uint8_t* data, std::size_t size) {
+  for (std::size_t index = 0; index < size; ++index) {
+    if (data[index] != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool BytesContain(const std::uint8_t* data, std::size_t size, const char* needle) {
+  const std::string text(needle);
+  return std::search(data, data + size, text.begin(), text.end()) != data + size;
+}
+
+ByteSpan StringSpan(const std::string& text) {
+  return MakeSpan(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
+
+std::string UnlockWire(std::uint32_t seq) {
+  return std::string("{\"action\":20,\"seq\":") + std::to_string(seq) + ",\"password\":\"" +
+         kSensitivePassword + "\"}";
+}
+
+}  // namespace
+
+TEST(channel_sensitive_message_wiped_after_flush) {
+  FakeClock clock;
+  ChannelConfig config;
+  ConnectedPair pair = MakePair(config, clock);
+  const std::string wire = UnlockWire(1);
+  CHECK_EQ(pair.a->SendSensitiveMessage(StringSpan(wire)), Status::Ok);
+  CHECK_EQ(pair.a->Tick(0), Status::Ok);
+
+  // 线上字节不变：对端拿到的仍是原载荷（只擦缓冲副本，不改协议/内容）。
+  std::vector<std::uint8_t> received;
+  CHECK_EQ(pair.b->PollMessage(&received), Status::Ok);
+  CHECK_EQ(std::string(received.begin(), received.end()), wire);
+
+  // 交出这一帧后，tx_buf_ 那块堆内存里找不到明文，整段已清零。
+  const std::uint8_t* span = pair.sockets.a()->last_send_span_data();
+  const std::size_t span_size = pair.sockets.a()->last_send_span_size();
+  CHECK(span != nullptr);
+  CHECK(span_size >= wire.size());
+  CHECK(!BytesContain(span, span_size, kSensitivePassword));
+  CHECK(BytesAllZero(span, span_size));
+}
+
+// 半写：已交出的前缀立刻清零；还没写出的后半段必须留着（下一拍还要发），整帧写完清零。
+TEST(channel_sensitive_message_consumed_prefix_wiped_on_partial_flush) {
+  FakeClock clock;
+  ChannelConfig config;
+  ConnectedPair pair = MakePair(config, clock);
+  pair.sockets.a()->SetSendBudget(10);
+  const std::string wire = UnlockWire(2);
+  const std::size_t frame_size = nycdesk::transport::kFrameHeaderBytes + wire.size();
+  CHECK_EQ(pair.a->SendSensitiveMessage(StringSpan(wire)), Status::Ok);
+  CHECK_EQ(pair.a->Tick(0), Status::Ok);
+  const std::uint8_t* span = pair.sockets.a()->last_send_span_data();
+  const std::size_t span_size = pair.sockets.a()->last_send_span_size();
+  CHECK(span != nullptr);
+  CHECK_EQ(span_size, frame_size);
+  CHECK_EQ(pair.a->stats().bytes_sent, static_cast<std::uint64_t>(10));
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(0));
+  CHECK(BytesAllZero(span, 10));
+  CHECK(BytesContain(span + 10, frame_size - 10, kSensitivePassword));
+
+  pair.sockets.a()->RefillSendBudget(1024);
+  CHECK_EQ(pair.a->Tick(1), Status::Ok);
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(1));
+  CHECK(BytesAllZero(span, frame_size));
+  std::vector<std::uint8_t> received;
+  CHECK_EQ(pair.b->PollMessage(&received), Status::Ok);
+  CHECK_EQ(std::string(received.begin(), received.end()), wire);
+}
+
+// 背压（一个字节都没写出去）时 Close：整帧仍在 tx_buf_ 里，关闭必须把它清零。
+TEST(channel_sensitive_message_wiped_on_close_while_stalled) {
+  FakeClock clock;
+  ChannelConfig config;
+  ConnectedPair pair = MakePair(config, clock);
+  pair.sockets.a()->SetSendStalled(true);
+  const std::string wire = UnlockWire(3);
+  CHECK_EQ(pair.a->SendSensitiveMessage(StringSpan(wire)), Status::Ok);
+  CHECK_EQ(pair.a->Tick(0), Status::Ok);
+  const std::uint8_t* span = pair.sockets.a()->last_send_span_data();
+  const std::size_t span_size = pair.sockets.a()->last_send_span_size();
+  CHECK(span != nullptr);
+  // 负对照：背压时明文确实压在 tx_buf_ 里（否则下面的清零断言没有判别力）。
+  CHECK(BytesContain(span, span_size, kSensitivePassword));
+  pair.a->Close();
+  CHECK(BytesAllZero(span, span_size));
+  CHECK_EQ(pair.a->SendSensitiveMessage(StringSpan(wire)), Status::InvalidArgument);
+}
+
+// 背压时链路判死（心跳超时 → LinkLost 丢发送缓冲）：未写出的明文同样必须清零。
+TEST(channel_sensitive_message_wiped_on_link_lost) {
+  FakeClock clock;
+  ChannelConfig config;
+  ConnectedPair pair = MakePair(config, clock);
+  pair.sockets.a()->SetSendStalled(true);
+  const std::string wire = UnlockWire(4);
+  CHECK_EQ(pair.a->SendSensitiveMessage(StringSpan(wire)), Status::Ok);
+  CHECK_EQ(pair.a->Tick(0), Status::Ok);
+  const std::uint8_t* span = pair.sockets.a()->last_send_span_data();
+  const std::size_t span_size = pair.sockets.a()->last_send_span_size();
+  CHECK(span != nullptr);
+  CHECK(BytesContain(span, span_size, kSensitivePassword));
+  CHECK_EQ(pair.a->Tick(9000), Status::Timeout);  // 3000ms × 3 未收到任何字节
+  CHECK_EQ(pair.a->state(), ChannelState::Closed);
+  CHECK(BytesAllZero(span, span_size));
+}
