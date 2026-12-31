@@ -39,6 +39,7 @@ import 'media_lanes.dart';
 import 'mouse_lock.dart';
 import 'privacy_mute_link.dart';
 import 'privacy_screen_controller.dart';
+import 'recording_controller.dart';
 import 'scan_code_map.dart';
 import 'session_fullscreen.dart';
 
@@ -119,6 +120,7 @@ class SessionShellPage extends StatefulWidget {
     this.lockScreenChannel,
     this.unlockServiceChannel,
     this.unlockChannel,
+    this.recordingChannel,
     this.videoChannel,
     this.visible = true,
     this.reconnecting = false,
@@ -181,6 +183,9 @@ class SessionShellPage extends StatefulWidget {
 
   /// 远程解锁通道（v1.36，schema_rev 14）。null = 老 DLL 没有这组导出，界面不显示解锁入口。
   final UnlockChannel? unlockChannel;
+
+  /// 录像通道（v1.37，NYCD-498）。null = 老 DLL 没有这组导出，界面不显示录制入口。
+  final RecordingChannel? recordingChannel;
 
   /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）。「远程桌面」lane 的开/关走到
   /// 被控端：关 = 停采停编停发（键鼠不受影响）；开 = 恢复。null = 老 DLL
@@ -343,6 +348,11 @@ class _SessionShellPageState extends State<SessionShellPage>
   late final UnlockServiceController? _unlockService = widget.unlockServiceChannel == null
       ? null
       : UnlockServiceController(channel: widget.unlockServiceChannel!);
+  /// 录像：生命周期跟着会话页（断开即销毁）。通道为 null 时不显示录制入口。
+  late final RecordingController? _recording = widget.recordingChannel == null
+      ? null
+      : RecordingController(channel: widget.recordingChannel!);
+  StreamSubscription<RecordingNotice>? _recordingNotices;
   /// 远程解锁：依赖锁屏通道（锁态真值）与解锁通道（v1.36），缺一不进界面。
   RemoteUnlockController? _remoteUnlock;
   StreamSubscription<IncomingFileRequest>? _incoming;
@@ -569,6 +579,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     // bindPeer，但生产路径上没有任何地方调用，于是窗口永远显示"远端摄像头"，
     // 用户在同一屏上同时看到会话画面和它时只能猜。
     _camera.bindPeer(widget.session.deviceName);
+    _recordingNotices = _recording?.notices.listen(_showRecordingNotice);
     widget.media?.addListener(_onLanesChanged);
     unawaited(_applyLocalIme(_localImeEnabled));
     _modifiers = widget.modifierState ?? SharedModifierState();
@@ -631,6 +642,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     if (wasRunning && !nowRunning) {
       _privacyMuteLink?.restoreForSessionEnd();
       _remoteUnlock?.onSessionEnded();
+      _recording?.onSessionEnded();
     }
     // 会话结束/降级成预览：锁定态必须解除 —— 光标被夹在窗口里而会话没了，
     // 用户连点别处都没法点；捕获态同理（已经没有人能收输入了，留着提示只会骗人）。
@@ -687,6 +699,9 @@ class _SessionShellPageState extends State<SessionShellPage>
     _remoteUnlock?.dispose();
     _remoteUnlock = null;
     _unlockService?.dispose();
+    unawaited(_recordingNotices?.cancel());
+    _recordingNotices = null;
+    _recording?.dispose();
     // 销毁路径也要清：捕获态下页面被销毁（断开/切页）时，远端会留着按下的键；
     // 锁定态同理，夹取会留在进程里。
     if (_capturing) {
@@ -722,6 +737,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
     final MediaLaneStatus lane = lanes.statusOf(MediaLane.camera);
     if (lane.isOff && _camera.state != CameraState.off) {
+      _recording?.stop(RecordingKind.camera);
       unawaited(_camera.stop());
     } else if (lane.isOn && _camera.state == CameraState.off) {
       lanes.turnOff(MediaLane.camera);
@@ -737,6 +753,8 @@ class _SessionShellPageState extends State<SessionShellPage>
     switch (lane) {
       case MediaLane.desktop:
         if (lanes.statusOf(lane).isOn) {
+          // 先停录制再关画面：画面断了录制器会等不到帧，先把已录部分封装收尾。
+          _recording?.stop(RecordingKind.desktop);
           lanes.turnOff(lane);
           // 任务 B（NYCD-433）：关画面 = 请被控端停采停编停发（video_enable off）。
           // **键鼠不再跟着停**——捕获态与鼠标锁定都保留：「不开画面也能控制」正是
@@ -792,6 +810,8 @@ class _SessionShellPageState extends State<SessionShellPage>
     // resetAll 换了一代）。这个代次就是那一刻的凭据：旧代的结论只能丢弃。
     final int generation = lanes.generation;
     if (lanes.statusOf(MediaLane.camera).isOn) {
+      // 先停录制再停流：摄像头断了录制器会等不到帧，先把已录部分封装收尾。
+      _recording?.stop(RecordingKind.camera);
       // 先停流再关 lane：反过来的话 [_syncCameraWithLanes] 会看见"lane 关了但
       // 摄像头还开着"，再补一次 stop —— camera_stop 发两遍。
       await _camera.stop();
@@ -839,6 +859,7 @@ class _SessionShellPageState extends State<SessionShellPage>
   Future<void> _closeCameraWindow() async {
     final MediaLanes? lanes = _lanes;
     final int generation = lanes?.generation ?? 0;
+    _recording?.stop(RecordingKind.camera);
     await _camera.stop();
     if (lanes == null || !lanes.isCurrent(generation)) {
       return;
@@ -881,6 +902,9 @@ class _SessionShellPageState extends State<SessionShellPage>
     final PrivacyScreenController? privacy = _privacyScreen;
     final LockScreenController? lock = _lockScreen;
     final RemoteUnlockController? unlock = _remoteUnlock;
+    final RecordingController? recording = _recording;
+    // 远程桌面画面关着时没有压缩帧可录：按钮灰掉（正在录/封装时仍可点停止）。
+    final bool desktopLaneOn = _lanes?.statusOf(MediaLane.desktop).isOn ?? true;
     return <Widget>[
       if (audio != null)
         ListenableBuilder(
@@ -993,6 +1017,33 @@ class _SessionShellPageState extends State<SessionShellPage>
             );
           },
         ),
+      // 录像（v1.37，NYCD-498）：录的是主控端收到的远程桌面压缩帧（不含声音）。
+      // 空闲 = 录制图标；录制中 = 红色停止方块（再点停止）；封装中 = 图标恢复原样并禁用。
+      // 单一状态源是 native 快照/事件（RecordingController），不乐观置位。
+      if (recording != null && recording.supported)
+        ListenableBuilder(
+          listenable: recording,
+          builder: (BuildContext context, Widget? _) {
+            final RecordingView view = recording.viewOf(RecordingKind.desktop);
+            final bool active = view.isActive;
+            final bool canPress = recording.canToggle(RecordingKind.desktop) &&
+                _sessionRunning &&
+                (active || desktopLaneOn);
+            return _toolbarIcon(
+              key: const Key('sessionToolbarRecord'),
+              tooltip: recording.actionLabel(RecordingKind.desktop),
+              icon: active ? Icons.stop : Icons.fiber_manual_record,
+              color: active
+                  ? kDanger
+                  : canPress
+                      ? Colors.white70
+                      : Colors.white38,
+              onPressed: canPress
+                  ? () => unawaited(recording.toggle(RecordingKind.desktop))
+                  : null,
+            );
+          },
+        ),
       // 输入法开关（D5）：默认关（原始按键是默认态）。开 = 绿（正在生效）。
       _toolbarIcon(
         key: const Key('sessionToolbarIme'),
@@ -1023,6 +1074,21 @@ class _SessionShellPageState extends State<SessionShellPage>
         onPressed: _togglePanel,
       ),
     ];
+  }
+
+  /// 录制结局（保存成功 / 失败 / 提示）统一在这里弹 SnackBar：两路共用一条通道。
+  void _showRecordingNotice(RecordingNotice notice) {
+    if (!mounted) {
+      return;
+    }
+    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) {
+      return;
+    }
+    messenger.showSnackBar(SnackBar(
+      key: Key('recordingNotice_${notice.kind.name}'),
+      content: Text(notice.text),
+    ));
   }
 
   /// 锁屏远端二次确认：锁屏是单程动作（锁上之后本端输入全部失效，直到有人在被控端
@@ -2020,7 +2086,11 @@ class _SessionShellPageState extends State<SessionShellPage>
               onOpenFileManager: _openFileManager,
             ),
           ),
-        CameraWindow(controller: _camera, onClose: _closeCameraWindow),
+        CameraWindow(
+          controller: _camera,
+          recording: _recording,
+          onClose: _closeCameraWindow,
+        ),
         if (_textErrorCode != null)
           Positioned(
             left: 0,

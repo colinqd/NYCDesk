@@ -113,6 +113,7 @@ class AppShell extends StatefulWidget {
     this.lockScreenChannel,
     this.unlockServiceChannel,
     this.unlockChannel,
+    this.recordingChannel,
     this.clipboardChannel,
     this.fullscreen,
   });
@@ -151,6 +152,9 @@ class AppShell extends StatefulWidget {
 
   /// 远程解锁通道（v1.36，schema_rev 14），透传给会话页。
   final UnlockChannel? unlockChannel;
+
+  /// 录像通道（v1.37，NYCD-498），透传给会话页。
+  final RecordingChannel? recordingChannel;
 
   /// D3（NYCD-450）：会话页全屏/窗口切换能力；null = 不提供入口（测试/旧环境）。
   final SessionFullscreen? fullscreen;
@@ -400,6 +404,7 @@ class _AppShellState extends State<AppShell> {
       lockScreenChannel: widget.lockScreenChannel,
       unlockServiceChannel: widget.unlockServiceChannel,
       unlockChannel: widget.unlockChannel,
+      recordingChannel: widget.recordingChannel,
       clipboardChannel: widget.clipboardChannel,
       controller: _pairing,
       embedded: true,

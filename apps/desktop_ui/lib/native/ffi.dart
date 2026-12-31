@@ -91,6 +91,21 @@ const int nycdeskEventUnlockServiceState = 20;
 /// （int32 ok / int32 error_code / uint32 seq）；真实值一律取快照。
 const int nycdeskEventUnlockState = 21;
 
+/// v1.37 录像（NYCD-498）：状态变化（新会话重置也走这条）。payload = 8 字节小端
+/// （int32 kind / int32 state）；真实值一律取快照（status/message/path）。
+const int nycdeskEventRecordingState = 22;
+
+/// 录制种类（与 nycdesk_ffi.h 的 NYCDESK_RECORD_KIND_* 同值）。
+const int nycdeskRecordKindDesktop = 0;
+const int nycdeskRecordKindCamera = 1;
+
+/// 录制状态（与 nycdesk_ffi.h 的 NYCDESK_RECORD_STATE_* 同值）。
+const int nycdeskRecordStateIdle = 0;
+const int nycdeskRecordStateWaitingKeyframe = 1;
+const int nycdeskRecordStateRecording = 2;
+const int nycdeskRecordStateFinalizing = 3;
+const int nycdeskRecordStateFailed = 4;
+
 const int nycdeskUnlockErrNone = 0;
 const int nycdeskUnlockErrUnsupported = 1;
 const int nycdeskUnlockErrWrongPassword = 2;
@@ -622,6 +637,24 @@ final class NycdeskUnlockState extends Struct {
   external int pending;
 }
 
+/// v1.37 录像状态快照（`nycdesk_record_status` 的 out 参数）。
+final class NycdeskRecordingStatus extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int state;
+
+  @Uint64()
+  external int frames;
+
+  @Uint64()
+  external int bytes;
+
+  @Uint64()
+  external int durationMs;
+}
+
 typedef _DisplaysNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskDisplayInfo>, Uint32, Pointer<Uint32>);
 typedef _DisplaysDart = int Function(
@@ -809,6 +842,14 @@ typedef _UnlockSendDart = int Function(
     Pointer<Void>, Pointer<Uint8>, int, Pointer<Uint32>);
 typedef _UnlockStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskUnlockState>);
 typedef _UnlockStatusDart = int Function(Pointer<Void>, Pointer<NycdeskUnlockState>);
+typedef _RecordStartNative = Int32 Function(Pointer<Void>, Int32, Pointer<Utf8>);
+typedef _RecordStartDart = int Function(Pointer<Void>, int, Pointer<Utf8>);
+typedef _RecordStatusNative = Int32 Function(
+    Pointer<Void>, Int32, Pointer<NycdeskRecordingStatus>);
+typedef _RecordStatusDart = int Function(
+    Pointer<Void>, int, Pointer<NycdeskRecordingStatus>);
+typedef _CharPtrInstanceInt32Native = Pointer<Utf8> Function(Pointer<Void>, Int32);
+typedef _CharPtrInstanceInt32Dart = Pointer<Utf8> Function(Pointer<Void>, int);
 
 typedef _VoidInstanceNative = Void Function(Pointer<Void>);
 typedef _VoidInstanceDart = void Function(Pointer<Void>);
@@ -1109,6 +1150,28 @@ class UnlockServiceStatusSnapshot {
   final bool pending;
 }
 
+/// v1.37 录像状态快照（纯值）。
+class RecordingStatusSnapshot {
+  const RecordingStatusSnapshot({
+    this.state = nycdeskRecordStateIdle,
+    this.frames = 0,
+    this.bytes = 0,
+    this.durationMs = 0,
+  });
+
+  /// 见 nycdeskRecordState*。
+  final int state;
+
+  /// 已写入的帧数。
+  final int frames;
+
+  /// 已写入的样本载荷累计字节。
+  final int bytes;
+
+  /// 首末样本区间（毫秒）。
+  final int durationMs;
+}
+
 /// 注入统计（Q1）：被控端 `session.input_stats` 的快照。
 ///
 /// 为什么是快照而不是事件流：被控端本来就按 1s/20 条节流推送，状态条 1s 读一次足够；
@@ -1349,6 +1412,13 @@ class NycdeskFfi {
   _UnlockSendDart? _unlockSend;
   _UnlockStatusDart? _unlockStatus;
   _CharPtrInstanceDart? _unlockMessage;
+  // v1.37 录像；老 DLL 没有这组导出 → null（界面不显示录制入口）。
+  _Int32InstanceDart? _recordAvailable;
+  _RecordStartDart? _recordStart;
+  _Int32InstanceInt32Dart? _recordStop;
+  _RecordStatusDart? _recordStatus;
+  _CharPtrInstanceInt32Dart? _recordMessage;
+  _CharPtrInstanceInt32Dart? _recordPath;
   late final _Int32InstanceInt32Dart _inputEnable;
   late final _VoidInstanceDart _inputReleaseAll;
   // v1.7 新增；缺失时降级为 unsupported（老 DLL 没有注入统计快照）。
@@ -1720,6 +1790,41 @@ class NycdeskFfi {
       _unlockSend = null;
       _unlockStatus = null;
       _unlockMessage = null;
+    }
+    // v1.37 录像（NYCD-498）：单独一组 try —— 缺符号只让录制入口消失，
+    // 不牵连锁屏/解锁/隐私屏。
+    _recordAvailable = null;
+    _recordStart = null;
+    _recordStop = null;
+    _recordStatus = null;
+    _recordMessage = null;
+    _recordPath = null;
+    try {
+      final _Int32InstanceDart available = _library.lookupFunction<_Int32InstanceNative,
+          _Int32InstanceDart>('nycdesk_record_available');
+      final _RecordStartDart start = _library.lookupFunction<_RecordStartNative,
+          _RecordStartDart>('nycdesk_record_start');
+      final _Int32InstanceInt32Dart stop = _library.lookupFunction<_Int32InstanceInt32Native,
+          _Int32InstanceInt32Dart>('nycdesk_record_stop');
+      final _RecordStatusDart status = _library.lookupFunction<_RecordStatusNative,
+          _RecordStatusDart>('nycdesk_record_status');
+      final _CharPtrInstanceInt32Dart message = _library.lookupFunction<
+          _CharPtrInstanceInt32Native, _CharPtrInstanceInt32Dart>('nycdesk_record_message');
+      final _CharPtrInstanceInt32Dart path = _library.lookupFunction<
+          _CharPtrInstanceInt32Native, _CharPtrInstanceInt32Dart>('nycdesk_record_path');
+      _recordAvailable = available;
+      _recordStart = start;
+      _recordStop = stop;
+      _recordStatus = status;
+      _recordMessage = message;
+      _recordPath = path;
+    } on Object {
+      _recordAvailable = null;
+      _recordStart = null;
+      _recordStop = null;
+      _recordStatus = null;
+      _recordMessage = null;
+      _recordPath = null;
     }
     // v1.30 扬声器 loopback（PR-2，NYCD-433）：**单独一组 try**（同一条教训）。
     // _ex 缺符号 = 老 DLL：绑定只显示麦克风设备，不显示「听扬声器」入口。
@@ -2690,6 +2795,77 @@ class NycdeskFfi {
   }
 
   String unlockMessage(Pointer<Void> instance) => _readString(_unlockMessage, instance);
+
+  /// 本 DLL 是否有录像导出（v1.37）。false = 界面不显示录制入口。
+  bool get supportsRecording =>
+      _recordAvailable != null &&
+      _recordStart != null &&
+      _recordStop != null &&
+      _recordStatus != null &&
+      _recordMessage != null &&
+      _recordPath != null;
+
+  int recordAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _recordAvailable;
+    return bind == null ? 0 : bind(instance);
+  }
+
+  /// 开始录制（只入队）。[directory] 为空或 kind 非法 → INVALID_ARGUMENT；
+  /// 该路已在录/封装中 → BUSY；目录建不了 → IO。0 = 已入队。
+  int recordStart(Pointer<Void> instance, {required int kind, required String directory}) {
+    final _RecordStartDart? bind = _recordStart;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> dir = directory.toNativeUtf8(allocator: arena);
+      return bind(instance, kind, dir);
+    });
+  }
+
+  /// 停止录制（只入队；封装结果经事件 22 回来）。
+  int recordStop(Pointer<Void> instance, int kind) {
+    final _Int32InstanceInt32Dart? bind = _recordStop;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, kind);
+  }
+
+  RecordingStatusSnapshot? recordStatus(Pointer<Void> instance, int kind) {
+    final _RecordStatusDart? bind = _recordStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskRecordingStatus> out = arena<NycdeskRecordingStatus>();
+      out.ref.structSize = sizeOf<NycdeskRecordingStatus>();
+      if (bind(instance, kind, out) != nycdeskOk) {
+        return null;
+      }
+      return RecordingStatusSnapshot(
+        state: out.ref.state,
+        frames: out.ref.frames,
+        bytes: out.ref.bytes,
+        durationMs: out.ref.durationMs,
+      );
+    });
+  }
+
+  String recordMessage(Pointer<Void> instance, int kind) =>
+      _readIndexedString(_recordMessage, instance, kind);
+
+  String recordPath(Pointer<Void> instance, int kind) =>
+      _readIndexedString(_recordPath, instance, kind);
+
+  String _readIndexedString(
+      _CharPtrInstanceInt32Dart? bind, Pointer<Void> instance, int kind) {
+    if (bind == null) {
+      return '';
+    }
+    final Pointer<Utf8> text = bind(instance, kind);
+    return text == nullptr ? '' : text.toDartString();
+  }
 
   /// 摄像头那块**独立**纹理。成功返回正 token；老 DLL 返回 unsupported。
   int cameraTextureCreate(Pointer<Void> instance, {required int width, required int height}) {

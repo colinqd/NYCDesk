@@ -7,10 +7,15 @@
 // 关闭窗口＝`camera_stop`：摄像头是"被看"的场景，关掉窗口却还开着摄像头，
 // 等于用户以为自己已经关了。
 
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
+import '../../native/desktop_native.dart' show RecordingKind;
 import '../session/media_lanes.dart' show CameraStreamParams;
+import '../session/recording_controller.dart';
+import '../theme/desktop_theme.dart' show kDanger;
 
 /// 摄像头会话的状态。`denied` 与 `failed` 必须分开：前者是对面点了拒绝（不用重试），
 /// 后者是本机/链路出错（值得重试一次）。
@@ -200,12 +205,19 @@ class CameraWindow extends StatefulWidget {
   const CameraWindow({
     super.key,
     required this.controller,
+    this.recording,
     this.size = const Size(320, 200),
     this.initialOffset = const Offset(24, 120),
     this.onClose,
   });
 
   final CameraController controller;
+
+  /// 录像控制器（v1.37，NYCD-500）。null = 本版本没有录像通道，标题行不出现录制按钮。
+  /// 按钮只在「摄像头在推流 + 真的有画面（纹理 id>0）」时出现；Linux 主控端没有摄像头
+  /// 画面通道（网关不是 [CameraTextureSource]），按钮自然隐藏。
+  final RecordingController? recording;
+
   final Size size;
 
   /// 关窗动作。null = 直接停流（独立使用小窗时的默认）。
@@ -237,7 +249,9 @@ class _CameraWindowState extends State<CameraWindow> {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: widget.recording == null
+          ? widget.controller
+          : Listenable.merge(<Listenable>[widget.controller, widget.recording!]),
       builder: (BuildContext context, Widget? _) {
         final CameraController controller = widget.controller;
         if (!controller.visible) {
@@ -277,6 +291,9 @@ class _CameraWindowState extends State<CameraWindow> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          if (widget.recording != null &&
+                              controller.state == CameraState.on)
+                            _buildRecordButton(theme, controller, widget.recording!),
                           IconButton(
                             key: const Key('cameraWindowClose'),
                             icon: const Icon(Icons.close, size: 18),
@@ -292,6 +309,45 @@ class _CameraWindowState extends State<CameraWindow> {
               ),
             ),
           ),
+        );
+      },
+    );
+  }
+
+  /// 录制按钮：只有「state=on + 真有画面（纹理 id>0）+ 通道支持」才出现。
+  /// 录制中 = 红色停止方块，再点停止；封装中图标恢复原样并禁用。
+  Widget _buildRecordButton(
+    ThemeData theme,
+    CameraController controller,
+    RecordingController recording,
+  ) {
+    final CameraGateway gateway = controller.gateway;
+    if (gateway is! CameraTextureSource || !recording.supported) {
+      return const SizedBox.shrink();
+    }
+    return ValueListenableBuilder<int?>(
+      valueListenable: (gateway as CameraTextureSource).textureId,
+      builder: (BuildContext context, int? textureId, Widget? _) {
+        if (textureId == null || textureId <= 0) {
+          return const SizedBox.shrink();
+        }
+        final RecordingView view = recording.viewOf(RecordingKind.camera);
+        final bool active = view.isActive;
+        final bool canPress = recording.canToggle(RecordingKind.camera);
+        return IconButton(
+          key: const Key('cameraWindowRecord'),
+          icon: Icon(
+            active ? Icons.stop : Icons.fiber_manual_record,
+            size: 18,
+            color: active
+                ? kDanger
+                : canPress
+                    ? theme.colorScheme.onSurfaceVariant
+                    : theme.colorScheme.onSurface.withValues(alpha: 0.38),
+          ),
+          tooltip: recording.actionLabel(RecordingKind.camera),
+          onPressed:
+              canPress ? () => unawaited(recording.toggle(RecordingKind.camera)) : null,
         );
       },
     );
