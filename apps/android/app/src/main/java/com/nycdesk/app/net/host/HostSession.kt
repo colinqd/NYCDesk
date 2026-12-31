@@ -153,7 +153,7 @@ class HostSession(
         if (normalizedCode.isEmpty()) {
             throw HostSessionException(
                 if (config.pairCode.isBlank()) HostTexts.PAIR_CODE_REQUIRED
-                else "配对码格式不对：${config.pairCode}（需要 6 或 8 位 A-Z/0-9）",
+                else "配对码格式不对（需 6 或 8 位字母数字）",
             )
         }
     }

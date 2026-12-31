@@ -537,13 +537,10 @@ internal fun MainActivity.buildControlledPage(): View {
         onDelete = ::deleteSelectedServer,
     )
     controlledSignalingGroup.addView(controlledServerDropdown, ui.matchWrap())
-    controlledRegistrationLine = ui.hint("注册状态：未开始").apply {
+    controlledRegistrationLine = ui.hint("未注册").apply {
         setTextIsSelectable(true)
     }
     controlledSignalingGroup.addView(controlledRegistrationLine)
-    controlledSignalingGroup.addView(
-        ui.hint("没选中任何一台时只有直连可用；监听起来之后才会注册，断开即撤掉。"),
-    )
     modeCard.body.addView(controlledSignalingGroup)
 
     // 「主控端（桌面或另一台手机）用『直连』填这台手机的地址、端口与配对码」删掉：
@@ -569,9 +566,7 @@ internal fun MainActivity.buildControlledPage(): View {
         setText(HostPairCode.generate())
         addTextChangedListener(AfterTextChanged { renderControlled() })
     }
-    listenCard.body.addView(
-        ui.hint("配对码只在这台手机上显示，主控端要用它认证；断开后重新开始会换一个新码。"),
-    )
+    listenCard.body.addView(ui.hint("主控端连接时需输入此码"))
     controlledStartButton = ui.button(HostTexts.BUTTON_START, Ui.Kind.PRIMARY) {
         onControlledPrimary()
     }
@@ -607,13 +602,13 @@ internal fun MainActivity.buildControlledPage(): View {
     netCard.body.addView(netSection)
     col.addView(netCard.root, ui.cardParams())
 
-    val logCard = ui.card("连接日志", "只在本机内存里")
+    val logCard = ui.card("连接日志")
     val logBox = ui.logBox("最近记录")
     logBox.addHeaderAction(LogBoxActions.VIEW_ALL_TEXT) { showLogPage() }
     logBox.addHeaderAction(LogBoxActions.CLEAR_TEXT) { clearConnectLog() }
     logBoxes.add(logBox)
     logCard.body.addView(logBox.view)
-    logCard.body.addView(ui.hint(LogBoxActions.CLEAR_NOTE))
+    logCard.body.addView(ui.hint("日志只存本机内存，不上传"))
     col.addView(logCard.root, ui.cardParams())
     return scroll
 }
@@ -747,9 +742,7 @@ internal fun MainActivity.renderControlled() {
     if (!locked && controlledPairCodeInput.text.isNullOrBlank()) {
         controlledPairCodeInput.setText(HostPairCode.generate())
     }
-    controlledFingerprint.text = snapshot.fingerprintHex.ifEmpty {
-        "读取中…（首次启动会生成一张自签证书）"
-    }
+    controlledFingerprint.text = snapshot.fingerprintHex.ifEmpty { "读取中…" }
 
     // 红绿灯：灰=未监听、黄=监听等待（含等系统授权）、绿=已连接、红=失败或正在收尾。
     // 用起来只有一处赋值，判据只有这一份 —— 灯的更新时间与按钮在同一次 renderControlled 里，
@@ -781,7 +774,7 @@ internal fun MainActivity.renderControlled() {
         controlledMode == ConnectScreen.Mode.DIRECT -> snapshot.failure
         snapshot.state == HostUiController.State.IDLE -> signalingStartBlock(snapshot)
         else -> (hostRegistrationState as? HostRegistration.State.Refused)?.let {
-            "注册被拒（${it.code}）：${it.reason}"
+            "注册失败：${it.reason}"
         } ?: snapshot.failure
     }
     controlledNotice.text = reason ?: ""
@@ -803,7 +796,7 @@ internal fun MainActivity.renderControlled() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            append("通知权限未开：断开入口只在 App 内可见（通知栏没有「点按断开」）。")
+            append("通知权限未开，无法从通知栏断开")
         }
     }.trim()
     controlledSessionHint.visibility =
@@ -821,8 +814,8 @@ internal fun MainActivity.renderControlled() {
 internal fun MainActivity.signalingStartBlock(snapshot: HostUiController.Snapshot): String? {
     if (controlledMode != ConnectScreen.Mode.SIGNALING) return null
     val server = serverBook.selectedServer()
-    if (server == null) return "先在下面的「信令服务器」下拉里选一台（或点「添加」）"
-    if (server.pin.isNullOrBlank()) return "这台服务器还没有 pin：先核对并保存它的证书指纹"
+    if (server == null) return "请先选择信令服务器"
+    if (server.pin.isNullOrBlank()) return "请先核对并保存服务器证书指纹"
     if (snapshot.state == HostUiController.State.IDLE) {
         return HostUiController.startBlock(
             controlledPairCodeInput.text?.toString().orEmpty(),
@@ -872,15 +865,9 @@ internal fun MainActivity.syncHostRegistration(snapshot: HostUiController.Snapsh
 }
 
 internal fun MainActivity.hostRegistrationText(): String = when (val state = hostRegistrationState) {
-    is HostRegistration.State.Idle ->
-        if (controlledMode == ConnectScreen.Mode.SIGNALING) {
-            "注册状态：未开始（点「允许被控」并等监听起来后自动注册）"
-        } else {
-            "注册状态：未开始"
-        }
-    is HostRegistration.State.Stopped -> "注册状态：已停止"
-    is HostRegistration.State.Connecting ->
-        "注册中：${state.server}（第 ${state.attempt} 次）"
+    is HostRegistration.State.Idle -> "未注册"
+    is HostRegistration.State.Stopped -> "已停止"
+    is HostRegistration.State.Connecting -> "注册中…"
     is HostRegistration.State.Online -> buildString {
         append("已注册：").append(state.server)
         append("\n配对码：").append(state.pairCode)
@@ -890,9 +877,8 @@ internal fun MainActivity.hostRegistrationText(): String = when (val state = hos
         state.note?.let { append("\n").append(it) }
     }
     is HostRegistration.State.Reconnecting ->
-        "重连中（第 ${state.attempt} 次，${state.retryInMs}ms 后重试）：${state.reason}"
-    is HostRegistration.State.Refused ->
-        "注册被拒（${state.code}）：${state.reason}"
+        "重连中（第 ${state.attempt} 次）：${state.reason}"
+    is HostRegistration.State.Refused -> "注册失败"
 }
 
 /** 三态按钮的色调：未监听=主色（蓝）、等待中=危险（红）、有连接=成功（绿）。 */

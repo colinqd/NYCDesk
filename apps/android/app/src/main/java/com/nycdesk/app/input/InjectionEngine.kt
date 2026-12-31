@@ -307,7 +307,7 @@ class InjectionEngine(
         const val WHEEL_NOTCH = 120
 
         /** 直接显示给用户的一句话（InputSink.notReadyReason 的口径）。 */
-        const val NOT_READY_REASON = "无障碍服务未开启，去设置里打开 NYCDesk 输入"
+        const val NOT_READY_REASON = "无障碍服务未开启，请到系统设置开启"
 
         /** [android.accessibilityservice.GestureDescription.getMaxGestureDuration] 是 60s。 */
         const val MAX_GESTURE_MS = 60_000L
