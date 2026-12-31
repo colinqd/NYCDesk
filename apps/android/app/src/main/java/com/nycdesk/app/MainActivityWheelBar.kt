@@ -71,7 +71,6 @@ internal fun MainActivity.applyWheelBarVisibility() {
             bar.visibility = View.VISIBLE
             placeWheelBar()
         } else {
-            bar.stopInertia()
             bar.visibility = View.GONE
         }
     }
