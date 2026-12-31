@@ -50,6 +50,8 @@
 #include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/p2p_wiring.hpp"
 #include "nycdesk/session/receive_budget.hpp"
+#include "nycdesk/session/recording_control.hpp"
+#include "nycdesk/common/clock.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/transport/tls.hpp"
 #include "nycdesk/signaling/punch_source.hpp"
@@ -64,7 +66,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.36.0";
+constexpr char kVersionString[] = "1.37.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -366,6 +368,13 @@ struct State {
   std::string unlock_ack_message;
   std::array<std::uint8_t, 12> unlock_ack_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 
+  // v1.37 桌面端录像（NYCD-499）：两路录制器（桌面 stream 0 / 摄像头 stream 1）。常驻会话才挂；
+  // 快照/message/path 直接读录制器（单一真相），这里只保留事件 payload 的固定缓冲。
+  std::shared_ptr<nycdesk::session::RecordingControl> recording_control{nullptr};
+  std::array<std::array<std::uint8_t, 8>, 2> recording_state_payload{
+      {std::array<std::uint8_t, 8>{{0, 0, 0, 0, 0, 0, 0, 0}},
+       std::array<std::uint8_t, 8>{{0, 0, 0, 0, 0, 0, 0, 0}}}};
+
   // v1.21 信令诊断（NYCD-178）：这次会话经没经服务器、服务端 pin 校验过没有、
   // lookup 用了多久、最终走的通道。写方是会话线程（解析完一次写一次），读方是 UI 线程。
   NycdeskSignalingInfo signaling_info{};
@@ -443,6 +452,16 @@ void ResetUnlockRequestStateLocked(State* state) {
   state->unlock_ack_pending = 0;
   state->unlock_ack_message.clear();
   state->unlock_ack_payload.fill(0);
+}
+
+// 录制事件 payload（8 字节小端：int32 kind、int32 state）。持 state->mutex 调用。
+void SetRecordingPayloadLocked(State* state, int32_t kind, int32_t value) {
+  const std::size_t slot = kind == NYCDESK_RECORD_KIND_CAMERA ? 1u : 0u;
+  const int32_t kind_value = kind;
+  const int32_t state_value = value;
+  std::memcpy(state->recording_state_payload[slot].data(), &kind_value, sizeof(kind_value));
+  std::memcpy(state->recording_state_payload[slot].data() + sizeof(kind_value), &state_value,
+              sizeof(state_value));
 }
 
 // UnlockError 的数值必须与公开 ABI 的 NYCDESK_UNLOCK_ERR_* 一一对应（FFI 直接 cast）。
@@ -697,6 +716,8 @@ void ReleaseInput(State* state) noexcept {
 }
 
 void FinishSession(const std::shared_ptr<State>& state) noexcept {
+  std::shared_ptr<nycdesk::session::RecordingControl> recording_control;
+  bool had_recording = false;
   {
     std::lock_guard<std::mutex> lock(state->mutex);
     state->session_finished = true;
@@ -708,9 +729,28 @@ void FinishSession(const std::shared_ptr<State>& state) noexcept {
       state->unlock->Reset();
     }
     ResetUnlockRequestStateLocked(state.get());
+    // v1.37 桌面端录像：断开/会话结束把两路录制器摘掉（状态回 idle，path/message 清空），
+    // 旧录制器的析构在锁外收尾（RunVideoClient 退出前已 Shutdown，通常已无写线程在跑）。
+    if (state->recording_control != nullptr) {
+      recording_control = std::move(state->recording_control);
+      // 新会话/断开重置按契约发全零 payload（idle）；真实值读快照（已回到全零）。
+      state->recording_state_payload[0].fill(0);
+      state->recording_state_payload[1].fill(0);
+      had_recording = true;
+    }
     // 这里**不**清「已建立」：成功跑完的会话要留下「这次握手真的成了」这条结果，
     // 否则一次性会话（RunClient 返回 Ok 即收尾）在壳读到之前就把值抹掉了。
     // 失败由 SetError 清零，显式断开由 nycdesk_disconnect 清零，新会话开始时也清零。
+  }
+  recording_control.reset();
+  if (had_recording) {
+    // 回调里的 weak_ptr<RecordingControl> 在 reset 后已失效，不会再改写这里的 payload；
+    // 用局部全零缓冲发两条重置事件（kind=0/1 均 idle），不受旧录制器收尾事件影响。
+    const std::array<std::uint8_t, 8> reset_payload{};
+    EmitEvent(state, NYCDESK_EVENT_RECORDING_STATE, reset_payload.data(),
+              static_cast<std::uint32_t>(reset_payload.size()));
+    EmitEvent(state, NYCDESK_EVENT_RECORDING_STATE, reset_payload.data(),
+              static_cast<std::uint32_t>(reset_payload.size()));
   }
   state->session_done.notify_all();
 }
@@ -860,6 +900,10 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     std::shared_ptr<nycdesk::session::UnlockClient> unlock_control =
         std::make_shared<nycdesk::session::UnlockClient>();
     config.unlock_control = unlock_control;
+    // v1.37 桌面端录像：两路录制器（桌面/摄像头压缩帧旁路），初始 idle。
+    std::shared_ptr<nycdesk::session::RecordingControl> recording_control =
+        std::make_shared<nycdesk::session::RecordingControl>();
+    config.recording_control = recording_control;
     {
       std::lock_guard<std::mutex> lock(state->mutex);
       if (state->audio_playback == nullptr) {
@@ -921,6 +965,10 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     state->unlock = std::move(unlock_control);
     // 新一轮会话：上一轮的解锁结论/seq 不能残留（新会话 seq 从 1 重新数）。
     ResetUnlockRequestStateLocked(state.get());
+    state->recording_control = std::move(recording_control);
+    // 新会话重置按契约发全零 payload（idle）；两路各一条事件（见下面的 EmitEvent）。
+    state->recording_state_payload[0].fill(0);
+    state->recording_state_payload[1].fill(0);
   } else {
     // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -937,6 +985,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     ResetUnlockServiceStateLocked(state.get());
     state->unlock.reset();
     ResetUnlockRequestStateLocked(state.get());
+    state->recording_control.reset();
     state->selected_display = 0;
   }
   if (persistent) {
@@ -951,6 +1000,51 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 远程解锁的 seq 水位同样随新会话清零（全零 = 新会话，控制器据此重置次数与锁态）。
     EmitEvent(state, NYCDESK_EVENT_UNLOCK_STATE, state->unlock_ack_payload.data(),
               static_cast<std::uint32_t>(state->unlock_ack_payload.size()));
+    // v1.37 桌面端录像：把两路录制器接到事件出口（状态转换 → RECORDING_STATE），
+    // 并发一条新会话重置事件（kind=0/1，state=idle）。
+    {
+      std::shared_ptr<nycdesk::session::RecordingControl> recording;
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        recording = state->recording_control;
+      }
+      if (recording != nullptr) {
+        const std::weak_ptr<State> weak_owner = state;
+        const std::weak_ptr<nycdesk::session::RecordingControl> weak_control = recording;
+        for (int32_t kind = 0; kind < 2; ++kind) {
+          const std::shared_ptr<nycdesk::media::H264Recorder> recorder = recording->recorder(kind);
+          if (recorder == nullptr) {
+            continue;
+          }
+          recorder->SetStateCallback(
+              [weak_owner, weak_control, kind](nycdesk::media::RecordingState recording_state) {
+                const std::shared_ptr<State> owner = weak_owner.lock();
+                const std::shared_ptr<nycdesk::session::RecordingControl> control =
+                    weak_control.lock();
+                if (!owner || !control) {
+                  return;
+                }
+                {
+                  std::lock_guard<std::mutex> lock(owner->mutex);
+                  if (owner->recording_control != control) {
+                    return;  // 旧会话/已断开：不许把重置后的状态改回去
+                  }
+                  SetRecordingPayloadLocked(owner.get(), kind,
+                                            static_cast<int32_t>(recording_state));
+                }
+                const std::size_t slot = kind == NYCDESK_RECORD_KIND_CAMERA ? 1u : 0u;
+                EmitEvent(owner, NYCDESK_EVENT_RECORDING_STATE,
+                          owner->recording_state_payload[slot].data(),
+                          static_cast<std::uint32_t>(owner->recording_state_payload[slot].size()));
+              });
+        }
+      }
+    }
+    const std::array<std::uint8_t, 8> reset_payload{};
+    EmitEvent(state, NYCDESK_EVENT_RECORDING_STATE, reset_payload.data(),
+              static_cast<std::uint32_t>(reset_payload.size()));
+    EmitEvent(state, NYCDESK_EVENT_RECORDING_STATE, reset_payload.data(),
+              static_cast<std::uint32_t>(reset_payload.size()));
   }
   if (code != nullptr) {
     config.srp_code = code;
@@ -3153,6 +3247,22 @@ std::shared_ptr<nycdesk::session::ClipboardBridge> ClipboardBridgeOf(
   return state->clipboard;
 }
 
+std::shared_ptr<nycdesk::session::RecordingControl> RecordingControlOf(
+    const std::shared_ptr<State>& state) {
+  std::lock_guard<std::mutex> lock(state->mutex);
+  return state->recording_control;
+}
+
+std::shared_ptr<nycdesk::media::H264Recorder> RecordingRecorderOf(
+    const std::shared_ptr<State>& state, int32_t kind) {
+  if (kind != NYCDESK_RECORD_KIND_SCREEN && kind != NYCDESK_RECORD_KIND_CAMERA) {
+    return nullptr;
+  }
+  const std::shared_ptr<nycdesk::session::RecordingControl> control =
+      RecordingControlOf(state);
+  return control == nullptr ? nullptr : control->recorder(kind);
+}
+
 }  // namespace
 
 extern "C" {
@@ -4591,5 +4701,172 @@ const char* nycdesk_file_op_json(NycdeskInstance* instance) {
   return TransferString(instance->state, instance->state->file_op_json);
 }
 
+// ---------------------------------------------------------------------------
+// v1.37 桌面端录像入口（NYCD-499）
+// ---------------------------------------------------------------------------
+//
+// 这一组只做搬运：起停直接调录制器（状态机线程安全，写盘在录制器自己的写线程），
+// 快照/message/path 从录制器读 —— 与 camera 同一条纪律：本层不自己推断状态。
+
+int32_t nycdesk_record_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return (state->recording_control != nullptr && state->session_running.load()) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_record_start(NycdeskInstance* instance, int32_t kind, const char* directory) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (kind != NYCDESK_RECORD_KIND_SCREEN && kind != NYCDESK_RECORD_KIND_CAMERA) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  if (directory == nullptr || directory[0] == '\0') {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::media::H264Recorder> recorder;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (state->recording_control == nullptr || !state->session_running.load()) {
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有录像通道（需要常驻会话在运行）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      recorder = state->recording_control->recorder(kind);
+    }
+    if (recorder == nullptr) {
+      return NYCDESK_ERR_UNSUPPORTED;
+    }
+    const std::uint64_t epoch_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    // now_ms 必须与 RunVideoClient 的 NowMs(clock) 同源（MonotonicUs()/1000 = SteadyClock 口径），
+    // 否则关键帧重试/超时判据会拿两个不同原点的毫秒相减。
+    const nycdesk::Status status =
+        recorder->Start(std::string(directory), epoch_ms, nycdesk::MonotonicUs() / 1000u);
+    if (IsOk(status)) {
+      return NYCDESK_OK;
+    }
+    if (status == nycdesk::Status::InvalidArgument) {
+      return NYCDESK_ERR_INVALID_ARGUMENT;
+    }
+    if (status == nycdesk::Status::Busy) {
+      return NYCDESK_ERR_BUSY;
+    }
+    if (status == nycdesk::Status::AlreadyExists) {
+      return NYCDESK_ERR_ALREADY_EXISTS;
+    }
+    return NYCDESK_ERR_IO;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_record_stop(NycdeskInstance* instance, int32_t kind) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (kind != NYCDESK_RECORD_KIND_SCREEN && kind != NYCDESK_RECORD_KIND_CAMERA) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    const std::shared_ptr<nycdesk::media::H264Recorder> recorder =
+        RecordingRecorderOf(state, kind);
+    if (recorder == nullptr) {
+      return NYCDESK_ERR_UNSUPPORTED;
+    }
+    (void)recorder->Stop(nycdesk::MonotonicUs());
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_record_status(NycdeskInstance* instance, int32_t kind,
+                              NycdeskRecordingStatus* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  if (kind != NYCDESK_RECORD_KIND_SCREEN && kind != NYCDESK_RECORD_KIND_CAMERA) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kMinimumSize =
+      offsetof(NycdeskRecordingStatus, state) + sizeof(std::int32_t);
+  if (reported < kMinimumSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    nycdesk::media::RecordingSnapshot snapshot{};
+    const std::shared_ptr<nycdesk::media::H264Recorder> recorder =
+        RecordingRecorderOf(state, kind);
+    if (recorder != nullptr) {
+      snapshot = recorder->Snapshot();
+    }
+    out->state = static_cast<int32_t>(snapshot.state);
+    if (reported >= offsetof(NycdeskRecordingStatus, frames) + sizeof(std::uint64_t)) {
+      out->frames = snapshot.frames;
+    }
+    if (reported >= offsetof(NycdeskRecordingStatus, bytes) + sizeof(std::uint64_t)) {
+      out->bytes = snapshot.bytes;
+    }
+    if (reported >= offsetof(NycdeskRecordingStatus, duration_ms) + sizeof(std::uint64_t)) {
+      out->duration_ms = snapshot.duration_ms;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+const char* nycdesk_record_message(NycdeskInstance* instance, int32_t kind) {
+  if (instance == nullptr) {
+    return "";
+  }
+  if (kind != NYCDESK_RECORD_KIND_SCREEN && kind != NYCDESK_RECORD_KIND_CAMERA) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    const std::shared_ptr<nycdesk::media::H264Recorder> recorder =
+        RecordingRecorderOf(state, kind);
+    thread_local std::string buffer;
+    buffer = recorder != nullptr ? recorder->message() : std::string();
+    return buffer.c_str();
+  } catch (...) {
+    return "";
+  }
+}
+
+const char* nycdesk_record_path(NycdeskInstance* instance, int32_t kind) {
+  if (instance == nullptr) {
+    return "";
+  }
+  if (kind != NYCDESK_RECORD_KIND_SCREEN && kind != NYCDESK_RECORD_KIND_CAMERA) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    const std::shared_ptr<nycdesk::media::H264Recorder> recorder =
+        RecordingRecorderOf(state, kind);
+    thread_local std::string buffer;
+    buffer = recorder != nullptr ? recorder->path() : std::string();
+    return buffer.c_str();
+  } catch (...) {
+    return "";
+  }
+}
 
 }  // extern "C"

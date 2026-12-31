@@ -302,6 +302,36 @@ schema_rev 14 起就有，宿主（`host_runner.cpp` 的 `SetUnlockServiceHandle
 * 契约细节见 `docs/desktop-ffi-v1.md` §3.17 与 `docs/contracts.md` ①；FFI v1.36 / ABI
   `0x00010024` / 事件 21 / 120 个导出。
 
+## 5.10 桌面端录像（NYCD-499，无协议变更）
+
+主控端把远程桌面画面（stream 0）与摄像头播放画面（stream 1）在**解码前**旁路压缩帧，写成
+单轨 H.264 MP4（不重编码、不含音频；不改协议、不改被控端）。旁路点在 `client_runner.cpp`
+的 `TakeFrame(kDirectionHostToClient)` 循环里（进解码器之前）：完整 Annex-B + keyframe 位 +
+stream_id 都在手上，与 Android `VideoFrameAssembler.CompleteFrame` 同构。
+
+* **两路独立录制器**（`common/media/h264_recorder.{hpp,cpp}`，`session/recording_control.hpp`
+  持有两路）：状态机 idle / waiting_keyframe / recording / finalizing / failed；有界队列 90 帧
+  + 写线程；首帧必须是 wire keyframe 位 + 真实 IDR NAL；等关键帧每 500ms 发
+  `keyframe_request(Recovery, frame_id=0, stream_id)`，5s 超时 → failed
+  「未等到关键帧：请确认画面正在推流」；队列溢出/写入失败删 `.part` 并报中文原因；
+  stop 幂等、停止即封装；录中分辨率/参数集变化保留已录部分并停（idle + message
+  「分辨率已变化，已停止，请重新开始」）；摄像头进入 Stopped/Denied/Error 或离开 Streaming
+  时兜底收尾（Starting 不误停），会话结束两路 Shutdown 并有界等待写线程。
+* **MP4 封装**（`common/media/mp4_muxer.{hpp,cpp}`）：自写单轨 muxer（仅标准库），
+  `ftyp` + `mdat`（流式写、Finish 回填大小）+ `moov`（mvhd/trak/tkhd/mdia/mdhd/hdlr/minf/
+  vmhd/dinf/dref/stbl：stsd avc1+avcC、stts、stss、stsc、stsz、stco/co64）；样本为 4 字节
+  大端长度前缀 AVCC（SPS/PPS 剥进 avcC）；宽高来自 SPS 解析（含 frame_cropping）；时间轴用
+  本端单调时钟（timescale 1000、严格递增 ≥1ms/帧）；Finish 自校验（首样本 IDR、stss[0]=1、
+  样本数一致、PTS 递增、时长>0、顶层盒子链完整）后 `.part` 不覆盖 rename 为
+  `NYCDesk-{screen,camera}-<epochMs>.mp4`；失败删除 `.part`。
+* **FFI v1.37 / ABI `0x00010025` / 事件 22 `NYCDESK_EVENT_RECORDING_STATE` / 6 个导出**：
+  `nycdesk_record_available/start/stop/status/message/path` + `NycdeskRecordingStatus`
+  （`struct_size` 前缀；字段 `state` / `uint64_t frames` / `uint64_t bytes` / `uint64_t
+  duration_ms`）。新会话/断开重置两路为 idle、path/message 清空并发全零事件 22；真实值一律读
+  快照。契约细节见 `docs/desktop-ffi-v1.md` §3.18 与 `docs/contracts.md` ①（共 126 个导出）。
+* **边界**：Linux 只做远程桌面录像（Linux 无摄像头画面通道，摄像头按钮由 UI 按「有画面」隐藏；
+  native 的 kind=1 录制器两端同码且已测）。落盘目录由调用方传入（默认 `~/Videos/NYCDesk`）。
+
 ## 6. 视频画质的可观测面
 
 从 `schema_rev 21`（历史引入）起 `session.stats` 追加了脏块指标（`dirty_block_count`、`dirty_area_ratio`、

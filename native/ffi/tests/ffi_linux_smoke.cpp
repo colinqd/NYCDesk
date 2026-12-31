@@ -55,7 +55,50 @@ TEST(ffi_linux_abi_matches_header) {
   // 实现与头文件一致，两边一起忘了升的时候它照样绿；而字面量是第二个独立的说法，
   // 升 ABI 漏改测试就在这里红。2026-11-29 那次（v1.13）正是漏在只有 MSVC 会编译的
   // 那份 smoke 里，Linux 侧没有第二处能发现它。
-  CHECK(std::strcmp(nycdesk_version(), "1.36.0") == 0);
+  CHECK(std::strcmp(nycdesk_version(), "1.37.0") == 0);
+}
+
+// v1.37 桌面端录像（NYCD-499）：符号必须导出，无会话边界语义与 Windows 侧一致。
+TEST(ffi_linux_record_boundary_without_session) {
+  Instance instance;
+  CHECK(instance.get() != nullptr);
+  CHECK_EQ(nycdesk_record_available(instance.get()), 0);
+  CHECK_EQ(nycdesk_record_available(nullptr), 0);
+  CHECK_EQ(nycdesk_record_start(instance.get(), NYCDESK_RECORD_KIND_SCREEN, "x"),
+           NYCDESK_ERR_UNSUPPORTED);
+  CHECK_EQ(nycdesk_record_start(instance.get(), 2, "x"), NYCDESK_ERR_INVALID_ARGUMENT);
+  CHECK_EQ(nycdesk_record_start(instance.get(), NYCDESK_RECORD_KIND_SCREEN, ""),
+           NYCDESK_ERR_INVALID_ARGUMENT);
+  CHECK_EQ(nycdesk_record_start(instance.get(), NYCDESK_RECORD_KIND_SCREEN, nullptr),
+           NYCDESK_ERR_INVALID_ARGUMENT);
+  CHECK_EQ(nycdesk_record_start(nullptr, NYCDESK_RECORD_KIND_SCREEN, "x"),
+           NYCDESK_ERR_NO_INSTANCE);
+  CHECK_EQ(nycdesk_record_stop(instance.get(), NYCDESK_RECORD_KIND_SCREEN),
+           NYCDESK_ERR_UNSUPPORTED);
+  CHECK_EQ(nycdesk_record_stop(instance.get(), -1), NYCDESK_ERR_INVALID_ARGUMENT);
+  CHECK_EQ(nycdesk_record_stop(nullptr, 0), NYCDESK_ERR_NO_INSTANCE);
+
+  NycdeskRecordingStatus status{};
+  status.struct_size = sizeof(status);
+  status.state = 99;
+  status.frames = 5;
+  CHECK_EQ(nycdesk_record_status(instance.get(), NYCDESK_RECORD_KIND_SCREEN, &status),
+           NYCDESK_OK);
+  CHECK_EQ(status.state, NYCDESK_RECORD_STATE_IDLE);
+  CHECK_EQ(status.frames, 0u);
+  CHECK_EQ(status.bytes, 0u);
+  CHECK_EQ(status.duration_ms, 0u);
+  CHECK_EQ(nycdesk_record_status(instance.get(), 7, &status), NYCDESK_ERR_INVALID_ARGUMENT);
+  CHECK_EQ(nycdesk_record_status(instance.get(), NYCDESK_RECORD_KIND_SCREEN, nullptr),
+           NYCDESK_ERR_INVALID_ARGUMENT);
+  NycdeskRecordingStatus stale{};
+  stale.struct_size = 4;
+  CHECK_EQ(nycdesk_record_status(instance.get(), NYCDESK_RECORD_KIND_SCREEN, &stale),
+           NYCDESK_ERR_INVALID_ARGUMENT);
+  const char* message = nycdesk_record_message(instance.get(), NYCDESK_RECORD_KIND_SCREEN);
+  const char* path = nycdesk_record_path(instance.get(), NYCDESK_RECORD_KIND_CAMERA);
+  CHECK(message != nullptr && message[0] == '\0');
+  CHECK(path != nullptr && path[0] == '\0');
 }
 
 // NYCD-87：Status → FFI 错误码必须全覆盖，且新加的两种失败各占一个独立码。

@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 36
+#define NYCDESK_FFI_VERSION_MINOR 37
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -99,8 +99,12 @@ extern "C" {
    v1.36：远程解锁（schema_rev 14，NYCD-471）。协议（unlock / unlock_ack）与宿主执行端
    早就有，缺的是桌面主控端入口。新增 §3.17 的 nycdesk_unlock_* 一组导出、NycdeskUnlockState
    快照与 NYCDESK_EVENT_UNLOCK_STATE 事件；口令只以 UTF-8 字节 + 显式长度进入 FFI，
-   非 TLS 会话 fail-closed，老导出与老事件一个都没动。 */
-#define NYCDESK_FFI_ABI 0x00010024
+   非 TLS 会话 fail-closed，老导出与老事件一个都没动。
+   v1.37：桌面端录像（NYCD-499）。主控端把远程桌面画面（stream 0）与摄像头播放画面
+   （stream 1）在解码前旁路压缩帧写成 MP4（不重编码、不含音频）。新增 §3.18 的
+   nycdesk_record_* 6 个导出、NycdeskRecordingStatus 快照与 NYCDESK_EVENT_RECORDING_STATE
+   事件；老导出与老事件一个都没动。 */
+#define NYCDESK_FFI_ABI 0x00010025
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -1143,6 +1147,68 @@ NYCDESK_FFI_API int32_t nycdesk_unlock_status(NycdeskInstance* instance,
 /* 最近一次 ack 或本地错误说明（空串 = 没有说明）。线程私有副本，下次同线程调用或
    destroy 后失效；只含 ack 的 message 或本地错误说明，绝不拼接口令。 */
 NYCDESK_FFI_API const char* nycdesk_unlock_message(NycdeskInstance* instance);
+
+/* ------------------------------------------------------------------------- */
+/* §3.18 桌面端录像（v1.37 / NYCD-499）                                         */
+/* ------------------------------------------------------------------------- */
+/* 主控端把**收到的**远程桌面画面（kind=0，协议 stream 0）与摄像头播放画面（kind=1，
+   stream 1）在解码前旁路压缩帧，直接写成单轨 H.264 MP4（不重编码、不含音频）。
+   两路各自独立录制、互不混流；停止即封装（finalizing → idle 或 failed）。
+
+   状态机：0 idle → 1 waiting_keyframe（已入队，等首个「keyframe 位 + 真实 IDR」；
+   每 500ms 重发 keyframe_request(Recovery)，5s 超时 → failed）→ 2 recording →
+   3 finalizing（排空队列、回填 mdat、写 moov、校验、.part→.mp4）→ 0 idle（path 为
+   最终 .mp4 路径）或 4 failed（message 给原因，.part 已删）。
+   录中分辨率/参数集变化：保留已录部分并停（封装成功 → idle，message 提示重新开始）。
+   保存目录由调用方传入（默认 ~/Videos/NYCDesk），文件名 NYCDesk-{screen,camera}-<epochMs>.mp4。 */
+
+/* 录制状态变化（waiting/recording/finalizing/idle/failed 每次转换一条）。
+   payload = 8 字节小端：int32 kind（NYCDESK_RECORD_KIND_*）、int32 state（NYCDESK_RECORD_STATE_*）。
+   真实值一律取 nycdesk_record_status 快照；新会话重置（全零）也走这条（kind=0、1 各一条）。 */
+#define NYCDESK_EVENT_RECORDING_STATE 22
+
+#define NYCDESK_RECORD_KIND_SCREEN 0 /* 远程桌面画面（stream 0） */
+#define NYCDESK_RECORD_KIND_CAMERA 1 /* 摄像头播放画面（stream 1） */
+
+#define NYCDESK_RECORD_STATE_IDLE 0
+#define NYCDESK_RECORD_STATE_WAITING_KEYFRAME 1
+#define NYCDESK_RECORD_STATE_RECORDING 2
+#define NYCDESK_RECORD_STATE_FINALIZING 3
+#define NYCDESK_RECORD_STATE_FAILED 4
+
+/* 录制状态快照。调用方先置 struct_size = sizeof(NycdeskRecordingStatus)；只写
+   struct_size 覆盖到的字段（老调用方传旧 size 时后面的字段不会被碰）。
+   bytes = 已写入的样本载荷累计字节（Annex-B 访问单元原始字节，首帧含参数集）；
+   duration_ms = 首末样本区间（封装完成后为文件时长）。 */
+typedef struct NycdeskRecordingStatus {
+  uint32_t struct_size;
+  int32_t state;        /* NYCDESK_RECORD_STATE_* */
+  uint64_t frames;      /* 已写入文件的视频样本数 */
+  uint64_t bytes;       /* 已写入的样本载荷累计字节数（Annex-B 访问单元原始字节，首帧含参数集） */
+  uint64_t duration_ms; /* 已录时长（毫秒；录制中为首末样本差，封装后为 MP4 时长） */
+} NycdeskRecordingStatus;
+
+/* 录制通道是否可用：常驻会话在跑 + 本构建有录像控制。
+   0 = 界面不显示录像入口（宁可没有入口，也不要一个按下去永远失败的按钮）。 */
+NYCDESK_FFI_API int32_t nycdesk_record_available(NycdeskInstance* instance);
+/* 开始录制（只入队）：kind = NYCDESK_RECORD_KIND_*；directory = 保存目录（UTF-8，空 = 非法）。
+   返回：0 已入队；INVALID_ARGUMENT（kind 非法/目录为空）；UNSUPPORTED（无会话/一次性会话）；
+   BUSY（该路正在 waiting/recording/finalizing）；IO（目录创建失败）。成功后状态经
+   RECORDING_STATE 事件推进（waiting_keyframe → recording 或 failed + message）。 */
+NYCDESK_FFI_API int32_t nycdesk_record_start(NycdeskInstance* instance, int32_t kind,
+                                             const char* directory);
+/* 停止录制（幂等）：idle/failed 时直接返回 0（不产生事件）；waiting_keyframe 时取消并回
+   idle（不产生文件）；recording 时进入 finalizing，封装完成后经事件回报 idle/failed。
+   无会话/没有录制器时返回 UNSUPPORTED。 */
+NYCDESK_FFI_API int32_t nycdesk_record_stop(NycdeskInstance* instance, int32_t kind);
+/* 状态快照：kind 非法返回 INVALID_ARGUMENT；没有会话/没有录制器时返回全零（state=IDLE）。 */
+NYCDESK_FFI_API int32_t nycdesk_record_status(NycdeskInstance* instance, int32_t kind,
+                                              NycdeskRecordingStatus* out);
+/* 最近一次状态说明/失败原因（空串 = 没有说明）。线程私有副本，下次同线程调用或 destroy 后失效。 */
+NYCDESK_FFI_API const char* nycdesk_record_message(NycdeskInstance* instance, int32_t kind);
+/* 最近一次成功保存的最终 .mp4 路径（空串 = 还没有保存成功）。线程私有副本，下次同线程调用或
+   destroy 后失效。 */
+NYCDESK_FFI_API const char* nycdesk_record_path(NycdeskInstance* instance, int32_t kind);
 
 /* ------------------------------------------------------------------------- */
 /* §3.x 剪贴板（v1.27，schema_rev 34 / NYCD-328 阶段二）                       */

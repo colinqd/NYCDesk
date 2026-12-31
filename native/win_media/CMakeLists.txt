@@ -167,6 +167,10 @@ add_library(nycdesk_common STATIC
   # schema_rev 37（NYCD-446）：摄像头遮挡检测（像素判据 + 硬件信号状态机）。host 壳直接调它，
   # 少这行就是 MSVC 上的 LNK2019（common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
   ${NYCDESK_COMMON_DIR}/src/media/camera_occlusion.cpp
+  # 桌面端录像（NYCD-499）：MP4 封装器 + 录制器。FFI 直接链它们，少一行就是 MSVC 上的 LNK2019
+  # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
+  ${NYCDESK_COMMON_DIR}/src/media/mp4_muxer.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/h264_recorder.cpp
   # schema_rev 24：麦克风（NYCD-154）的会话状态机与合成后端。
   ${NYCDESK_COMMON_DIR}/src/session/audio_session.cpp
   ${NYCDESK_COMMON_DIR}/src/media/audio_synthetic.cpp

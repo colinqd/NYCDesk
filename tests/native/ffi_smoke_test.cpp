@@ -165,12 +165,14 @@ int main() {
   //                          （解锁服务，NYCD-469）
   //   v1.36 / schema_rev 14：nycdesk_unlock_* 一组导出 + NycdeskUnlockState +
   //                          NYCDESK_EVENT_UNLOCK_STATE（远程解锁，NYCD-471）
+  //   v1.37 / 无协议变更   ：nycdesk_record_* 6 个导出 + NycdeskRecordingStatus +
+  //                          NYCDESK_EVENT_RECORDING_STATE（桌面端录像，NYCD-499）
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x00010024);
+  CHECK(NYCDESK_FFI_ABI == 0x00010025);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.36.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.37.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：
@@ -337,6 +339,56 @@ int main() {
     // 说明文字在没有状态时是空串，不是野指针。
     const char* message = nycdesk_camera_message(instance);
     CHECK(message != nullptr && message[0] == '\0');
+  }
+
+  // 7d) v1.37 桌面端录像：没有常驻会话时的边界（NYCD-499）。
+  //     available 必须 0（界面不显示入口）；start/stop 明确 UNSUPPORTED；status 全零 + OK；
+  //     kind 越界/空目录是参数错（INVALID_ARGUMENT），与「没有会话」分开。
+  {
+    CHECK(nycdesk_record_available(instance) == 0);
+    CHECK(nycdesk_record_available(nullptr) == 0);
+    CHECK(nycdesk_record_start(instance, NYCDESK_RECORD_KIND_SCREEN, "x") ==
+          NYCDESK_ERR_UNSUPPORTED);
+    CHECK(nycdesk_record_start(instance, NYCDESK_RECORD_KIND_CAMERA, "x") ==
+          NYCDESK_ERR_UNSUPPORTED);
+    CHECK(nycdesk_record_start(instance, 2, "x") == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_record_start(instance, -1, "x") == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_record_start(instance, NYCDESK_RECORD_KIND_SCREEN, "") ==
+          NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_record_start(instance, NYCDESK_RECORD_KIND_SCREEN, nullptr) ==
+          NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_record_start(nullptr, NYCDESK_RECORD_KIND_SCREEN, "x") ==
+          NYCDESK_ERR_NO_INSTANCE);
+    CHECK(nycdesk_record_stop(instance, NYCDESK_RECORD_KIND_SCREEN) == NYCDESK_ERR_UNSUPPORTED);
+    CHECK(nycdesk_record_stop(instance, 9) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_record_stop(nullptr, 0) == NYCDESK_ERR_NO_INSTANCE);
+
+    NycdeskRecordingStatus recording{};
+    recording.state = 99;
+    recording.frames = 7;
+    recording.bytes = 8;
+    recording.duration_ms = 9;
+    recording.struct_size = sizeof(NycdeskRecordingStatus);
+    CHECK(nycdesk_record_status(instance, NYCDESK_RECORD_KIND_SCREEN, &recording) == NYCDESK_OK);
+    CHECK(recording.state == NYCDESK_RECORD_STATE_IDLE);
+    CHECK(recording.frames == 0);
+    CHECK(recording.bytes == 0);
+    CHECK(recording.duration_ms == 0);
+    CHECK(nycdesk_record_status(instance, 2, &recording) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_record_status(instance, NYCDESK_RECORD_KIND_SCREEN, nullptr) ==
+          NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_record_status(nullptr, NYCDESK_RECORD_KIND_SCREEN, &recording) ==
+          NYCDESK_ERR_INVALID_ARGUMENT);
+    NycdeskRecordingStatus tiny{};
+    tiny.struct_size = 4;
+    CHECK(nycdesk_record_status(instance, NYCDESK_RECORD_KIND_SCREEN, &tiny) ==
+          NYCDESK_ERR_INVALID_ARGUMENT);
+    const char* record_message = nycdesk_record_message(instance, NYCDESK_RECORD_KIND_SCREEN);
+    CHECK(record_message != nullptr && record_message[0] == '\0');
+    const char* record_path = nycdesk_record_path(instance, NYCDESK_RECORD_KIND_CAMERA);
+    CHECK(record_path != nullptr && record_path[0] == '\0');
+    CHECK(nycdesk_record_message(instance, 5) != nullptr);
+    CHECK(nycdesk_record_path(instance, 5) != nullptr);
   }
 
   // 7c) v1.30 扬声器 loopback 入口（PR-2 复核 low 7）：符号必须真的导出，参数校验与
