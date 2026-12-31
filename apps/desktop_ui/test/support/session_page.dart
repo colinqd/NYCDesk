@@ -69,6 +69,7 @@ Future<void> pumpSessionShellPage(
   LockScreenChannel? lockScreenChannel,
   UnlockServiceChannel? unlockServiceChannel,
   UnlockChannel? unlockChannel,
+  RecordingChannel? recordingChannel,
   VideoControlChannel? videoChannel,
   int pumps = 1,
   bool openDesktop = true,
@@ -103,6 +104,7 @@ Future<void> pumpSessionShellPage(
       lockScreenChannel: lockScreenChannel,
       unlockServiceChannel: unlockServiceChannel,
       unlockChannel: unlockChannel,
+      recordingChannel: recordingChannel,
       videoChannel: videoChannel,
       reconnecting: reconnecting,
       reconnectAttempt: reconnectAttempt,
@@ -206,6 +208,7 @@ Future<void> pumpSessionUiPage(
   LockScreenChannel? lockScreenChannel,
   UnlockServiceChannel? unlockServiceChannel,
   UnlockChannel? unlockChannel,
+  RecordingChannel? recordingChannel,
   bool visible = true,
   bool openDesktop = false,
   bool enterCapture = false,
@@ -234,6 +237,7 @@ Future<void> pumpSessionUiPage(
     lockScreenChannel: lockScreenChannel,
     unlockServiceChannel: unlockServiceChannel,
     unlockChannel: unlockChannel,
+    recordingChannel: recordingChannel,
     visible: visible,
   );
 }
