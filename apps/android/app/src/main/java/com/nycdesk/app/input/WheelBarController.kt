@@ -65,22 +65,30 @@ class WheelBarController(
         if (hypot(x - downX, y - downY) >= tapSlopPx) moved = true
         accumPx += (y - lastY) * wheelSensitivity
         lastY = y
+        emitAccum()
+    }
+
+    /** 手指抬起：把最后一小段位移（末次 MOVE → UP）也计入；未越过 slop = 轻点（上/下半各一格）。 */
+    fun up(x: Float, y: Float) {
+        if (!active) return
+        active = false
+        accumPx += (y - lastY) * wheelSensitivity
+        lastY = y
+        if (hypot(x - downX, y - downY) >= tapSlopPx) moved = true
+        if (!moved) {
+            val direction = if (downY < barHeightPx / 2f) WheelFeel.NOTCH_UP else WheelFeel.NOTCH_DOWN
+            onWheel?.invoke(WheelFeel.notchDelta(direction))
+            return
+        }
+        emitAccum()
+    }
+
+    private fun emitAccum() {
         if (!moved || wheelStepPx <= 0f) return
         val notches = (accumPx / wheelStepPx).toInt()
         if (notches != 0) {
             accumPx -= notches * wheelStepPx
             onWheel?.invoke(notches * wheelUnit)
-        }
-    }
-
-    /** 手指抬起：未越过 slop = 轻点（上/下半各一格），否则只丢弃不足一格的余量。 */
-    fun up(x: Float, y: Float) {
-        if (!active) return
-        active = false
-        if (hypot(x - downX, y - downY) >= tapSlopPx) moved = true
-        if (!moved) {
-            val direction = if (downY < barHeightPx / 2f) WheelFeel.NOTCH_UP else WheelFeel.NOTCH_DOWN
-            onWheel?.invoke(WheelFeel.notchDelta(direction))
         }
     }
 

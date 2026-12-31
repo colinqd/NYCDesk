@@ -112,6 +112,24 @@ class WheelBarControllerTest {
     }
 
     @Test
+    fun drag_finalLiftPositionCountsTowardNotches() {
+        // 末次 MOVE 停在 239.2px、UP 落在 240px（input swipe 的真实现场）：总位移 240px = 5 格。
+        controller.down(10f, 100f)
+        controller.move(10f, 339.2f)
+        controller.up(10f, 340f)
+
+        assertEquals(5, notches())
+    }
+
+    @Test
+    fun drag_downThenUpWithoutMove_stillEmitsByTotalDistance() {
+        controller.down(10f, 100f)
+        controller.up(10f, 340f)
+
+        assertEquals(5, notches())
+    }
+
+    @Test
     fun tapUpperHalf_emitsPositiveNotch() {
         controller.down(10f, 50f)
         controller.up(10f, 50f)
