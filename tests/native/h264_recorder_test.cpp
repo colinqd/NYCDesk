@@ -504,6 +504,49 @@ TEST(h264_recorder_shutdown_is_bounded_when_writer_blocks) {
   }
 }
 
+TEST(h264_recorder_destroy_after_detached_shutdown_does_not_wait) {
+  ScratchDirectory scratch("nycd499-destroy");
+  CHECK(scratch.ok);
+  if (!scratch.ok) {
+    return;
+  }
+  auto state = std::make_shared<FakeWriterState>();
+  state->block_writes = true;
+  std::unique_ptr<H264Recorder> recorder(new H264Recorder(RecordingKind::kScreen));
+  recorder->SetWriterFactory(MakeFactory(state));
+  CHECK(nycdesk::IsOk(recorder->Start(scratch.utf8(), kEpochMs, 1000)));
+  const std::vector<std::uint8_t> sps = Sps320();
+  const std::vector<std::uint8_t> pps = Pps();
+  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x96);
+  recorder->OfferFrame(key.data(), key.size(), true, 1'000'000);
+  CHECK(WaitUntil([&]() {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->blocked;
+  }, 3000));
+
+  // 第一次 Shutdown 超时 detach 后写线程仍阻塞；此时立即析构不得再等 5s
+  // （旧实现析构里的 Shutdown(5000) 会再 wait_for 5s，双路卡盘时 destroy 可 ~20s）。
+  recorder->Shutdown(1'050'000, 200);
+  const auto began = std::chrono::steady_clock::now();
+  recorder.reset();
+  const auto destroy_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                            began)
+          .count();
+  CHECK(destroy_ms < 1000);
+
+  // 释放后 detach 的写线程照常收尾（Core 由写线程的 shared_ptr 保活）。
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->release = true;
+  }
+  state->cv.notify_all();
+  CHECK(WaitUntil([&]() {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->finish_calls == 1;
+  }, 3000));
+}
+
 TEST(h264_recorder_start_busy_and_unique_names) {
   ScratchDirectory scratch("nycd499-name");
   CHECK(scratch.ok);

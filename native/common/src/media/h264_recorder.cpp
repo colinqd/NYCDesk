@@ -442,6 +442,15 @@ struct H264Recorder::Core : public std::enable_shared_from_this<H264Recorder::Co
     if (wake_writer) {
       cv.notify_all();
     }
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!writer.joinable() && !writer_exited) {
+        // 写线程已在上一轮 Shutdown 超时后 detach：它持有 shared_ptr<Core> 自行收尾。
+        // 这里（尤其是 H264Recorder 析构路径）不能再 wait_for(wait_ms)，否则双路写盘都卡时
+        // destroy 会被每路再拖 5s，超过 FFI destroy 的 16s 上限。
+        return;
+      }
+    }
     std::thread to_join;
     bool timed_out = false;
     {
