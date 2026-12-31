@@ -428,14 +428,15 @@ internal fun MainActivity.applyVideoGeometry() {
     if (boxWidth <= 0 || boxHeight <= 0) return
     val fit = viewport.fit(boxWidth.toDouble(), boxHeight.toDouble())
     // 光标层与视频面用**同一个** fit：两边各算一次就迟早对不上（而"指针偏一点"这种事
-    // 只能靠肉眼发现）。桌面物理宽度 = 帧像素宽 ÷ 这一帧覆盖桌面的比例，用来把位图
-    // （桌面像素口径）换算到控件像素。
+    // 只能靠肉眼发现）。桌面物理宽度取 ack/帧反推的 remoteWidth（宿主降分辨率时帧宽变小，
+    // 但位图仍是桌面物理像素口径）；还没有 remoteWidth 时退回帧像素宽 ÷ 覆盖比例。
     val framePx = remoteVideoSize
-    val desktopPx = if (framePx != null && viewport.source.width > 0.0) {
-        framePx.width / viewport.source.width
-    } else {
-        0.0
-    }
+    val desktopPx = viewport.remoteWidth?.takeIf { it > 0 }?.toDouble()
+        ?: if (framePx != null && viewport.source.width > 0.0) {
+            framePx.width / viewport.source.width
+        } else {
+            0.0
+        }
     if (isCursorOverlayInitialized()) {
         cursorChannel.onGeometry(fit, selectedDisplayId, cursorTransformVersion, desktopPx)
         cursorOverlay.show(cursorChannel.placement())
