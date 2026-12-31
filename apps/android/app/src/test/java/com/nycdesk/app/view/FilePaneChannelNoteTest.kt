@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
+import com.nycdesk.app.R
 import com.nycdesk.app.files.FilePaneController
 import com.nycdesk.app.files.FilePaneHost
 import com.nycdesk.app.net.FileTransferController
@@ -60,11 +61,6 @@ class FilePaneChannelNoteTest {
         }
         var controller: FileTransferController? = null
         override fun dp(value: Int): Int = value
-        override fun barButton(label: String, onClick: () -> Unit): TextView =
-            TextView(ctx).apply {
-                text = label
-                setOnClickListener { onClick() }
-            }
         override fun postUi(block: () -> Unit) = block()
         override fun startPickFile(intent: Intent, requestCode: Int) = Unit
         override fun transferController(): FileTransferController? = controller
@@ -258,6 +254,35 @@ class FilePaneChannelNoteTest {
         pane.startSend(Uri.parse("content://com.example.test/none"))
 
         assertEquals("SAF 选完文件必须保证文件管理页打开（不再开画面页浮层）", 1, opened)
+    }
+
+    /**
+     * 传输区在浅色文件管理页上必须用页面令牌（colors.xml），不能沿用深色浮层的浅字/深底砖。
+     *
+     * 2026-12-31 真机第一版实测：标题「传输」(#E6EDF3) 与 barButton 在 #F0F2F5 页面底上几乎看不见 ——
+     * 旧浮层是压在远端画面上的深色面板，并入浅色文件页后整块要换成页面色。
+     */
+    @Test
+    fun transferSectionUsesLightPageColorsNotOverlayColors() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pane = newPane(context)
+        val section = pane.transferSection()
+
+        val title = noteWith(section, "传输")
+        assertNotNull("传输区必须有标题", title)
+        assertEquals(
+            "标题必须用页面文字色（不是浮层浅字）",
+            context.getColor(R.color.nyc_text),
+            title!!.currentTextColor,
+        )
+        val paste = noteWith(section, PASTE_LABEL)
+        assertNotNull("传输区必须有粘贴入口", paste)
+        assertEquals(
+            "粘贴按钮必须用页面主色（不是浮层深底白字）",
+            context.getColor(R.color.nyc_primary),
+            paste!!.currentTextColor,
+        )
+        assertNull("粘贴按钮不许再套浮层的深色砖背景", paste.background)
     }
 
     /** 每次打开文件管理页都会新建页面宿主：取回传输区时必须先从旧宿主摘下，否则挂进新宿主会崩。 */

@@ -390,8 +390,6 @@ class MainActivity : Activity() {
     // 显式列成一张清单。
     private val filePaneHost: FilePaneHost = object : FilePaneHost {
         override fun dp(value: Int): Int = this@MainActivity.dp(value)
-        override fun barButton(label: String, onClick: () -> Unit): TextView =
-            this@MainActivity.barButton(label, onClick)
         override fun postUi(block: () -> Unit) {
             runOnUiThread(block)
         }

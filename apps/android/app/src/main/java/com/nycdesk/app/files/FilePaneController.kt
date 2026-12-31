@@ -2,7 +2,6 @@ package com.nycdesk.app.files
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +15,7 @@ import com.nycdesk.app.net.FileTransferText
 import com.nycdesk.app.net.IncomingOffer
 import com.nycdesk.app.net.TransferRow
 import com.nycdesk.app.net.TransferStage
+import com.nycdesk.app.R
 import com.nycdesk.app.protocol.FileRejectReason
 import com.nycdesk.app.view.UiPalette
 import java.util.concurrent.ExecutorService
@@ -33,9 +33,6 @@ import java.util.concurrent.ExecutorService
 interface FilePaneHost {
     /** 设计令牌里的 dp 换算（与页面其它控件同一把尺子）。 */
     fun dp(value: Int): Int
-
-    /** 统一的面板按钮（外壳、描边、触摸尺寸都由它决定）。 */
-    fun barButton(label: String, onClick: () -> Unit): TextView
 
     /** 主线程投递（本类里有几处 I/O 回来后的提示）。 */
     fun postUi(block: () -> Unit)
@@ -166,6 +163,24 @@ class FilePaneController(
             (existing.parent as? ViewGroup)?.removeView(existing)
             return existing
         }
+        // 这一页是浅色页面（不是压在远端画面上的深色浮层）：字色与按钮色走 colors.xml 的页面令牌。
+        val ink = context.getColor(R.color.nyc_text)
+        val muted = context.getColor(R.color.nyc_text_muted)
+        val accent = context.getColor(R.color.nyc_primary)
+        // 页内动作按钮与标题栏「发送文件 / 关闭」同一种样子（主色字 + 透明底，不用浮层的深色砖）。
+        val actionButton = { label: String, description: String, onClick: () -> Unit ->
+            TextView(context).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(accent)
+                setPadding(host.dp(8), host.dp(10), host.dp(8), host.dp(10))
+                contentDescription = description
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+        }
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(host.dp(12), host.dp(6), host.dp(12), host.dp(6))
@@ -178,7 +193,7 @@ class FilePaneController(
             TextView(context).apply {
                 text = "传输"
                 textSize = 13f
-                setTextColor(Color.parseColor("#E6EDF3"))
+                setTextColor(ink)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
@@ -187,8 +202,8 @@ class FilePaneController(
         // 没有远端内容时按钮照样在（点了会说"远端剪贴板里没有可粘贴的内容"）—— 隐藏它
         // 会让用户以为这个功能不存在，而"为什么点了没反应"比"这里没有东西"更难解释。
         header.addView(
-            host.barButton("粘贴远端剪贴板") { onPasteRemote() }.apply {
-                contentDescription = "粘贴远端剪贴板：把被控端剪贴板的内容拉到本机"
+            actionButton("粘贴远端剪贴板", "粘贴远端剪贴板：把被控端剪贴板的内容拉到本机") {
+                onPasteRemote()
             },
         )
         root.addView(header)
@@ -196,7 +211,7 @@ class FilePaneController(
             TextView(context).apply {
                 text = ""
                 textSize = 11f
-                setTextColor(UiPalette.INK_MUTED_ARGB)
+                setTextColor(muted)
                 setPadding(0, host.dp(4), 0, 0)
                 visibility = View.GONE
             }
@@ -288,6 +303,9 @@ class FilePaneController(
 
     /** 一行传输：文件名 / 进度 / 状态 / 取消。**失败的那一行留在传输区上**，不静默消失。 */
     private fun fileRowView(row: TransferRow): View {
+        val ink = context.getColor(R.color.nyc_text)
+        val muted = context.getColor(R.color.nyc_text_muted)
+        val accent = context.getColor(R.color.nyc_primary)
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, host.dp(6), 0, host.dp(6))
@@ -296,7 +314,7 @@ class FilePaneController(
             TextView(context).apply {
                 text = row.name
                 textSize = 13f
-                setTextColor(Color.parseColor("#E6EDF3"))
+                setTextColor(ink)
                 isSingleLine = true
             },
         )
@@ -306,54 +324,59 @@ class FilePaneController(
                     row.sentBytes, row.totalBytes, row.rateBytesPerSecond, row.etaMs,
                 )
                 textSize = 11f
-                setTextColor(Color.parseColor("#8B949E"))
+                setTextColor(muted)
             },
         )
         column.addView(
             TextView(context).apply {
                 text = FileTransferText.status(row)
                 textSize = 11f
-                // 失败/被拒是红，成功是绿，进行中是蓝：三种结局在传输区上一眼分得开。
+                // 失败/被拒是红，成功是绿，进行中是主色：三种结局在传输区上一眼分得开。
                 setTextColor(
-                    Color.parseColor(
-                        when (row.stage) {
-                            TransferStage.FAILED -> "#F85149"
-                            TransferStage.CANCELLED -> "#D29922"
-                            TransferStage.DONE -> "#3FB950"
-                            else -> "#58A6FF"
-                        },
-                    ),
+                    when (row.stage) {
+                        TransferStage.FAILED -> context.getColor(R.color.nyc_danger)
+                        TransferStage.DONE -> context.getColor(R.color.nyc_success)
+                        TransferStage.CANCELLED -> muted
+                        else -> accent
+                    },
                 )
             },
         )
+        val rowButton = { label: String, description: String, onClick: () -> Unit ->
+            TextView(context).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(accent)
+                setPadding(host.dp(8), host.dp(8), host.dp(8), host.dp(8))
+                contentDescription = description
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+        }
         if (row.active && row.stage != TransferStage.HASHING) {
             // 暂停/继续只有独立文件通道支持（会话内文件族没有 file_task_control）。
             // 退回那条路时按钮不出现，而不是点了没反应。
             if (row.stage == TransferStage.SENDING) {
-                if (row.paused) {
-                    column.addView(
-                        host.barButton("继续") { host.transferController()?.resume(row.id) }.apply {
-                            contentDescription = "继续传输 " + row.name
-                        },
-                    )
-                } else {
-                    column.addView(
-                        host.barButton("暂停") { host.transferController()?.pause(row.id) }.apply {
-                            contentDescription = "暂停传输 " + row.name
-                        },
-                    )
-                }
+                column.addView(
+                    if (row.paused) {
+                        rowButton("继续", "继续传输 " + row.name) { host.transferController()?.resume(row.id) }
+                    } else {
+                        rowButton("暂停", "暂停传输 " + row.name) { host.transferController()?.pause(row.id) }
+                    },
+                )
             }
             column.addView(
-                host.barButton("取消发送") { host.transferController()?.cancel(row.id) }.apply {
-                    contentDescription = "取消发送 " + row.name
+                rowButton("取消发送", "取消发送 " + row.name) {
+                    host.transferController()?.cancel(row.id)
                 },
             )
         }
         if (row.stage == TransferStage.FAILED && row.retryable) {
             column.addView(
-                host.barButton("重试") { host.transferController()?.retry(row.id) }.apply {
-                    contentDescription = "重试发送 " + row.name
+                rowButton("重试", "重试发送 " + row.name) {
+                    host.transferController()?.retry(row.id)
                 },
             )
         }
@@ -367,6 +390,8 @@ class FilePaneController(
      * 拿不到可写目录或已有一份在收时如实回 Unsupported，并在传输区上留一行原因。
      */
     private fun fileOfferView(offer: IncomingOffer): View {
+        val ink = context.getColor(R.color.nyc_text)
+        val accent = context.getColor(R.color.nyc_primary)
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, host.dp(6), 0, host.dp(6))
@@ -375,23 +400,32 @@ class FilePaneController(
             TextView(context).apply {
                 text = FileTransferText.offer(offer.name, offer.size)
                 textSize = 12f
-                setTextColor(Color.parseColor("#E6EDF3"))
+                setTextColor(ink)
             },
         )
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, host.dp(4), 0, 0)
         }
+        val offerButton = { label: String, description: String, accept: Boolean ->
+            TextView(context).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(accent)
+                setPadding(host.dp(8), host.dp(10), host.dp(8), host.dp(10))
+                contentDescription = description
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { host.transferController()?.decideOffer(offer.id, accept = accept) }
+            }
+        }
         row.addView(
-            host.barButton("接收") { host.transferController()?.decideOffer(offer.id, accept = true) }.apply {
-                contentDescription = "接收 " + offer.name
-            },
+            offerButton("接收", "接收 " + offer.name, true),
             LinearLayout.LayoutParams(0, host.dp(UiPalette.TOUCH_DP), 1f),
         )
         row.addView(
-            host.barButton("拒绝") { host.transferController()?.decideOffer(offer.id, accept = false) }.apply {
-                contentDescription = "拒绝 " + offer.name + "（把原因回给对端）"
-            },
+            offerButton("拒绝", "拒绝 " + offer.name + "（把原因回给对端）", false),
             LinearLayout.LayoutParams(0, host.dp(UiPalette.TOUCH_DP), 1f),
         )
         column.addView(row)
