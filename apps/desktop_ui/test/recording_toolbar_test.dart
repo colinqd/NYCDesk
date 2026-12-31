@@ -241,4 +241,65 @@ void main() {
         reason: '画面关着没有压缩帧可录，按钮回到灰色');
     await _drainSnackBars(tester);
   });
+
+  testWidgets('录制中会话断开（running→false）：图标复位为空闲，不弹已保存提示',
+      (WidgetTester tester) async {
+    final FakeRecordingChannel channel = FakeRecordingChannel();
+    addTearDown(channel.close);
+    await pumpSessionUiPage(
+      tester,
+      recordingChannel: channel,
+      openDesktop: true,
+    );
+
+    await tester.tap(find.byKey(const Key('sessionToolbarRecord')));
+    await tester.pump();
+    channel.emitState(RecordingKind.desktop,
+        state: nycdeskRecordStateRecording, frames: 3, bytes: 1024, durationMs: 120);
+    await tester.pump();
+    expect(_recordIcon(tester).icon, Icons.stop);
+    expect(_recordIcon(tester).color, kDanger);
+
+    // 会话意外断掉：页面随 running 由 true 翻成 false 重建，不依赖 native 重置事件。
+    await pumpSessionUiPage(
+      tester,
+      session: sessionSummaryForTests(running: false),
+      recordingChannel: channel,
+    );
+    await tester.pump();
+
+    expect(_recordIcon(tester).icon, Icons.fiber_manual_record,
+        reason: '断开后必须兜底回空闲图标，不能停在红色停止方块');
+    expect(_recordIcon(tester).color, Colors.white38);
+    expect(_recordButton(tester).onPressed, isNull, reason: '会话断开后不可再点');
+    expect(find.byTooltip('录制远程桌面画面'), findsOneWidget);
+    expect(find.byKey(const Key('recordingNotice_desktop')), findsNothing,
+        reason: '断开不是保存完成：不许误弹已保存提示');
+    expect(channel.stopKinds, isEmpty,
+        reason: 'onSessionEnded 只复位界面，不额外发 record_stop');
+  });
+
+  testWidgets('录制中页面销毁：dispose 先停录制，不留录制器空转',
+      (WidgetTester tester) async {
+    final FakeRecordingChannel channel = FakeRecordingChannel();
+    addTearDown(channel.close);
+    await pumpSessionUiPage(
+      tester,
+      recordingChannel: channel,
+      openDesktop: true,
+    );
+
+    await tester.tap(find.byKey(const Key('sessionToolbarRecord')));
+    await tester.pump();
+    channel.emitState(RecordingKind.desktop,
+        state: nycdeskRecordStateRecording);
+    await tester.pump();
+    expect(_recordIcon(tester).icon, Icons.stop);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    expect(channel.stopKinds, <RecordingKind>[RecordingKind.desktop],
+        reason: '页面销毁时控制器 dispose 必须给还在录的一路发 recordStop');
+  });
 }

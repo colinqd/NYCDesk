@@ -29,6 +29,36 @@ class _StatusOnlyGateway implements CameraGateway {
   Future<void> stop() async {}
 }
 
+/// 调用顺序日志：录像通道与摄像头网关是两个假实现，要证明「先停录、再停流」
+/// 必须让它们把各自的调用记进同一份日志。
+class _CallOrder {
+  final List<String> calls = <String>[];
+}
+
+class _OrderRecordingChannel extends FakeRecordingChannel {
+  _OrderRecordingChannel(this.order);
+
+  final _CallOrder order;
+
+  @override
+  int recordStop(RecordingKind kind) {
+    order.calls.add('recordStop:${kind.name}');
+    return super.recordStop(kind);
+  }
+}
+
+class _OrderCameraGateway extends FakeCameraGateway {
+  _OrderCameraGateway(this.order);
+
+  final _CallOrder order;
+
+  @override
+  Future<void> stop() async {
+    order.calls.add('camera_stop');
+    await super.stop();
+  }
+}
+
 RecordingController _recording(FakeRecordingChannel channel) => RecordingController(
       channel: channel,
       directoryResolver: () => _dir,
@@ -212,6 +242,50 @@ void main() {
     await tester.pump();
     expect(find.text('已保存：C:/v/NYCDesk-camera-2.mp4'), findsOneWidget);
     await _drainSnackBars(tester);
+  });
+
+  testWidgets('会话页接线：录制中点摄像头 lane 关闭，先 recordStop(camera) 再 camera_stop',
+      (WidgetTester tester) async {
+    final _CallOrder order = _CallOrder();
+    final _OrderCameraGateway gateway = _OrderCameraGateway(order);
+    final _OrderRecordingChannel channel = _OrderRecordingChannel(order);
+    addTearDown(gateway.dispose);
+    addTearDown(channel.close);
+
+    await pumpSessionShellPage(
+      tester,
+      session: sessionSummaryForTests(),
+      cameraGateway: gateway,
+      recordingChannel: channel,
+      enterCapture: false,
+    );
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pumpAndSettle();
+    expectKey('cameraWindow');
+
+    gateway.texture.value = 6;
+    await tester.pump();
+    expectKey('cameraWindowRecord');
+    await tester.tap(_recordFinder());
+    await tester.pump();
+    expect(channel.startsOf(RecordingKind.camera), 1);
+    channel.emitState(RecordingKind.camera,
+        state: nycdeskRecordStateRecording);
+    await tester.pump();
+    expect(_recordIcon(tester).icon, Icons.stop);
+    expect(_recordIcon(tester).color, kDanger);
+
+    order.calls.clear();
+    await tester.tap(find.byKey(const Key('sessionLaneCamera')));
+    await tester.pumpAndSettle();
+
+    expect(order.calls, <String>['recordStop:camera', 'camera_stop'],
+        reason: '关摄像头 lane 必须先停录制封装已录部分，再发 camera_stop');
+    expect(channel.stopsOf(RecordingKind.camera), 1,
+        reason: '停流后 _syncCameraWithLanes 不得再补一次 stop');
+    expect(gateway.stops, 1);
+    expectNoKey('cameraWindow');
+    expect(find.byTooltip('打开摄像头（看对端）'), findsOneWidget);
   });
 }
 
