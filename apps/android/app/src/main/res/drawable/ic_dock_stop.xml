@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 停止方块（NYCD-495）：底栏「录像」槽录制中显示，运行时 tint 成红色；单色白是图标约定。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7,6h10a1,1 0 0 1 1,1v10a1,1 0 0 1 -1,1h-10a1,1 0 0 1 -1,-1v-10a1,1 0 0 1 1,-1z" />
+</vector>

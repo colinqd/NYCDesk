@@ -80,7 +80,7 @@ object SessionDock {
     )
 
     /** 自绘图标的名字。Activity 把它映射成 `R.drawable.*`，单测按同一份名字找资源文件。 */
-    enum class Icon { KEYBOARD, FILE, MOUSE, AUDIO, CAMERA, UNLOCK, DETAIL, MORE, POWER }
+    enum class Icon { KEYBOARD, FILE, MOUSE, AUDIO, CAMERA, UNLOCK, DETAIL, MORE, POWER, STOP }
 
     /**
      * 一个槽位。
@@ -163,8 +163,8 @@ object SessionDock {
             Icon.CAMERA, GROUP_VIEW,
         ),
         Slot(
-            RECORD, "录像", "录像：开始/停止录制远端桌面（视频存 Movies/NYCDesk）",
-            Icon.POWER, GROUP_VIEW,
+            RECORD, "录像", recordUi(false).description,
+            recordUi(false).icon, GROUP_VIEW,
         ),
         Slot(
             LOCK_SCREEN, "锁屏", "锁屏远端：二次确认后锁定被控端桌面",
@@ -176,6 +176,17 @@ object SessionDock {
             Icon.MORE, GROUP_SYSTEM,
         ),
     ).also { require(it.size <= SLOT_MAX) { "槽位超过 $SLOT_MAX 个：${it.map { slot -> slot.id }}" } }
+
+    /**
+     * 远端桌面录像槽的投影（NYCD-495）：图标、颜色与读屏说明都由录制状态推。
+     * 录制中 = 红色停止方块（[Icon.STOP] + [UiPalette.DANGER_INK_ARGB]）；空闲恢复原图标与说明。
+     */
+    data class RecordUi(val recording: Boolean, val icon: Icon, val colorArgb: Int, val description: String)
+
+    fun recordUi(recording: Boolean): RecordUi {
+        val description = if (recording) "停止录像：正在录制远端桌面（点一下停止并保存到 Movies/NYCDesk）" else "录像：开始录制远端桌面（视频存 Movies/NYCDesk）"
+        return RecordUi(recording, if (recording) Icon.STOP else Icon.POWER, if (recording) UiPalette.DANGER_INK_ARGB else UiPalette.INK_ARGB, description)
+    }
 
     /**
      * 「更多」抽屉的行，按 [GROUP_ORDER] 排好序。
