@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.view.View
-import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.nycdesk.app.files.FilePaneController
 import com.nycdesk.app.files.FilePaneHost
@@ -102,12 +101,7 @@ class FileManagerTransferRenderTest {
             canvas.drawColor(Color.WHITE)
             page.draw(canvas)
 
-            var nonWhite = 0
-            for (y in 0 until h step 4) {
-                for (x in 0 until w step 4) {
-                    if (bitmap.getPixel(x, y) != Color.WHITE) nonWhite++
-                }
-            }
+            val nonWhite = countNonWhite(bitmap, w, h)
             assertTrue("文件页没画到画布上（非白像素 $nonWhite）", nonWhite > 2000)
 
             val out = File("build/renders/NYCD-494")
@@ -119,5 +113,15 @@ class FileManagerTransferRenderTest {
         } finally {
             host.fileExecutor.shutdownNow()
         }
+    }
+
+    private fun countNonWhite(bitmap: Bitmap, w: Int, h: Int): Int {
+        var nonWhite = 0
+        for (y in 0 until h step 4) {
+            for (x in 0 until w step 4) {
+                if (bitmap.getPixel(x, y) != Color.WHITE) nonWhite++
+            }
+        }
+        return nonWhite
     }
 }
