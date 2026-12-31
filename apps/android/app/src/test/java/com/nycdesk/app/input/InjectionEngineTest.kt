@@ -67,7 +67,7 @@ class InjectionEngineTest {
 
         assertFalse(engine.isReady())
         assertNotNull(engine.notReadyReason())
-        assertTrue(engine.notReadyReason()!!.contains("无障碍服务未开启"))
+        assertEquals("无障碍服务未开启，请到系统设置开启", engine.notReadyReason())
         assertFalse(engine.onPointer(InjectionEngine.PointerAction.DOWN, 0.5f, 0.5f, 1))
         assertFalse(engine.onPointer(InjectionEngine.PointerAction.MOVE, 0.6f, 0.5f, 1))
         assertFalse(engine.onPointer(InjectionEngine.PointerAction.UP, 0.6f, 0.5f, 1))

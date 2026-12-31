@@ -94,7 +94,7 @@ class HostService : Service() {
         this,
         HostTexts.NOTIFICATION_CHANNEL_ID,
         HostTexts.NOTIFICATION_CHANNEL_NAME,
-        "手机作为被控端时显示；点按通知即可断开",
+        "被控中显示，点按断开",
     )
 
     companion object {

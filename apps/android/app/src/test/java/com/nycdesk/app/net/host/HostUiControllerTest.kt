@@ -10,7 +10,7 @@ class HostUiControllerTest {
     fun `启动闸门——没设码、码格式不对、端口不合法都要给出可直接显示的原因`() {
         assertEquals(HostTexts.PAIR_CODE_REQUIRED, HostUiController.startBlock("", "7812"))
         assertEquals(HostTexts.PAIR_CODE_REQUIRED, HostUiController.startBlock("   ", "7812"))
-        assertTrue(HostUiController.startBlock("ABC", "7812")!!.contains("配对码格式不对"))
+        assertEquals("配对码至少 6 位（当前 3 位）", HostUiController.startBlock("ABC", "7812"))
         assertEquals(HostTexts.PORT_INVALID, HostUiController.startBlock("ABCD-2345", "0"))
         assertEquals(HostTexts.PORT_INVALID, HostUiController.startBlock("ABCD-2345", "70000"))
         assertEquals(HostTexts.PORT_INVALID, HostUiController.startBlock("ABCD-2345", "abc"))
@@ -154,24 +154,41 @@ class HostUiControllerTest {
     @Test
     fun `三态按钮的说明与读屏：每个相位都说清"再点一次会发生什么"`() {
         // 人审 finding 4（NYCD-285）：按下即断开这件事必须有说明，读屏用户也只能靠 description。
+        // NYCD-493：说明精简为单行关键提示（机制解释与复述状态全删），逐相位钉住新文案。
         val controller = HostUiController()
-        assertEquals(
-            HostTexts.listenHint(controller.snapshot()).contains("开始监听"),
-            true,
-        )
-        assertEquals(
-            HostTexts.buttonDescription(controller.snapshot()).startsWith("开启监听"),
-            true,
-        )
+        assertEquals("点按钮开始监听，主控端用配对码接入", HostTexts.listenHint(controller.snapshot()))
+        assertEquals("开启监听：开始监听本机端口", HostTexts.buttonDescription(controller.snapshot()))
 
         controller.beginStart("ABCD2345")
         controller.listening(7812)
-        assertTrue(HostTexts.listenHint(controller.snapshot()).contains("停止监听"))
-        assertTrue(HostTexts.buttonDescription(controller.snapshot()).contains("再点一次停止监听"))
+        assertEquals("再点一次停止监听", HostTexts.listenHint(controller.snapshot()))
+        assertEquals("等待连接：再点一次停止监听", HostTexts.buttonDescription(controller.snapshot()))
 
         controller.clientConnected("Pixel")
-        assertTrue(HostTexts.listenHint(controller.snapshot()).contains("结束这次被控"))
-        assertTrue(HostTexts.buttonDescription(controller.snapshot()).contains("再点一次结束"))
+        assertEquals("再点一次结束这次被控", HostTexts.listenHint(controller.snapshot()))
+        assertEquals("连接中：再点一次结束这次被控", HostTexts.buttonDescription(controller.snapshot()))
+    }
+
+    @Test
+    fun `被控端说明文案精简为单行关键提示`() {
+        // NYCD-493：每个元素最多一行、只留操作必需的关键文字（去掉 SPKI、自签证书等机制解释）。
+        assertEquals("会话指纹", HostTexts.FINGERPRINT_LABEL)
+        assertEquals("主控端用它核对身份", HostTexts.FINGERPRINT_HINT)
+        assertEquals("8 位字母数字", HostTexts.PAIR_CODE_HINT)
+        assertEquals("请先填写配对码", HostTexts.PAIR_CODE_REQUIRED)
+        assertEquals("端口须为 1–65535", HostTexts.PORT_INVALID)
+        assertEquals("未获得屏幕录制授权", HostTexts.CONSENT_DENIED)
+
+        val controller = HostUiController()
+        assertFalse(HostTexts.listenHint(controller.snapshot()).contains("\n"))
+        assertFalse(HostTexts.buttonDescription(controller.snapshot()).contains("\n"))
+        controller.beginConsent()
+        assertEquals("允许后自动开始监听", HostTexts.listenHint(controller.snapshot()))
+        assertEquals("等待系统授权：允许后开始监听", HostTexts.buttonDescription(controller.snapshot()))
+        controller.beginStart("ABCD2345")
+        controller.stopRequested()
+        assertEquals("正在停止…", HostTexts.listenHint(controller.snapshot()))
+        assertEquals("正在停止", HostTexts.buttonDescription(controller.snapshot()))
     }
 
     @Test
