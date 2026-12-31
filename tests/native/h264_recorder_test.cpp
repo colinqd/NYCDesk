@@ -2,12 +2,14 @@
 // 队列溢出、写入失败、分辨率/参数集变化保留已录部分、摄像头流停止/会话结束收尾、
 // 唯一命名与目录校验。默认写入端用真实 Mp4Muxer；需要确定性阻塞/报错的用例注入假写入端。
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fs_test_support.hpp"
@@ -157,6 +159,8 @@ TEST(h264_recorder_records_and_saves_mp4) {
   const std::vector<std::uint8_t> delta2 = MakeDeltaAu(0x33);
   recorder.OfferFrame(delta1.data(), delta1.size(), false, 1'033'333);
   recorder.OfferFrame(delta2.data(), delta2.size(), false, 1'066'666);
+  // 录制中 duration_ms 实时为首末样本差（不是恒 0；封装完成后才是 MP4 时长）。
+  CHECK_EQ(recorder.Snapshot().duration_ms, 66u);
   CHECK(nycdesk::IsOk(recorder.Stop(1'100'000)));
   CHECK(recorder.WaitFinalized(3000));
   CHECK_EQ(recorder.Snapshot().state, RecordingState::kIdle);
@@ -450,6 +454,54 @@ TEST(h264_recorder_cached_sps_pps_injected_into_idr_only_frame) {
   CHECK(recorder.WaitFinalized(3000));
   CHECK_EQ(recorder.Snapshot().state, RecordingState::kIdle);
   CHECK(Mp4Muxer::VerifyFile(recorder.path(), nullptr));
+}
+
+TEST(h264_recorder_shutdown_is_bounded_when_writer_blocks) {
+  ScratchDirectory scratch("nycd499-shutdown");
+  CHECK(scratch.ok);
+  if (!scratch.ok) {
+    return;
+  }
+  auto state = std::make_shared<FakeWriterState>();
+  state->block_writes = true;
+  H264Recorder recorder(RecordingKind::kScreen);
+  recorder.SetWriterFactory(MakeFactory(state));
+  CHECK(nycdesk::IsOk(recorder.Start(scratch.utf8(), kEpochMs, 1000)));
+  const std::vector<std::uint8_t> sps = Sps320();
+  const std::vector<std::uint8_t> pps = Pps();
+  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x95);
+  recorder.OfferFrame(key.data(), key.size(), true, 1'000'000);
+  CHECK(WaitUntil([&]() {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->blocked;
+  }, 3000));
+
+  // 写盘卡住 1200ms：旧实现 WaitFinalized(200) 后仍无条件 join()，Shutdown 会等 ~1200ms；
+  // 有界等待必须在 wait_ms 附近返回（超时 detach，写线程持共享 Core 自行收尾）。
+  std::thread releaser([state]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->release = true;
+    state->cv.notify_all();
+  });
+  const auto began = std::chrono::steady_clock::now();
+  recorder.Shutdown(1'050'000, 200);
+  const auto elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                            began)
+          .count();
+  releaser.join();
+  CHECK(elapsed_ms < 900);
+  // detach 后写线程恢复：它自己完成封装并回到 idle（recorder 仍持有共享 Core）。
+  CHECK(WaitUntil([&recorder]() {
+    return recorder.Snapshot().state == RecordingState::kIdle;
+  }, 3000));
+  CHECK(recorder.message().find("会话已结束") != std::string::npos);
+  CHECK(!recorder.path().empty());
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK_EQ(state->finish_calls, 1);
+  }
 }
 
 TEST(h264_recorder_start_busy_and_unique_names) {

@@ -7,22 +7,19 @@
 // 线程模型：
 //   * FFI/UI 线程调 Start / Stop / Snapshot / message / path；
 //   * 会话线程调 OfferFrame / PollKeyframeRequest / OnStreamStopped / Shutdown；
-//   * 写线程只碰队列与写入端（Mp4Muxer），所有共享状态由 mutex_ 保护；
-//   * 状态回调在锁外触发，回调里可以安全再读 Snapshot。
+//   * 写线程只碰队列与写入端（Mp4Muxer），所有共享状态由 Core::mutex 保护；
+//   * 状态回调在锁外触发，回调里可以安全再读 Snapshot；
+//   * 写线程持有 Core 的 shared_ptr：Shutdown 超时后可 detach 让写线程自行收尾，
+//     H264Recorder 析构不会 UAF，也不会在会话线程/UI 线程上无限 join。
 
 #ifndef NYCDESK_MEDIA_H264_RECORDER_HPP_
 #define NYCDESK_MEDIA_H264_RECORDER_HPP_
 
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
-#include <vector>
 
 #include "nycdesk/common/status.hpp"
 
@@ -111,7 +108,8 @@ class H264Recorder {
   // 会话线程：摄像头画面停止（off/error/关窗）时兜底收尾（只对摄像头录像器生效）。
   void OnStreamStopped(std::uint64_t now_us);
 
-  // 会话线程：会话结束收尾（取消等待中的录制或封装已录部分，并有界等待写线程）。
+  // 会话线程：会话结束收尾（取消等待中的录制或封装已录部分），有界等待写线程最多 wait_ms：
+  // 超时则 detach（写线程持有共享 Core，自行收尾），不会无限 join。
   void Shutdown(std::uint64_t now_us, std::uint32_t wait_ms);
 
   // 等待进入非 finalizing 状态（有界）；返回是否已收尾。
@@ -121,56 +119,11 @@ class H264Recorder {
   std::string message() const;
   // 已成功保存的最终 .mp4 路径（空 = 还没保存成功）。
   std::string path() const;
-  RecordingKind kind() const noexcept { return kind_; }
+  RecordingKind kind() const noexcept;
 
  private:
-  struct QueuedSample {
-    std::vector<std::uint8_t> data;
-    std::uint64_t pts_us{0};
-    bool keyframe{false};
-  };
-
-  void WriterLoop();
-  void Notify(RecordingState state);
-  void ResetLocked();
-  void CancelWaitingLocked(const char* notice);
-
-  const RecordingKind kind_;
-  RecordingOptions options_;
-
-  mutable std::mutex mutex_;
-  std::condition_variable cv_;
-  std::function<void(RecordingState)> state_callback_;
-  RecordingWriterFactory writer_factory_;
-
-  RecordingState state_{RecordingState::kIdle};
-  std::string directory_;
-  std::string target_path_;
-  std::string final_path_;
-  std::string message_;
-  std::string pending_notice_;
-  std::string failure_message_;
-  std::thread writer_;
-  bool writer_started_{false};
-  bool stop_requested_{false};
-  bool abort_requested_{false};
-  bool failed_{false};
-  bool keyframe_requested_{false};
-  std::uint64_t start_ms_{0};
-  std::uint64_t last_keyframe_request_ms_{0};
-  std::uint64_t first_pts_us_{0};
-  std::uint64_t last_pts_us_{0};
-  std::uint64_t stop_pts_us_{0};
-  std::deque<QueuedSample> queue_;
-  std::uint64_t frames_{0};
-  std::uint64_t bytes_{0};
-  std::uint64_t duration_ms_{0};
-  std::uint32_t width_{0};
-  std::uint32_t height_{0};
-  std::vector<std::uint8_t> cached_sps_;
-  std::vector<std::uint8_t> cached_pps_;
-  std::vector<std::uint8_t> active_sps_;
-  std::vector<std::uint8_t> active_pps_;
+  struct Core;
+  std::shared_ptr<Core> core_;
 };
 
 }  // namespace media

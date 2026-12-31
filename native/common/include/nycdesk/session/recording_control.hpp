@@ -24,6 +24,18 @@
 namespace nycdesk {
 namespace session {
 
+// 摄像头画面是否已经离开 Streaming（用于收尾摄像头录制）。
+// 宿主在遮挡变化/发送背压自适应时会**重复**发 state=Streaming 的 camera_state（PublishCameraState
+// 无去重），不能把「仍在 Streaming 的重复通知」当成离开；Starting 是「正在开」也不是停止。
+// 只有从 Streaming 切到其它状态，或进入 Stopped/Denied/Error 才算画面断了。
+inline bool CameraStreamStopsRecording(bool was_streaming,
+                                       protocol::CameraStreamState next) noexcept {
+  return (was_streaming && next != protocol::CameraStreamState::Streaming) ||
+         next == protocol::CameraStreamState::Stopped ||
+         next == protocol::CameraStreamState::Denied ||
+         next == protocol::CameraStreamState::Error;
+}
+
 class RecordingControl {
  public:
   static constexpr int32_t kKindScreen = 0;

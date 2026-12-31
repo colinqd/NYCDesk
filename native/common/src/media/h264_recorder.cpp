@@ -3,9 +3,14 @@
 #include "nycdesk/media/h264_recorder.hpp"
 
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <mutex>
 #include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/path_util.hpp"
@@ -66,6 +71,643 @@ class Mp4FileWriter final : public H264RecordingWriter {
 
 }  // namespace
 
+struct H264Recorder::Core : public std::enable_shared_from_this<H264Recorder::Core> {
+  struct QueuedSample {
+    std::vector<std::uint8_t> data;
+    std::uint64_t pts_us{0};
+    bool keyframe{false};
+  };
+
+  Core(RecordingKind recording_kind, RecordingOptions recording_options)
+      : kind(recording_kind), options(recording_options) {
+    if (options.queue_capacity == 0) {
+      options.queue_capacity = 1;
+    }
+  }
+
+  void SetStateCallback(std::function<void(RecordingState)> callback) {
+    std::lock_guard<std::mutex> lock(mutex);
+    state_callback = std::move(callback);
+  }
+
+  void ResetLocked() {
+    queue.clear();
+    directory.clear();
+    target_path.clear();
+    final_path.clear();
+    message.clear();
+    pending_notice.clear();
+    failure_message.clear();
+    writer_started = false;
+    writer_exited = true;
+    stop_requested = false;
+    abort_requested = false;
+    failed = false;
+    keyframe_requested = false;
+    start_ms = 0;
+    last_keyframe_request_ms = 0;
+    first_pts_us = 0;
+    last_pts_us = 0;
+    stop_pts_us = 0;
+    frames = 0;
+    bytes = 0;
+    duration_ms = 0;
+    width = 0;
+    height = 0;
+    cached_sps.clear();
+    cached_pps.clear();
+    active_sps.clear();
+    active_pps.clear();
+  }
+
+  void CancelWaitingLocked(const char* notice) {
+    cached_sps.clear();
+    cached_pps.clear();
+    target_path.clear();
+    message = notice == nullptr ? std::string() : std::string(notice);
+    state = RecordingState::kIdle;
+  }
+
+  void Notify(RecordingState notify_state) {
+    std::function<void(RecordingState)> callback;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      callback = state_callback;
+    }
+    if (callback) {
+      try {
+        callback(notify_state);
+      } catch (...) {
+      }
+    }
+  }
+
+  Status Start(const std::string& target_directory, std::uint64_t epoch_ms, std::uint64_t now_ms) {
+    if (target_directory.empty()) {
+      return Status::InvalidArgument;
+    }
+    const Status ensured = EnsureRecordingDirectory(target_directory);
+    if (!IsOk(ensured)) {
+      return ensured;
+    }
+    std::string target;
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+      const std::string name = std::string("NYCDesk-") + RecordingKindTag(kind) + "-" +
+                               std::to_string(epoch_ms) +
+                               (attempt == 0 ? std::string() : "-" + std::to_string(attempt + 1)) +
+                               ".mp4";
+      const std::string candidate = JoinPath(target_directory, name);
+      platform::EntryInfo part{};
+      platform::EntryInfo full{};
+      const Status part_status = platform::QueryEntryInfo(candidate + ".part", &part);
+      const Status full_status = platform::QueryEntryInfo(candidate, &full);
+      if (!IsOk(part_status) || !IsOk(full_status)) {
+        return Status::IoError;
+      }
+      if (!part.exists && !full.exists) {
+        target = candidate;
+        break;
+      }
+    }
+    if (target.empty()) {
+      return Status::AlreadyExists;
+    }
+    std::thread previous;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (state == RecordingState::kWaitingKeyframe || state == RecordingState::kRecording ||
+          state == RecordingState::kFinalizing) {
+        return Status::Busy;
+      }
+      previous = std::move(writer);
+    }
+    if (previous.joinable()) {
+      previous.join();
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (state == RecordingState::kWaitingKeyframe || state == RecordingState::kRecording ||
+          state == RecordingState::kFinalizing) {
+        return Status::Busy;
+      }
+      ResetLocked();
+      directory = target_directory;
+      target_path = target;
+      start_ms = now_ms;
+      state = RecordingState::kWaitingKeyframe;
+    }
+    Notify(RecordingState::kWaitingKeyframe);
+    return Status::Ok;
+  }
+
+  Status Stop(std::uint64_t now_us) {
+    RecordingState notify_state = RecordingState::kIdle;
+    bool notify = false;
+    bool wake_writer = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (state == RecordingState::kWaitingKeyframe) {
+        CancelWaitingLocked("已取消：未收到关键帧，未生成录像文件");
+        notify_state = RecordingState::kIdle;
+        notify = true;
+      } else if (state == RecordingState::kRecording) {
+        stop_requested = true;
+        stop_pts_us = RelativePts(now_us, first_pts_us);
+        state = RecordingState::kFinalizing;
+        notify_state = RecordingState::kFinalizing;
+        notify = true;
+        wake_writer = true;
+      }
+    }
+    if (notify) {
+      Notify(notify_state);
+    }
+    if (wake_writer) {
+      cv.notify_all();
+    }
+    return Status::Ok;
+  }
+
+  bool PollKeyframeRequest(std::uint64_t now_ms, bool* send_request) {
+    if (send_request != nullptr) {
+      *send_request = false;
+    }
+    bool timed_out = false;
+    bool request = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (state != RecordingState::kWaitingKeyframe) {
+        return false;
+      }
+      const std::uint64_t elapsed = now_ms >= start_ms ? now_ms - start_ms : 0;
+      if (elapsed >= options.keyframe_timeout_ms) {
+        cached_sps.clear();
+        cached_pps.clear();
+        target_path.clear();
+        message = "未等到关键帧：请确认画面正在推流";
+        state = RecordingState::kFailed;
+        timed_out = true;
+      } else if (!keyframe_requested ||
+                 now_ms >= last_keyframe_request_ms + options.keyframe_retry_ms) {
+        keyframe_requested = true;
+        last_keyframe_request_ms = now_ms;
+        request = true;
+      }
+    }
+    if (timed_out) {
+      Notify(RecordingState::kFailed);
+      return false;
+    }
+    if (request && send_request != nullptr) {
+      *send_request = true;
+    }
+    return true;
+  }
+
+  void OfferFrame(const std::uint8_t* annexb, std::size_t size, bool keyframe, std::uint64_t recv_us) {
+    if (annexb == nullptr || size == 0) {
+      return;
+    }
+    H264AccessUnitInfo info{};
+    if (!ScanH264AccessUnit(annexb, size, &info)) {
+      return;
+    }
+    RecordingState notify_state = RecordingState::kIdle;
+    bool notify = false;
+    bool wake_writer = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (state == RecordingState::kWaitingKeyframe) {
+        if (info.has_sps) {
+          cached_sps = info.sps;
+        }
+        if (info.has_pps) {
+          cached_pps = info.pps;
+        }
+        if (!keyframe || !info.has_idr || cached_sps.empty() || cached_pps.empty()) {
+          return;
+        }
+        H264SpsInfo sps_info{};
+        if (!ParseH264Sps(cached_sps.data(), cached_sps.size(), &sps_info)) {
+          return;
+        }
+        active_sps = cached_sps;
+        active_pps = cached_pps;
+        width = sps_info.width;
+        height = sps_info.height;
+        first_pts_us = recv_us;
+        last_pts_us = 0;
+        QueuedSample sample;
+        sample.keyframe = true;
+        sample.pts_us = 0;
+        if (!info.has_sps || !info.has_pps) {
+          AppendStartCodeNal(&sample.data, active_sps);
+          AppendStartCodeNal(&sample.data, active_pps);
+        }
+        sample.data.insert(sample.data.end(), annexb, annexb + size);
+        queue.push_back(std::move(sample));
+        state = RecordingState::kRecording;
+        notify_state = RecordingState::kRecording;
+        notify = true;
+        if (!writer_started) {
+          writer_started = true;
+          writer_exited = false;
+          const std::uint64_t generation = ++writer_generation;
+          try {
+            std::shared_ptr<Core> self = shared_from_this();
+            writer = std::thread([self, generation]() { self->WriterLoop(generation); });
+          } catch (...) {
+            writer_started = false;
+            writer_exited = true;
+            queue.clear();
+            message = "无法启动录像写线程";
+            state = RecordingState::kFailed;
+            notify_state = RecordingState::kFailed;
+            failed = true;
+          }
+        }
+        wake_writer = true;
+      } else if (state == RecordingState::kRecording) {
+        bool changed = false;
+        if (info.has_sps && info.sps != active_sps) {
+          changed = true;
+        }
+        if (info.has_pps && info.pps != active_pps) {
+          changed = true;
+        }
+        if (info.has_sps) {
+          H264SpsInfo sps_info{};
+          if (ParseH264Sps(info.sps.data(), info.sps.size(), &sps_info) &&
+              (sps_info.width != width || sps_info.height != height)) {
+            changed = true;
+          }
+        }
+        if (changed) {
+          pending_notice = "分辨率已变化，已停止，请重新开始";
+          stop_requested = true;
+          stop_pts_us = RelativePts(recv_us, first_pts_us);
+          state = RecordingState::kFinalizing;
+          notify_state = RecordingState::kFinalizing;
+          notify = true;
+          wake_writer = true;
+        } else if (queue.size() >= options.queue_capacity) {
+          failed = true;
+          failure_message = "写入速度跟不上帧率，已停止以避免生成不完整文件";
+          abort_requested = true;
+          stop_requested = true;
+          stop_pts_us = RelativePts(recv_us, first_pts_us);
+          queue.clear();
+          state = RecordingState::kFinalizing;
+          notify_state = RecordingState::kFinalizing;
+          notify = true;
+          wake_writer = true;
+        } else {
+          const std::uint64_t rel = recv_us > first_pts_us ? recv_us - first_pts_us : 0;
+          std::uint64_t pts = rel;
+          if (pts <= last_pts_us) {
+            pts = last_pts_us + 1000;
+          }
+          QueuedSample sample;
+          sample.data.assign(annexb, annexb + size);
+          sample.pts_us = pts;
+          sample.keyframe = keyframe && info.has_idr;
+          last_pts_us = pts;
+          queue.push_back(std::move(sample));
+          wake_writer = true;
+        }
+      }
+    }
+    if (notify) {
+      Notify(notify_state);
+    }
+    if (wake_writer) {
+      cv.notify_all();
+    }
+  }
+
+  void OnStreamStopped(std::uint64_t now_us) {
+    if (kind != RecordingKind::kCamera) {
+      return;
+    }
+    RecordingState notify_state = RecordingState::kIdle;
+    bool notify = false;
+    bool wake_writer = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (state == RecordingState::kWaitingKeyframe) {
+        CancelWaitingLocked("摄像头画面已停止，未生成录像文件");
+        notify_state = RecordingState::kIdle;
+        notify = true;
+      } else if (state == RecordingState::kRecording) {
+        pending_notice = "摄像头画面已停止，已保存已录部分";
+        stop_requested = true;
+        stop_pts_us = RelativePts(now_us, first_pts_us);
+        state = RecordingState::kFinalizing;
+        notify_state = RecordingState::kFinalizing;
+        notify = true;
+        wake_writer = true;
+      }
+    }
+    if (notify) {
+      Notify(notify_state);
+    }
+    if (wake_writer) {
+      cv.notify_all();
+    }
+  }
+
+  void Shutdown(std::uint64_t now_us, std::uint32_t wait_ms) {
+    RecordingState notify_state = RecordingState::kIdle;
+    bool notify = false;
+    bool wake_writer = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (state == RecordingState::kWaitingKeyframe) {
+        CancelWaitingLocked("会话已结束，未生成录像文件");
+        notify_state = RecordingState::kIdle;
+        notify = true;
+      } else if (state == RecordingState::kRecording) {
+        pending_notice = "会话已结束，已保存已录部分";
+        stop_requested = true;
+        stop_pts_us = RelativePts(now_us, first_pts_us);
+        state = RecordingState::kFinalizing;
+        notify_state = RecordingState::kFinalizing;
+        notify = true;
+        wake_writer = true;
+      }
+    }
+    if (notify) {
+      Notify(notify_state);
+    }
+    if (wake_writer) {
+      cv.notify_all();
+    }
+    std::thread to_join;
+    bool timed_out = false;
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      cv.wait_for(lock, std::chrono::milliseconds(wait_ms), [this]() {
+        return state != RecordingState::kFinalizing && writer_exited;
+      });
+      timed_out = !(state != RecordingState::kFinalizing && writer_exited);
+      if (writer.joinable()) {
+        to_join = std::move(writer);
+      }
+    }
+    if (to_join.joinable()) {
+      if (timed_out) {
+        // 写线程持有 Core 的 shared_ptr：detach 后它自己收尾并释放，H264Recorder 析构安全。
+        to_join.detach();
+      } else {
+        to_join.join();
+      }
+    }
+  }
+
+  bool WaitFinalized(std::uint32_t timeout_ms) {
+    std::unique_lock<std::mutex> lock(mutex);
+    return cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                       [this]() { return state != RecordingState::kFinalizing; });
+  }
+
+  RecordingSnapshot Snapshot() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    RecordingSnapshot snapshot{};
+    snapshot.state = state;
+    snapshot.frames = frames;
+    snapshot.bytes = bytes;
+    snapshot.duration_ms = duration_ms;
+    if (state == RecordingState::kRecording || state == RecordingState::kFinalizing) {
+      snapshot.duration_ms = last_pts_us / 1000u;
+    }
+    snapshot.width = width;
+    snapshot.height = height;
+    return snapshot;
+  }
+
+  std::string Message() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return message;
+  }
+
+  std::string Path() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return final_path;
+  }
+
+  void WriterLoop(std::uint64_t generation) {
+    struct ExitGuard {
+      Core* core;
+      std::uint64_t generation;
+      ~ExitGuard() {
+        {
+          std::lock_guard<std::mutex> lock(core->mutex);
+          if (core->writer_generation == generation) {
+            core->writer_exited = true;
+          }
+        }
+        core->cv.notify_all();
+      }
+    } exit_guard{this, generation};
+
+    RecordingWriterFactory factory;
+    std::string target;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      factory = writer_factory;
+      target = target_path;
+    }
+    std::unique_ptr<H264RecordingWriter> writer_instance;
+    bool opened = false;
+    for (;;) {
+      QueuedSample sample;
+      bool have_sample = false;
+      bool finish = false;
+      bool abort = false;
+      std::uint64_t end_pts_us = 0;
+      {
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait(lock, [this]() { return !queue.empty() || stop_requested || abort_requested; });
+        if (abort_requested) {
+          abort = true;
+        } else if (!queue.empty()) {
+          sample = std::move(queue.front());
+          queue.pop_front();
+          have_sample = true;
+        } else if (stop_requested) {
+          finish = true;
+          end_pts_us = stop_pts_us;
+        }
+      }
+      if (abort) {
+        if (writer_instance) {
+          writer_instance->Abort();
+        }
+        std::function<void(RecordingState)> callback;
+        {
+          std::lock_guard<std::mutex> lock(mutex);
+          message = failure_message.empty() ? std::string("保存失败：写入录像文件失败")
+                                            : failure_message;
+          state = RecordingState::kFailed;
+          callback = state_callback;
+        }
+        cv.notify_all();
+        if (callback) {
+          try {
+            callback(RecordingState::kFailed);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      if (have_sample) {
+        if (!writer_instance) {
+          writer_instance = factory ? factory()
+                                    : std::unique_ptr<H264RecordingWriter>(new Mp4FileWriter());
+        }
+        Status status = Status::Ok;
+        if (!opened) {
+          status = writer_instance->Open(target);
+          if (IsOk(status)) {
+            opened = true;
+          }
+        }
+        if (IsOk(status)) {
+          status = writer_instance->WriteSample(sample.data.data(), sample.data.size(),
+                                                sample.pts_us, sample.keyframe);
+        }
+        if (!IsOk(status)) {
+          writer_instance->Abort();
+          const std::string failure = FailureMessage(status, !opened);
+          std::function<void(RecordingState)> callback;
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            failed = true;
+            failure_message = failure;
+            queue.clear();
+            abort_requested = true;
+            stop_requested = true;
+            message = failure;
+            state = RecordingState::kFailed;
+            callback = state_callback;
+          }
+          cv.notify_all();
+          if (callback) {
+            try {
+              callback(RecordingState::kFailed);
+            } catch (...) {
+            }
+          }
+          return;
+        }
+        {
+          std::lock_guard<std::mutex> lock(mutex);
+          ++frames;
+          bytes += sample.data.size();
+        }
+        continue;
+      }
+      if (finish) {
+        if (!opened || !writer_instance) {
+          std::function<void(RecordingState)> callback;
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            message = "保存失败：没有可写入的视频样本";
+            state = RecordingState::kFailed;
+            callback = state_callback;
+          }
+          cv.notify_all();
+          if (callback) {
+            try {
+              callback(RecordingState::kFailed);
+            } catch (...) {
+            }
+          }
+          return;
+        }
+        const Status status = writer_instance->Finish(end_pts_us);
+        if (IsOk(status)) {
+          const std::string saved_path = writer_instance->final_path();
+          const std::uint64_t saved_duration = writer_instance->duration_ms();
+          std::function<void(RecordingState)> callback;
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            final_path = saved_path;
+            duration_ms = saved_duration;
+            message = pending_notice;
+            state = RecordingState::kIdle;
+            callback = state_callback;
+          }
+          cv.notify_all();
+          if (callback) {
+            try {
+              callback(RecordingState::kIdle);
+            } catch (...) {
+            }
+          }
+        } else {
+          writer_instance->Abort();
+          const std::string failure = FailureMessage(status, false);
+          std::function<void(RecordingState)> callback;
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            message = failure;
+            state = RecordingState::kFailed;
+            callback = state_callback;
+          }
+          cv.notify_all();
+          if (callback) {
+            try {
+              callback(RecordingState::kFailed);
+            } catch (...) {
+            }
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  const RecordingKind kind;
+  RecordingOptions options;
+
+  mutable std::mutex mutex;
+  std::condition_variable cv;
+  std::function<void(RecordingState)> state_callback;
+  RecordingWriterFactory writer_factory;
+
+  RecordingState state{RecordingState::kIdle};
+  std::string directory;
+  std::string target_path;
+  std::string final_path;
+  std::string message;
+  std::string pending_notice;
+  std::string failure_message;
+  std::thread writer;
+  bool writer_started{false};
+  bool writer_exited{true};
+  std::uint64_t writer_generation{0};
+  bool stop_requested{false};
+  bool abort_requested{false};
+  bool failed{false};
+  bool keyframe_requested{false};
+  std::uint64_t start_ms{0};
+  std::uint64_t last_keyframe_request_ms{0};
+  std::uint64_t first_pts_us{0};
+  std::uint64_t last_pts_us{0};
+  std::uint64_t stop_pts_us{0};
+  std::deque<QueuedSample> queue;
+  std::uint64_t frames{0};
+  std::uint64_t bytes{0};
+  std::uint64_t duration_ms{0};
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+  std::vector<std::uint8_t> cached_sps;
+  std::vector<std::uint8_t> cached_pps;
+  std::vector<std::uint8_t> active_sps;
+  std::vector<std::uint8_t> active_pps;
+};
+
 const char* RecordingKindTag(RecordingKind kind) noexcept {
   return kind == RecordingKind::kCamera ? "camera" : "screen";
 }
@@ -95,583 +737,52 @@ Status EnsureRecordingDirectory(const std::string& directory) {
 }
 
 H264Recorder::H264Recorder(RecordingKind kind, RecordingOptions options)
-    : kind_(kind), options_(options) {
-  if (options_.queue_capacity == 0) {
-    options_.queue_capacity = 1;
-  }
-}
+    : core_(std::make_shared<Core>(kind, options)) {}
 
-H264Recorder::~H264Recorder() {
-  Shutdown(MonotonicUs(), 5000);
-  std::thread to_join;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (writer_.joinable()) {
-      to_join = std::move(writer_);
-    }
-  }
-  if (to_join.joinable()) {
-    to_join.join();
-  }
-}
+H264Recorder::~H264Recorder() { core_->Shutdown(MonotonicUs(), 5000); }
 
 void H264Recorder::SetStateCallback(std::function<void(RecordingState)> callback) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  state_callback_ = std::move(callback);
+  core_->SetStateCallback(std::move(callback));
 }
 
 void H264Recorder::SetWriterFactory(RecordingWriterFactory factory) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  writer_factory_ = std::move(factory);
-}
-
-void H264Recorder::ResetLocked() {
-  queue_.clear();
-  directory_.clear();
-  target_path_.clear();
-  final_path_.clear();
-  message_.clear();
-  pending_notice_.clear();
-  failure_message_.clear();
-  writer_started_ = false;
-  stop_requested_ = false;
-  abort_requested_ = false;
-  failed_ = false;
-  keyframe_requested_ = false;
-  start_ms_ = 0;
-  last_keyframe_request_ms_ = 0;
-  first_pts_us_ = 0;
-  last_pts_us_ = 0;
-  stop_pts_us_ = 0;
-  frames_ = 0;
-  bytes_ = 0;
-  duration_ms_ = 0;
-  width_ = 0;
-  height_ = 0;
-  cached_sps_.clear();
-  cached_pps_.clear();
-  active_sps_.clear();
-  active_pps_.clear();
-}
-
-void H264Recorder::CancelWaitingLocked(const char* notice) {
-  cached_sps_.clear();
-  cached_pps_.clear();
-  target_path_.clear();
-  message_ = notice == nullptr ? std::string() : std::string(notice);
-  state_ = RecordingState::kIdle;
-}
-
-void H264Recorder::Notify(RecordingState state) {
-  std::function<void(RecordingState)> callback;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    callback = state_callback_;
-  }
-  if (callback) {
-    try {
-      callback(state);
-    } catch (...) {
-    }
-  }
+  std::lock_guard<std::mutex> lock(core_->mutex);
+  core_->writer_factory = std::move(factory);
 }
 
 Status H264Recorder::Start(const std::string& directory, std::uint64_t epoch_ms,
                            std::uint64_t now_ms) {
-  if (directory.empty()) {
-    return Status::InvalidArgument;
-  }
-  const Status ensured = EnsureRecordingDirectory(directory);
-  if (!IsOk(ensured)) {
-    return ensured;
-  }
-  std::string target;
-  for (int attempt = 0; attempt < 1000; ++attempt) {
-    const std::string name = std::string("NYCDesk-") + RecordingKindTag(kind_) + "-" +
-                             std::to_string(epoch_ms) +
-                             (attempt == 0 ? std::string() : "-" + std::to_string(attempt + 1)) +
-                             ".mp4";
-    const std::string candidate = JoinPath(directory, name);
-    platform::EntryInfo part{};
-    platform::EntryInfo full{};
-    const Status part_status = platform::QueryEntryInfo(candidate + ".part", &part);
-    const Status full_status = platform::QueryEntryInfo(candidate, &full);
-    if (!IsOk(part_status) || !IsOk(full_status)) {
-      return Status::IoError;
-    }
-    if (!part.exists && !full.exists) {
-      target = candidate;
-      break;
-    }
-  }
-  if (target.empty()) {
-    return Status::AlreadyExists;
-  }
-  std::thread previous;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ == RecordingState::kWaitingKeyframe || state_ == RecordingState::kRecording ||
-        state_ == RecordingState::kFinalizing) {
-      return Status::Busy;
-    }
-    previous = std::move(writer_);
-  }
-  if (previous.joinable()) {
-    previous.join();
-  }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ == RecordingState::kWaitingKeyframe || state_ == RecordingState::kRecording ||
-        state_ == RecordingState::kFinalizing) {
-      return Status::Busy;
-    }
-    ResetLocked();
-    directory_ = directory;
-    target_path_ = target;
-    start_ms_ = now_ms;
-    state_ = RecordingState::kWaitingKeyframe;
-  }
-  Notify(RecordingState::kWaitingKeyframe);
-  return Status::Ok;
+  return core_->Start(directory, epoch_ms, now_ms);
 }
 
-Status H264Recorder::Stop(std::uint64_t now_us) {
-  RecordingState notify_state = RecordingState::kIdle;
-  bool notify = false;
-  bool wake_writer = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ == RecordingState::kWaitingKeyframe) {
-      CancelWaitingLocked("已取消：未收到关键帧，未生成录像文件");
-      notify_state = RecordingState::kIdle;
-      notify = true;
-    } else if (state_ == RecordingState::kRecording) {
-      stop_requested_ = true;
-      stop_pts_us_ = RelativePts(now_us, first_pts_us_);
-      state_ = RecordingState::kFinalizing;
-      notify_state = RecordingState::kFinalizing;
-      notify = true;
-      wake_writer = true;
-    }
-  }
-  if (notify) {
-    Notify(notify_state);
-  }
-  if (wake_writer) {
-    cv_.notify_all();
-  }
-  return Status::Ok;
-}
-
-bool H264Recorder::PollKeyframeRequest(std::uint64_t now_ms, bool* send_request) {
-  if (send_request != nullptr) {
-    *send_request = false;
-  }
-  bool timed_out = false;
-  bool request = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ != RecordingState::kWaitingKeyframe) {
-      return false;
-    }
-    const std::uint64_t elapsed = now_ms >= start_ms_ ? now_ms - start_ms_ : 0;
-    if (elapsed >= options_.keyframe_timeout_ms) {
-      cached_sps_.clear();
-      cached_pps_.clear();
-      target_path_.clear();
-      message_ = "未等到关键帧：请确认画面正在推流";
-      state_ = RecordingState::kFailed;
-      timed_out = true;
-    } else if (!keyframe_requested_ ||
-               now_ms >= last_keyframe_request_ms_ + options_.keyframe_retry_ms) {
-      keyframe_requested_ = true;
-      last_keyframe_request_ms_ = now_ms;
-      request = true;
-    }
-  }
-  if (timed_out) {
-    Notify(RecordingState::kFailed);
-    return false;
-  }
-  if (request && send_request != nullptr) {
-    *send_request = true;
-  }
-  return true;
-}
+Status H264Recorder::Stop(std::uint64_t now_us) { return core_->Stop(now_us); }
 
 void H264Recorder::OfferFrame(const std::uint8_t* annexb, std::size_t size, bool keyframe,
                               std::uint64_t recv_us) {
-  if (annexb == nullptr || size == 0) {
-    return;
-  }
-  H264AccessUnitInfo info{};
-  if (!ScanH264AccessUnit(annexb, size, &info)) {
-    return;
-  }
-  RecordingState notify_state = RecordingState::kIdle;
-  bool notify = false;
-  bool wake_writer = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ == RecordingState::kWaitingKeyframe) {
-      if (info.has_sps) {
-        cached_sps_ = info.sps;
-      }
-      if (info.has_pps) {
-        cached_pps_ = info.pps;
-      }
-      if (!keyframe || !info.has_idr || cached_sps_.empty() || cached_pps_.empty()) {
-        return;
-      }
-      H264SpsInfo sps_info{};
-      if (!ParseH264Sps(cached_sps_.data(), cached_sps_.size(), &sps_info)) {
-        return;
-      }
-      active_sps_ = cached_sps_;
-      active_pps_ = cached_pps_;
-      width_ = sps_info.width;
-      height_ = sps_info.height;
-      first_pts_us_ = recv_us;
-      last_pts_us_ = 0;
-      QueuedSample sample;
-      sample.keyframe = true;
-      sample.pts_us = 0;
-      if (!info.has_sps || !info.has_pps) {
-        AppendStartCodeNal(&sample.data, active_sps_);
-        AppendStartCodeNal(&sample.data, active_pps_);
-      }
-      sample.data.insert(sample.data.end(), annexb, annexb + size);
-      queue_.push_back(std::move(sample));
-      state_ = RecordingState::kRecording;
-      notify_state = RecordingState::kRecording;
-      notify = true;
-      if (!writer_started_) {
-        writer_started_ = true;
-        try {
-          writer_ = std::thread(&H264Recorder::WriterLoop, this);
-        } catch (...) {
-          writer_started_ = false;
-          queue_.clear();
-          message_ = "无法启动录像写线程";
-          state_ = RecordingState::kFailed;
-          notify_state = RecordingState::kFailed;
-          failed_ = true;
-        }
-      }
-      wake_writer = true;
-    } else if (state_ == RecordingState::kRecording) {
-      bool changed = false;
-      if (info.has_sps && info.sps != active_sps_) {
-        changed = true;
-      }
-      if (info.has_pps && info.pps != active_pps_) {
-        changed = true;
-      }
-      if (info.has_sps) {
-        H264SpsInfo sps_info{};
-        if (ParseH264Sps(info.sps.data(), info.sps.size(), &sps_info) &&
-            (sps_info.width != width_ || sps_info.height != height_)) {
-          changed = true;
-        }
-      }
-      if (changed) {
-        pending_notice_ = "分辨率已变化，已停止，请重新开始";
-        stop_requested_ = true;
-        stop_pts_us_ = RelativePts(recv_us, first_pts_us_);
-        state_ = RecordingState::kFinalizing;
-        notify_state = RecordingState::kFinalizing;
-        notify = true;
-        wake_writer = true;
-      } else if (queue_.size() >= options_.queue_capacity) {
-        failed_ = true;
-        failure_message_ = "写入速度跟不上帧率，已停止以避免生成不完整文件";
-        abort_requested_ = true;
-        stop_requested_ = true;
-        stop_pts_us_ = RelativePts(recv_us, first_pts_us_);
-        queue_.clear();
-        state_ = RecordingState::kFinalizing;
-        notify_state = RecordingState::kFinalizing;
-        notify = true;
-        wake_writer = true;
-      } else {
-        const std::uint64_t rel = recv_us > first_pts_us_ ? recv_us - first_pts_us_ : 0;
-        std::uint64_t pts = rel;
-        if (pts <= last_pts_us_) {
-          pts = last_pts_us_ + 1000;
-        }
-        QueuedSample sample;
-        sample.data.assign(annexb, annexb + size);
-        sample.pts_us = pts;
-        sample.keyframe = keyframe && info.has_idr;
-        last_pts_us_ = pts;
-        queue_.push_back(std::move(sample));
-        wake_writer = true;
-      }
-    }
-  }
-  if (notify) {
-    Notify(notify_state);
-  }
-  if (wake_writer) {
-    cv_.notify_all();
-  }
+  core_->OfferFrame(annexb, size, keyframe, recv_us);
 }
 
-void H264Recorder::OnStreamStopped(std::uint64_t now_us) {
-  if (kind_ != RecordingKind::kCamera) {
-    return;
-  }
-  RecordingState notify_state = RecordingState::kIdle;
-  bool notify = false;
-  bool wake_writer = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ == RecordingState::kWaitingKeyframe) {
-      CancelWaitingLocked("摄像头画面已停止，未生成录像文件");
-      notify_state = RecordingState::kIdle;
-      notify = true;
-    } else if (state_ == RecordingState::kRecording) {
-      pending_notice_ = "摄像头画面已停止，已保存已录部分";
-      stop_requested_ = true;
-      stop_pts_us_ = RelativePts(now_us, first_pts_us_);
-      state_ = RecordingState::kFinalizing;
-      notify_state = RecordingState::kFinalizing;
-      notify = true;
-      wake_writer = true;
-    }
-  }
-  if (notify) {
-    Notify(notify_state);
-  }
-  if (wake_writer) {
-    cv_.notify_all();
-  }
+bool H264Recorder::PollKeyframeRequest(std::uint64_t now_ms, bool* send_request) {
+  return core_->PollKeyframeRequest(now_ms, send_request);
 }
+
+void H264Recorder::OnStreamStopped(std::uint64_t now_us) { core_->OnStreamStopped(now_us); }
 
 void H264Recorder::Shutdown(std::uint64_t now_us, std::uint32_t wait_ms) {
-  RecordingState notify_state = RecordingState::kIdle;
-  bool notify = false;
-  bool wake_writer = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ == RecordingState::kWaitingKeyframe) {
-      CancelWaitingLocked("会话已结束，未生成录像文件");
-      notify_state = RecordingState::kIdle;
-      notify = true;
-    } else if (state_ == RecordingState::kRecording) {
-      pending_notice_ = "会话已结束，已保存已录部分";
-      stop_requested_ = true;
-      stop_pts_us_ = RelativePts(now_us, first_pts_us_);
-      state_ = RecordingState::kFinalizing;
-      notify_state = RecordingState::kFinalizing;
-      notify = true;
-      wake_writer = true;
-    }
-  }
-  if (notify) {
-    Notify(notify_state);
-  }
-  if (wake_writer) {
-    cv_.notify_all();
-  }
-  WaitFinalized(wait_ms);
-  std::thread to_join;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (writer_.joinable()) {
-      to_join = std::move(writer_);
-    }
-  }
-  if (to_join.joinable()) {
-    to_join.join();
-  }
+  core_->Shutdown(now_us, wait_ms);
 }
 
 bool H264Recorder::WaitFinalized(std::uint32_t timeout_ms) {
-  std::unique_lock<std::mutex> lock(mutex_);
-  return cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                      [this]() { return state_ != RecordingState::kFinalizing; });
+  return core_->WaitFinalized(timeout_ms);
 }
 
-RecordingSnapshot H264Recorder::Snapshot() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  RecordingSnapshot snapshot{};
-  snapshot.state = state_;
-  snapshot.frames = frames_;
-  snapshot.bytes = bytes_;
-  snapshot.duration_ms = duration_ms_;
-  snapshot.width = width_;
-  snapshot.height = height_;
-  return snapshot;
-}
+RecordingSnapshot H264Recorder::Snapshot() const { return core_->Snapshot(); }
 
-std::string H264Recorder::message() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return message_;
-}
+std::string H264Recorder::message() const { return core_->Message(); }
 
-std::string H264Recorder::path() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return final_path_;
-}
+std::string H264Recorder::path() const { return core_->Path(); }
 
-void H264Recorder::WriterLoop() {
-  RecordingWriterFactory factory;
-  std::string target;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    factory = writer_factory_;
-    target = target_path_;
-  }
-  std::unique_ptr<H264RecordingWriter> writer;
-  bool opened = false;
-  for (;;) {
-    QueuedSample sample;
-    bool have_sample = false;
-    bool finish = false;
-    bool abort = false;
-    std::uint64_t end_pts_us = 0;
-    {
-      std::unique_lock<std::mutex> lock(mutex_);
-      cv_.wait(lock, [this]() { return !queue_.empty() || stop_requested_ || abort_requested_; });
-      if (abort_requested_) {
-        abort = true;
-      } else if (!queue_.empty()) {
-        sample = std::move(queue_.front());
-        queue_.pop_front();
-        have_sample = true;
-      } else if (stop_requested_) {
-        finish = true;
-        end_pts_us = stop_pts_us_;
-      }
-    }
-    if (abort) {
-      if (writer) {
-        writer->Abort();
-      }
-      std::function<void(RecordingState)> callback;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        message_ = failure_message_.empty() ? std::string("保存失败：写入录像文件失败")
-                                            : failure_message_;
-        state_ = RecordingState::kFailed;
-        callback = state_callback_;
-      }
-      cv_.notify_all();
-      if (callback) {
-        try {
-          callback(RecordingState::kFailed);
-        } catch (...) {
-        }
-      }
-      return;
-    }
-    if (have_sample) {
-      if (!writer) {
-        writer = factory ? factory() : std::unique_ptr<H264RecordingWriter>(new Mp4FileWriter());
-      }
-      Status status = Status::Ok;
-      if (!opened) {
-        status = writer->Open(target);
-        if (IsOk(status)) {
-          opened = true;
-        }
-      }
-      if (IsOk(status)) {
-        status = writer->WriteSample(sample.data.data(), sample.data.size(), sample.pts_us,
-                                     sample.keyframe);
-      }
-      if (!IsOk(status)) {
-        writer->Abort();
-        const std::string failure = FailureMessage(status, !opened);
-        std::function<void(RecordingState)> callback;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          failed_ = true;
-          failure_message_ = failure;
-          queue_.clear();
-          abort_requested_ = true;
-          stop_requested_ = true;
-          message_ = failure;
-          state_ = RecordingState::kFailed;
-          callback = state_callback_;
-        }
-        cv_.notify_all();
-        if (callback) {
-          try {
-            callback(RecordingState::kFailed);
-          } catch (...) {
-          }
-        }
-        return;
-      }
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++frames_;
-        bytes_ += sample.data.size();
-      }
-      continue;
-    }
-    if (finish) {
-      if (!opened || !writer) {
-        std::function<void(RecordingState)> callback;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          message_ = "保存失败：没有可写入的视频样本";
-          state_ = RecordingState::kFailed;
-          callback = state_callback_;
-        }
-        cv_.notify_all();
-        if (callback) {
-          try {
-            callback(RecordingState::kFailed);
-          } catch (...) {
-          }
-        }
-        return;
-      }
-      const Status status = writer->Finish(end_pts_us);
-      if (IsOk(status)) {
-        const std::string saved_path = writer->final_path();
-        const std::uint64_t duration = writer->duration_ms();
-        std::function<void(RecordingState)> callback;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          final_path_ = saved_path;
-          duration_ms_ = duration;
-          message_ = pending_notice_;
-          state_ = RecordingState::kIdle;
-          callback = state_callback_;
-        }
-        cv_.notify_all();
-        if (callback) {
-          try {
-            callback(RecordingState::kIdle);
-          } catch (...) {
-          }
-        }
-      } else {
-        writer->Abort();
-        const std::string failure = FailureMessage(status, false);
-        std::function<void(RecordingState)> callback;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          message_ = failure;
-          state_ = RecordingState::kFailed;
-          callback = state_callback_;
-        }
-        cv_.notify_all();
-        if (callback) {
-          try {
-            callback(RecordingState::kFailed);
-          } catch (...) {
-          }
-        }
-      }
-      return;
-    }
-  }
-}
+RecordingKind H264Recorder::kind() const noexcept { return core_->kind; }
 
 }  // namespace media
 }  // namespace nycdesk

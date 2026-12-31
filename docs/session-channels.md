@@ -315,15 +315,18 @@ stream_id 都在手上，与 Android `VideoFrameAssembler.CompleteFrame` 同构�
   `keyframe_request(Recovery, frame_id=0, stream_id)`，5s 超时 → failed
   「未等到关键帧：请确认画面正在推流」；队列溢出/写入失败删 `.part` 并报中文原因；
   stop 幂等、停止即封装；录中分辨率/参数集变化保留已录部分并停（idle + message
-  「分辨率已变化，已停止，请重新开始」）；摄像头进入 Stopped/Denied/Error 或离开 Streaming
-  时兜底收尾（Starting 不误停），会话结束两路 Shutdown 并有界等待写线程。
+  「分辨率已变化，已停止，请重新开始」）；摄像头进入 Stopped/Denied/Error 或从 Streaming
+  切到其它状态时兜底收尾（重复 state=Streaming 的通知、Starting 都不误停），会话结束两路
+  Shutdown 并有界等待写线程（最多 wait_ms，超时 detach 持有共享 Core 的写线程自行收尾）。
 * **MP4 封装**（`common/media/mp4_muxer.{hpp,cpp}`）：自写单轨 muxer（仅标准库），
   `ftyp` + `mdat`（流式写、Finish 回填大小）+ `moov`（mvhd/trak/tkhd/mdia/mdhd/hdlr/minf/
-  vmhd/dinf/dref/stbl：stsd avc1+avcC、stts、stss、stsc、stsz、stco/co64）；样本为 4 字节
+  vmhd/dinf/dref/stbl：stsd avc1+avcC、stts、stss、stsc、stsz、stco）；样本为 4 字节
   大端长度前缀 AVCC（SPS/PPS 剥进 avcC）；宽高来自 SPS 解析（含 frame_cropping）；时间轴用
-  本端单调时钟（timescale 1000、严格递增 ≥1ms/帧）；Finish 自校验（首样本 IDR、stss[0]=1、
-  样本数一致、PTS 递增、时长>0、顶层盒子链完整）后 `.part` 不覆盖 rename 为
-  `NYCDesk-{screen,camera}-<epochMs>.mp4`；失败删除 `.part`。
+  本端单调时钟（timescale 1000、严格递增 ≥1ms/帧）。单 mdat 上限 4 GiB（AddSample 与 Finish
+  同一公式拒绝，只写 32 位 stco，无 co64 死分支）。首样本 IDR/stss[0]=1/样本数一致/PTS 递增/
+  时长>0 由 AddSample 校验与 BuildMoov 构造保证（单测逐项断言）；Finish 的 `VerifyFile` 自校验
+  顶层盒子链（ftyp 开头、ftyp/mdat/moov 依次衔接且总长等于文件大小、moov 内含 avcC）后
+  `.part` 不覆盖 rename 为 `NYCDesk-{screen,camera}-<epochMs>.mp4`；失败删除 `.part`。
 * **FFI v1.37 / ABI `0x00010025` / 事件 22 `NYCDESK_EVENT_RECORDING_STATE` / 6 个导出**：
   `nycdesk_record_available/start/stop/status/message/path` + `NycdeskRecordingStatus`
   （`struct_size` 前缀；字段 `state` / `uint64_t frames` / `uint64_t bytes` / `uint64_t

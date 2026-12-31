@@ -1199,7 +1199,7 @@ typedef struct NycdeskRecordingStatus {
   int32_t state;        /* NYCDESK_RECORD_STATE_* */
   uint64_t frames;      /* 已写入文件的视频样本数 */
   uint64_t bytes;       /* 已写入的样本载荷累计字节数 */
-  uint64_t duration_ms; /* 已录时长（毫秒；录制中为首末样本差，封装后为 MP4 时长） */
+  uint64_t duration_ms; /* 已录时长（毫秒；录制中/封装中实时为首末样本差，封装后为 MP4 时长） */
 } NycdeskRecordingStatus;
 
 int32_t nycdesk_record_available(NycdeskInstance* instance);
@@ -1229,10 +1229,11 @@ const char* nycdesk_record_path(NycdeskInstance* instance, int32_t kind);
 - **队列溢出/写入失败**：有界队列 90 帧；溢出 → failed + message「写入速度跟不上帧率，已停止
   以避免生成不完整文件」；写盘失败按原因分类（磁盘空间不足/无写入权限/同名已存在/超过
   4 GiB/无法创建/写入失败），`.part` 一律删除、不产出可发布 `.mp4`。
-- **摄像头流停止/会话结束**：摄像头进入 `Stopped`/`Denied`/`Error` 或从 `Streaming` 离开
-  （`Starting` 是「正在开」，不误停刚按下的录制）时，正在录的那段保留已录部分并停（message
-  「摄像头画面已停止，已保存已录部分」）；会话断开/取消/销毁时两路收尾（有界等待写线程，最多
-  5s），之后 `FinishSession` 把录制器摘掉、快照/path/message 清空，旧录制器的迟到回调不再改写状态。
+- **摄像头流停止/会话结束**：摄像头进入 `Stopped`/`Denied`/`Error` 或从 `Streaming` 切到其它
+  状态（重复 `state=Streaming` 的通知与 `Starting` 都不误停）时，正在录的那段保留已录部分并停
+  （message「摄像头画面已停止，已保存已录部分」）；会话断开/取消/销毁时两路收尾（有界等待写线程
+  最多 5s，超时 detach 持有共享 Core 的写线程自行收尾，不无限 join），之后 `FinishSession` 把
+  录制器摘掉、快照/path/message 清空，旧录制器的迟到回调不再改写状态。
 - **事件 22**：每次状态转换一条，payload = 8 字节小端 `(int32 kind, int32 state)`；新会话
   （`StartClientSession`）与断开重置发**全零** payload（两路各一条），真实值一律取
   `nycdesk_record_status` 快照。

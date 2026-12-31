@@ -328,13 +328,22 @@ TEST(mp4_muxer_pts_strictly_increasing_and_cropped_sps) {
   if (moov == nullptr) {
     return;
   }
-  const Box* trak = FindBox(ChildBoxes(file, *moov), "trak");
+  const std::vector<Box> moov_children = ChildBoxes(file, *moov);
+  const Box* trak = FindBox(moov_children, "trak");
   CHECK(trak != nullptr);
-  const Box* mdia = trak == nullptr ? nullptr : FindBox(ChildBoxes(file, *trak), "mdia");
-  const Box* minf = mdia == nullptr ? nullptr : FindBox(ChildBoxes(file, *mdia), "minf");
-  const Box* stbl = minf == nullptr ? nullptr : FindBox(ChildBoxes(file, *minf), "stbl");
+  const std::vector<Box> trak_children =
+      trak == nullptr ? std::vector<Box>() : ChildBoxes(file, *trak);
+  const Box* mdia = FindBox(trak_children, "mdia");
+  const std::vector<Box> mdia_children =
+      mdia == nullptr ? std::vector<Box>() : ChildBoxes(file, *mdia);
+  const Box* minf = FindBox(mdia_children, "minf");
+  const std::vector<Box> minf_children =
+      minf == nullptr ? std::vector<Box>() : ChildBoxes(file, *minf);
+  const Box* stbl = FindBox(minf_children, "stbl");
   CHECK(stbl != nullptr);
-  const Box* stts = stbl == nullptr ? nullptr : FindBox(ChildBoxes(file, *stbl), "stts");
+  const std::vector<Box> stbl_children =
+      stbl == nullptr ? std::vector<Box>() : ChildBoxes(file, *stbl);
+  const Box* stts = FindBox(stbl_children, "stts");
   CHECK(stts != nullptr);
   if (stts == nullptr) {
     return;

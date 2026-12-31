@@ -1024,6 +1024,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
                 if (!owner || !control) {
                   return;
                 }
+                std::array<std::uint8_t, 8> payload{};
                 {
                   std::lock_guard<std::mutex> lock(owner->mutex);
                   if (owner->recording_control != control) {
@@ -1031,11 +1032,13 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
                   }
                   SetRecordingPayloadLocked(owner.get(), kind,
                                             static_cast<int32_t>(recording_state));
+                  const std::size_t slot = kind == NYCDESK_RECORD_KIND_CAMERA ? 1u : 0u;
+                  payload = owner->recording_state_payload[slot];
                 }
-                const std::size_t slot = kind == NYCDESK_RECORD_KIND_CAMERA ? 1u : 0u;
-                EmitEvent(owner, NYCDESK_EVENT_RECORDING_STATE,
-                          owner->recording_state_payload[slot].data(),
-                          static_cast<std::uint32_t>(owner->recording_state_payload[slot].size()));
+                // 锁内已拷成局部副本：并发回调（Stop→finalizing 与写线程 Finish→idle）
+                // 再写共享缓冲也不会与 EmitEvent 的读取构成数据竞争。
+                EmitEvent(owner, NYCDESK_EVENT_RECORDING_STATE, payload.data(),
+                          static_cast<std::uint32_t>(payload.size()));
               });
         }
       }

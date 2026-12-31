@@ -210,6 +210,8 @@ set(NYCDESK_TEST_SOURCES
   # 压缩帧旁路录制器（状态机/关键帧节拍/溢出/分辨率变化/收尾）。
   ${NYCDESK_TEST_DIR}/mp4_muxer_test.cpp
   ${NYCDESK_TEST_DIR}/h264_recorder_test.cpp
+  # 桌面端录像接线（NYCD-499）：摄像头状态谓词 + 真回环会话（RunClient + 对端发帧）录出 MP4。
+  ${NYCDESK_TEST_DIR}/client_recording_test.cpp
   # 候选可达性（NYCD-145）：蜂窝网络下拿到被控端的私网候选时不该死等 6 秒。
   # 判据必须是纯函数才测得了——真实现场的输入（本机 10.69.x / 候选 192.168.110.x）
   # 在这里就是几行数据。
@@ -504,6 +506,7 @@ set(NYCDESK_TEST_SUITES
     # 桌面端录像（NYCD-499）：封装器与录制器各一条 ctest（前缀即过滤词，拼错 = 一条没跑）。
     mp4_muxer
     h264_recorder
+    client_recording
   )
 if(WIN32)
   list(APPEND NYCDESK_TEST_SUITES host_parent_gone)

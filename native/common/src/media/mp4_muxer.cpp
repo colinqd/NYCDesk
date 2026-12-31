@@ -30,11 +30,6 @@ void PutU32(std::vector<std::uint8_t>* out, std::uint32_t value) {
   out->push_back(static_cast<std::uint8_t>(value & 0xFFu));
 }
 
-void PutU64(std::vector<std::uint8_t>* out, std::uint64_t value) {
-  PutU32(out, static_cast<std::uint32_t>((value >> 32) & 0xFFFFFFFFu));
-  PutU32(out, static_cast<std::uint32_t>(value & 0xFFFFFFFFu));
-}
-
 void PutBytes(std::vector<std::uint8_t>* out, const std::uint8_t* data, std::size_t size) {
   if (data != nullptr && size > 0) {
     out->insert(out->end(), data, data + size);
@@ -593,7 +588,11 @@ Status Mp4Muxer::AddSample(const std::uint8_t* annexb, std::size_t size, std::ui
   if (avcc.empty()) {
     return Status::InvalidArgument;
   }
-  if (payload_bytes_ + avcc.size() > 0xFFFFFFE0ull) {
+  // 单 mdat 必须落在 32 位文件偏移内（stco 只写 32 位 offset，Finish 也要回填 32 位 mdat 大小）：
+  // 与 Finish 的判据完全同一条公式，避免出现「AddSample 收下、Finish 才拒绝」的 9 字节窗口。
+  const std::uint64_t used_without_sample = mdat_start_ + payload_bytes_ + 8u;
+  if (used_without_sample > 0xFFFFFFFFull ||
+      static_cast<std::uint64_t>(avcc.size()) > 0xFFFFFFFFull - used_without_sample) {
     return Status::NotSupported;  // 单 mdat 超过 4 GiB：本版明确拒绝，不写坏盒子
   }
   std::uint32_t pts_ms = 0;
@@ -701,16 +700,11 @@ std::vector<std::uint8_t> Mp4Muxer::BuildMoov(std::uint32_t end_ms) const {
   }
   const std::vector<std::uint8_t> stsz = FullBox("stsz", 0, 0, stsz_body);
 
+  // 单 mdat 上限 4 GiB 且 mdat 起点在 ftyp 之后，首样本偏移必在 32 位内：只写 stco。
   std::vector<std::uint8_t> chunk_offset_body;
   PutU32(&chunk_offset_body, 1);
-  std::vector<std::uint8_t> chunk_box;
-  if (samples_[0].offset <= 0xFFFFFFFFull) {
-    PutU32(&chunk_offset_body, static_cast<std::uint32_t>(samples_[0].offset));
-    chunk_box = FullBox("stco", 0, 0, chunk_offset_body);
-  } else {
-    PutU64(&chunk_offset_body, samples_[0].offset);
-    chunk_box = FullBox("co64", 0, 0, chunk_offset_body);
-  }
+  PutU32(&chunk_offset_body, static_cast<std::uint32_t>(samples_[0].offset));
+  const std::vector<std::uint8_t> chunk_box = FullBox("stco", 0, 0, chunk_offset_body);
 
   std::vector<std::uint8_t> stbl_body;
   AppendBox(&stbl_body, stsd);

@@ -624,12 +624,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     const bool was_streaming = camera_streaming;
     camera_last_state = state;
     camera_streaming = state.state == protocol::CameraStreamState::Streaming;
-    // Starting 是「正在开」不是「已停止」：等关键帧期间不能把刚按下的录制取消掉；
-    // Stopped/Denied/Error 或从 Streaming 离开才算画面断了。
-    const bool picture_stopped =
-        was_streaming || state.state == protocol::CameraStreamState::Stopped ||
-        state.state == protocol::CameraStreamState::Denied ||
-        state.state == protocol::CameraStreamState::Error;
+    // 宿主会重复发 state=Streaming（遮挡变化/背压自适应），必须按「是否离开 Streaming」
+    // 判定，不能把仍在 Streaming 的重复通知当停止；Starting 也不收尾。
+    const bool picture_stopped = CameraStreamStopsRecording(was_streaming, state.state);
     if (config.recording_control != nullptr && picture_stopped) {
       // 摄像头停止/出错：正在录的那一段保留已录部分并停（与 Android 关摄像头同口径）。
       config.recording_control->camera()->OnStreamStopped(clock.NowUs());

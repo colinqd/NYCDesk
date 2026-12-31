@@ -1185,7 +1185,7 @@ typedef struct NycdeskRecordingStatus {
   int32_t state;        /* NYCDESK_RECORD_STATE_* */
   uint64_t frames;      /* 已写入文件的视频样本数 */
   uint64_t bytes;       /* 已写入的样本载荷累计字节数（Annex-B 访问单元原始字节，首帧含参数集） */
-  uint64_t duration_ms; /* 已录时长（毫秒；录制中为首末样本差，封装后为 MP4 时长） */
+  uint64_t duration_ms; /* 已录时长（毫秒；录制中/封装中实时为首末样本差，封装后为 MP4 时长） */
 } NycdeskRecordingStatus;
 
 /* 录制通道是否可用：常驻会话在跑 + 本构建有录像控制。
