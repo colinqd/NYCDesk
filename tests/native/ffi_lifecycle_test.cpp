@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -32,6 +33,7 @@ using nycdesk::test_support::Check;
 using nycdesk::test_support::Finish;
 
 // 事件 21 的取证：在回调里立刻拷走 12 字节 payload（异步派发后指针失效）。
+// 顺带记录事件 22（RECORDING_STATE，8 字节 payload）—— 两者共用一个回调槽。
 struct UnlockEventLog {
   std::mutex mutex;
   int count{0};
@@ -39,13 +41,30 @@ struct UnlockEventLog {
   std::int32_t ok{-1};
   std::int32_t error_code{-1};
   std::uint32_t seq{0};
+  int recording_count{0};
+  std::uint32_t recording_len{0};
+  std::int32_t recording_kind{-1};
+  std::int32_t recording_state{-1};
 };
 
 void OnUnlockEvent(void* ctx, int32_t kind, const std::uint8_t* payload, std::uint32_t len) {
-  if (kind != NYCDESK_EVENT_UNLOCK_STATE || ctx == nullptr) {
+  if (ctx == nullptr) {
     return;
   }
   auto* log = static_cast<UnlockEventLog*>(ctx);
+  if (kind == NYCDESK_EVENT_RECORDING_STATE) {
+    std::lock_guard<std::mutex> lock(log->mutex);
+    ++log->recording_count;
+    log->recording_len = len;
+    if (payload != nullptr && len == 8) {
+      std::memcpy(&log->recording_kind, payload, sizeof(log->recording_kind));
+      std::memcpy(&log->recording_state, payload + 4, sizeof(log->recording_state));
+    }
+    return;
+  }
+  if (kind != NYCDESK_EVENT_UNLOCK_STATE) {
+    return;
+  }
   std::lock_guard<std::mutex> lock(log->mutex);
   ++log->count;
   log->payload_len = len;
@@ -64,6 +83,10 @@ void ResetUnlockEventLog(UnlockEventLog* log) {
   log->ok = -1;
   log->error_code = -1;
   log->seq = 0;
+  log->recording_count = 0;
+  log->recording_len = 0;
+  log->recording_kind = -1;
+  log->recording_state = -1;
 }
 
 }  // namespace
@@ -224,6 +247,36 @@ int main() {
           "unlock_status 拒绝过小 struct_size");
     Check(nycdesk_unlock_status(instance, nullptr) == NYCDESK_ERR_INVALID_ARGUMENT,
           "unlock_status 拒绝空 out");
+
+    // v1.37 桌面端录像快照（NYCD-499）：struct_size 前缀兼容，最小前缀只到 state。
+    NycdeskRecordingStatus recording{};
+    recording.struct_size = sizeof(NycdeskRecordingStatus) + 8;
+    Check(nycdesk_record_status(instance, NYCDESK_RECORD_KIND_SCREEN, &recording) == NYCDESK_OK,
+          "record_status 接受更大 struct_size");
+    recording.frames = 77;
+    recording.bytes = 88;
+    recording.duration_ms = 99;
+    recording.struct_size = static_cast<uint32_t>(offsetof(NycdeskRecordingStatus, state) +
+                                                  sizeof(int32_t));
+    Check(nycdesk_record_status(instance, NYCDESK_RECORD_KIND_SCREEN, &recording) == NYCDESK_OK,
+          "record_status 接受最小前缀");
+    Check(recording.frames == 77 && recording.bytes == 88 && recording.duration_ms == 99,
+          "record_status 不写最小前缀之外的尾部字段");
+    recording.struct_size = sizeof(NycdeskRecordingStatus);
+    Check(nycdesk_record_status(instance, NYCDESK_RECORD_KIND_SCREEN, &recording) == NYCDESK_OK,
+          "record_status 完整布局");
+    Check(recording.state == NYCDESK_RECORD_STATE_IDLE && recording.frames == 0 &&
+              recording.bytes == 0 && recording.duration_ms == 0,
+          "record_status 无会话时全零");
+    recording.struct_size = 4;
+    Check(nycdesk_record_status(instance, NYCDESK_RECORD_KIND_SCREEN, &recording) ==
+              NYCDESK_ERR_INVALID_ARGUMENT,
+          "record_status 拒绝过小 struct_size");
+    Check(nycdesk_record_status(instance, 7, &recording) == NYCDESK_ERR_INVALID_ARGUMENT,
+          "record_status 拒绝非法 kind");
+    Check(nycdesk_record_status(instance, NYCDESK_RECORD_KIND_SCREEN, nullptr) ==
+              NYCDESK_ERR_INVALID_ARGUMENT,
+          "record_status 拒绝空 out");
   }
 
   // N-14：渲染器 create/destroy 走平台 C 入口，成对释放不崩。
@@ -266,6 +319,33 @@ int main() {
     null_state.struct_size = sizeof(null_state);
     Check(nycdesk_unlock_status(nullptr, &null_state) == NYCDESK_ERR_NO_INSTANCE,
           "null unlock_status=NO_INSTANCE");
+    Check(nycdesk_record_available(instance) == 0, "无会话 record_available=0");
+    Check(nycdesk_record_available(nullptr) == 0, "null record_available=0");
+    Check(nycdesk_record_start(instance, NYCDESK_RECORD_KIND_SCREEN, "x") ==
+              NYCDESK_ERR_UNSUPPORTED,
+          "无会话 record_start 拒绝");
+    Check(nycdesk_record_start(instance, 2, "x") == NYCDESK_ERR_INVALID_ARGUMENT,
+          "record_start 非法 kind");
+    Check(nycdesk_record_start(instance, NYCDESK_RECORD_KIND_SCREEN, "") ==
+              NYCDESK_ERR_INVALID_ARGUMENT,
+          "record_start 空目录");
+    Check(nycdesk_record_start(instance, NYCDESK_RECORD_KIND_SCREEN, nullptr) ==
+              NYCDESK_ERR_INVALID_ARGUMENT,
+          "record_start 空指针目录");
+    Check(nycdesk_record_start(nullptr, NYCDESK_RECORD_KIND_SCREEN, "x") ==
+              NYCDESK_ERR_NO_INSTANCE,
+          "null record_start=NO_INSTANCE");
+    Check(nycdesk_record_stop(instance, NYCDESK_RECORD_KIND_SCREEN) == NYCDESK_ERR_UNSUPPORTED,
+          "无会话 record_stop 拒绝");
+    Check(nycdesk_record_stop(instance, 9) == NYCDESK_ERR_INVALID_ARGUMENT,
+          "record_stop 非法 kind");
+    Check(nycdesk_record_stop(nullptr, 0) == NYCDESK_ERR_NO_INSTANCE,
+          "null record_stop=NO_INSTANCE");
+    const char* record_message = nycdesk_record_message(instance, NYCDESK_RECORD_KIND_SCREEN);
+    Check(record_message != nullptr && std::strlen(record_message) == 0,
+          "无会话 record_message 为空");
+    const char* record_path = nycdesk_record_path(instance, NYCDESK_RECORD_KIND_CAMERA);
+    Check(record_path != nullptr && std::strlen(record_path) == 0, "无会话 record_path 为空");
     Check(nycdesk_file_available(instance) == 0, "无会话 file_available=0");
     Check(nycdesk_file_list(instance, "/", nullptr) == NYCDESK_ERR_NOT_FOUND,
           "无会话 file_list 拒绝");
@@ -290,6 +370,10 @@ int main() {
             "会话结束后 unlock_service_get 拒绝");
       Check(nycdesk_unlock_service_set(host, 0) == NYCDESK_ERR_UNSUPPORTED,
             "会话结束后 unlock_service_set 拒绝");
+      Check(nycdesk_record_available(host) == 0, "会话结束后 record_available=0");
+      Check(nycdesk_record_start(host, NYCDESK_RECORD_KIND_SCREEN, "x") ==
+                NYCDESK_ERR_UNSUPPORTED,
+            "会话结束后 record_start 拒绝");
       Check(nycdesk_file_list(host, "/", nullptr) == NYCDESK_ERR_NOT_FOUND,
             "会话结束后 file_list 拒绝");
       Check(nycdesk_file_delete(host, "/tmp/x", 0) == NYCDESK_ERR_NOT_FOUND,
@@ -443,7 +527,24 @@ int main() {
         }
         Check(established, "unlock tls: 会话建立");
         if (established) {
+          // v1.37 桌面端录像（NYCD-499）：新会话重置事件 22（全零 payload，两路各一条）+ 快照全零。
+          {
+            std::lock_guard<std::mutex> lock(log.mutex);
+            Check(log.recording_count >= 2, "record tls: 新会话重置事件 22（两路各一条）");
+            Check(log.recording_len == 8 && log.recording_kind == 0 && log.recording_state == 0,
+                  "record tls: 重置 payload 全零 8 字节");
+          }
           ResetUnlockEventLog(&log);
+          Check(nycdesk_record_available(client) == 1, "record tls: available=1");
+          {
+            NycdeskRecordingStatus initial_record{};
+            initial_record.struct_size = sizeof(initial_record);
+            Check(nycdesk_record_status(client, NYCDESK_RECORD_KIND_SCREEN, &initial_record) ==
+                      NYCDESK_OK && initial_record.state == NYCDESK_RECORD_STATE_IDLE &&
+                      initial_record.frames == 0 && initial_record.bytes == 0 &&
+                      initial_record.duration_ms == 0,
+                  "record tls: 初始状态全零");
+          }
           Check(nycdesk_unlock_available(client) == 1, "unlock tls: available=1");
           NycdeskUnlockState state{};
           state.struct_size = sizeof(state);
@@ -528,6 +629,89 @@ int main() {
           Check(message == nullptr || std::strstr(message, "wrong-pw-471") == nullptr,
                 "unlock_message 不含口令");
 
+          // v1.37 桌面端录像（NYCD-499）：真实常驻会话（echo-only 测试台，无视频帧）：
+          // start 入队 → waiting_keyframe（事件 22）→ 5s 等不到关键帧 → failed + message；
+          // stop 幂等；再起一段后立刻 stop → 取消回 idle 且不产生文件。
+          {
+            const std::filesystem::path record_dir =
+                std::filesystem::temp_directory_path() /
+                ("nycd499-ffi-" + std::to_string(::GetCurrentProcessId()));
+            std::error_code record_dir_error;
+            std::filesystem::create_directories(record_dir, record_dir_error);
+            Check(!record_dir_error, "record tls: 临时录像目录");
+            const std::string record_dir_utf8 = record_dir.u8string();
+            Check(nycdesk_record_start(client, NYCDESK_RECORD_KIND_SCREEN,
+                                       record_dir_utf8.c_str()) == NYCDESK_OK,
+                  "record tls: start 入队");
+            Check(nycdesk_record_start(client, NYCDESK_RECORD_KIND_SCREEN,
+                                       record_dir_utf8.c_str()) == NYCDESK_ERR_BUSY,
+                  "record tls: 重复 start BUSY");
+            NycdeskRecordingStatus record_status{};
+            record_status.struct_size = sizeof(record_status);
+            Check(nycdesk_record_status(client, NYCDESK_RECORD_KIND_SCREEN, &record_status) ==
+                      NYCDESK_OK &&
+                      record_status.state == NYCDESK_RECORD_STATE_WAITING_KEYFRAME,
+                  "record tls: waiting_keyframe 快照");
+            {
+              std::lock_guard<std::mutex> lock(log.mutex);
+              Check(log.recording_count >= 1 &&
+                        log.recording_kind == NYCDESK_RECORD_KIND_SCREEN &&
+                        log.recording_state == NYCDESK_RECORD_STATE_WAITING_KEYFRAME,
+                    "record tls: waiting_keyframe 事件 22");
+            }
+            bool record_failed = false;
+            for (int i = 0; i < 400 && !record_failed; ++i) {
+              record_status.struct_size = sizeof(record_status);
+              if (nycdesk_record_status(client, NYCDESK_RECORD_KIND_SCREEN, &record_status) ==
+                      NYCDESK_OK &&
+                  record_status.state == NYCDESK_RECORD_STATE_FAILED) {
+                record_failed = true;
+                break;
+              }
+              ::Sleep(20);
+            }
+            Check(record_failed, "record tls: 5s 无关键帧 → failed");
+            const char* record_message =
+                nycdesk_record_message(client, NYCDESK_RECORD_KIND_SCREEN);
+            Check(record_message != nullptr &&
+                      std::strstr(record_message, "未等到关键帧") != nullptr,
+                  "record tls: failed 文案");
+            const char* record_path = nycdesk_record_path(client, NYCDESK_RECORD_KIND_SCREEN);
+            Check(record_path != nullptr && record_path[0] == '\0', "record tls: 失败无输出路径");
+            {
+              std::lock_guard<std::mutex> lock(log.mutex);
+              Check(log.recording_kind == NYCDESK_RECORD_KIND_SCREEN &&
+                        log.recording_state == NYCDESK_RECORD_STATE_FAILED,
+                    "record tls: failed 事件 22");
+            }
+            Check(nycdesk_record_stop(client, NYCDESK_RECORD_KIND_SCREEN) == NYCDESK_OK,
+                  "record tls: failed 时 stop 幂等");
+            Check(nycdesk_record_start(client, NYCDESK_RECORD_KIND_SCREEN,
+                                       record_dir_utf8.c_str()) == NYCDESK_OK,
+                  "record tls: 二次 start");
+            Check(nycdesk_record_stop(client, NYCDESK_RECORD_KIND_SCREEN) == NYCDESK_OK,
+                  "record tls: waiting 中 stop");
+            bool record_idle = false;
+            for (int i = 0; i < 100 && !record_idle; ++i) {
+              record_status.struct_size = sizeof(record_status);
+              if (nycdesk_record_status(client, NYCDESK_RECORD_KIND_SCREEN, &record_status) ==
+                      NYCDESK_OK &&
+                  record_status.state == NYCDESK_RECORD_STATE_IDLE) {
+                record_idle = true;
+                break;
+              }
+              ::Sleep(10);
+            }
+            Check(record_idle, "record tls: 取消后回 idle");
+            const char* cancel_message =
+                nycdesk_record_message(client, NYCDESK_RECORD_KIND_SCREEN);
+            Check(cancel_message != nullptr &&
+                      std::strstr(cancel_message, "未收到关键帧") != nullptr,
+                  "record tls: 取消文案");
+            std::error_code cleanup_error;
+            std::filesystem::remove_all(record_dir, cleanup_error);
+          }
+
           nycdesk_disconnect(client);
           Check(nycdesk_unlock_available(client) == 0, "unlock 断开后 available=0");
           state.struct_size = sizeof(state);
@@ -535,6 +719,29 @@ int main() {
                     state.have_state == 0 && state.ok == 0 && state.seq == 0 &&
                     state.pending == 0,
                 "unlock 断开后状态全零");
+          Check(nycdesk_record_available(client) == 0, "record 断开后 available=0");
+          bool record_reset = false;
+          for (int i = 0; i < 200 && !record_reset; ++i) {
+            NycdeskRecordingStatus after{};
+            after.struct_size = sizeof(after);
+            if (nycdesk_record_status(client, NYCDESK_RECORD_KIND_SCREEN, &after) == NYCDESK_OK &&
+                after.state == NYCDESK_RECORD_STATE_IDLE && after.frames == 0 &&
+                after.bytes == 0 && after.duration_ms == 0) {
+              const char* after_message =
+                  nycdesk_record_message(client, NYCDESK_RECORD_KIND_SCREEN);
+              const char* after_path = nycdesk_record_path(client, NYCDESK_RECORD_KIND_SCREEN);
+              if (after_message != nullptr && after_message[0] == '\0' && after_path != nullptr &&
+                  after_path[0] == '\0') {
+                record_reset = true;
+                break;
+              }
+            }
+            ::Sleep(10);
+          }
+          Check(record_reset, "record 断开后状态/path/message 清空");
+          Check(nycdesk_record_start(client, NYCDESK_RECORD_KIND_SCREEN, "x") ==
+                    NYCDESK_ERR_UNSUPPORTED,
+                "record 断开后 start 拒绝");
         }
         nycdesk_destroy(client);
       }

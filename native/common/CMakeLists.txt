@@ -133,6 +133,10 @@ add_library(nycdesk_common STATIC
   # 摄像头遮挡检测（schema_rev 37，NYCD-446）：像素判据 + 硬件信号状态机。纯逻辑，
   # 平台层只把硬件遮挡状态喂进来；MinGW 单测用夹具帧与 mock 信号钉住。
   src/media/camera_occlusion.cpp
+  # 桌面端录像（NYCD-499）：单轨 H.264 MP4 封装器 + 压缩帧旁路录制器（有界队列 + 写线程）。
+  # 放 common 是因为 Win/Linux 要同一份字节，平台层预算也放不下第二套封装器。
+  src/media/mp4_muxer.cpp
+  src/media/h264_recorder.cpp
   src/media/bgra_to_nv12.cpp
   # NV12 → RGBA8：Linux 主控端的 CPU 渲染路径用（Flutter 的图像管线只吃 RGBA8888）。
   # 放 common 是因为它是跨平台的颜色口径，平台层不许各写一份。
