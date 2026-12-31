@@ -67,6 +67,35 @@ class DirectModeWiringTest {
     }
 
     @Test
+    fun `触摸板增益按桌面物理宽换算且光标位图缩放同源`() {
+        val input = MainActivitySource.textOf("MainActivityInput.kt")
+        val gain = MainActivitySource.sectionIn(
+            input,
+            "internal fun MainActivity.updatePointerGain(",
+            "internal fun MainActivity.sendAbsolute(",
+        )
+        assertTrue(
+            "桌面物理宽必须取 viewport.remoteWidth（不能拿编码帧宽顶替：宿主降档会让灵敏度漂移）",
+            gain.contains("viewport.remoteWidth"),
+        )
+        assertTrue(
+            "裁剪帧按整块桌面在输入面里的宽换算（内容宽 ÷ source.width）",
+            gain.contains("fit.contentWidth / fit.source.width"),
+        )
+        assertTrue("换算统一走 PointerMotionPlanner.gainFor", gain.contains("PointerMotionPlanner.gainFor("))
+        val video = MainActivitySource.textOf("MainActivityVideo.kt")
+        val geom = MainActivitySource.sectionIn(
+            video,
+            "internal fun MainActivity.applyVideoGeometry()",
+            "val current = videoSurface.layoutParams",
+        )
+        assertTrue(
+            "光标位图缩放（desktopPx）必须与增益同源取 remoteWidth，降档时指针大小不跟着变",
+            geom.contains("viewport.remoteWidth"),
+        )
+    }
+
+    @Test
     fun `键盘动画期间布局回调不再重复刷新几何`() {
         val ime = MainActivitySource.textOf("MainActivityIme.kt")
         val section = MainActivitySource.sectionIn(
