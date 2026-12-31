@@ -331,7 +331,7 @@ class MainActivity : Activity() {
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     internal var overlay = SessionOverlay.NONE
 
-    /// 三块抽屉（更多 / 详情 / 文件）：共用 [SessionDockLayout.sheet] 这一块几何。
+    /// 两块抽屉（更多 / 详情）：共用 [SessionDockLayout.sheet] 这一块几何。
     internal var moreSheet: LinearLayout? = null
     internal var detailSheet: LinearLayout? = null
 
@@ -364,7 +364,7 @@ class MainActivity : Activity() {
     /// 诊断读数（顶上那条调试读数 + 详情里的连接详情块）：跨会话记住，与哪块面板开着无关。
     internal var diagReadout = DiagReadout()
 
-    // 文件传输面板（NYCD-141）：入口是底栏上的「文件」槽，点一次就进面板。
+    // 文件传输（NYCD-141）：入口是控制页「文件」整行（NYCD-494 起传输区画在文件管理页里）。
     // 入口必须**一级可见** —— 用户 2026-12-04 的要求原话是「不许藏在菜单里」。
     internal var fileTransfer: FileTransferController? = null
     /** 剪贴板延迟渲染状态机（schema_rev 34）。一条会话一个，与 SessionClient 同寿。 */
@@ -392,14 +392,8 @@ class MainActivity : Activity() {
         override fun dp(value: Int): Int = this@MainActivity.dp(value)
         override fun barButton(label: String, onClick: () -> Unit): TextView =
             this@MainActivity.barButton(label, onClick)
-        override fun sheetContainer(title: String, closeDescription: String): LinearLayout =
-            this@MainActivity.sheetContainer(title, closeDescription)
-        override fun scrollBody(content: View): ScrollView = this@MainActivity.scrollBody(content)
         override fun postUi(block: () -> Unit) {
             runOnUiThread(block)
-        }
-        override fun showFileOverlay() {
-            applyOverlay(SessionOverlay(file = true), "file")
         }
         override fun startPickFile(intent: Intent, requestCode: Int) {
             startActivityForResult(intent, requestCode)
@@ -407,12 +401,11 @@ class MainActivity : Activity() {
         override fun transferController(): FileTransferController? = fileTransfer
         override val fileExecutor: ExecutorService get() = fileIo
         override fun fileRejection(detail: String) {
-            // 同一条原因只上报一次：面板每 1Hz 重画一次，重复上报会把控制页的说明刷成噪声。
+            // 同一条原因只上报一次：传输快照每次变化都会重画，重复上报会把控制页的说明刷成噪声。
             if (sessionControl.fileProblem == detail) return
             sessionControl.onFileRejected(detail)
         }
         override fun onFilePaneUpdated() {
-            updateDockStates()
             applyControlUi()
         }
     }
@@ -424,20 +417,23 @@ class MainActivity : Activity() {
         override fun note(text: String) {
             this@MainActivity.note(text)
         }
+        override fun onFilesPageOpened() {
+            sessionControl.files.onOpened()
+        }
+        override fun onFilesPageClosed() {
+            sessionControl.files.onClosed()
+            applyControlUi()
+        }
     }
 
     internal val filePane: FilePaneController by lazy {
         FilePaneController(filePaneHost, this, { openFileManager() }) { pasteRemoteClipboard() }
     }
     internal val fileManagerPage: FileManagerPageController by lazy {
-        FileManagerPageController(fileManagerHost, this, ui) {
-            fileManagerPage.closeManager()
+        FileManagerPageController(fileManagerHost, this, ui, { filePane.transferSection() }) {
             filePane.pickForSend()
         }
     }
-
-    /** 面板本体（会话页那块浮层）：仍在 Activity 的 z 序与底栏放置逻辑里用。 */
-    internal val filePanel: LinearLayout? get() = filePane.panel
     /// SAF 选文件后的打开 + 建源在后台线程做：`openFileDescriptor` 是 I/O，主线程碰它就是
     /// 一次 StrictMode 违规（NYCD-100 的同一类病）。
     private val fileIo: ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -1691,11 +1687,9 @@ class MainActivity : Activity() {
             mediaLink.setHostMute(muted, ++hostAudioSeq)
 
         override fun openFiles(): String? {
-            openControlFilePanel()
+            remoteBrowser?.start()
             return null
         }
-
-        override fun closeFiles(): String? = null
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

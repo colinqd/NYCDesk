@@ -52,42 +52,33 @@ class ControlPageTextTest {
     }
 
     @Test
-    fun `文件那一行是按钮：动词标签与动作读屏文案，不是开关的状态词`() {
-        // 用户 2026-12-18：文件开关改按钮（与桌面口径一致），入口行为不变（点了进文件管理）。
-        assertEquals("打开", ControlPageText.FILE_ACTION_LABEL)
-        assertEquals("文件：打开文件管理", ControlPageText.fileActionDescription())
-        // 短标签仍是「文件」：行标题不该因为控件形态变了就改名。
+    fun `文件那一行没有按钮：整行点击进文件管理页，读屏文案说清去哪`() {
+        // 用户 2026-12-15/12-18：文件不是一个开关；2026-12-31（NYCD-494）收敛成整行点击进文件管理页。
         assertEquals("文件", ControlPageText.shortLabel(ControlLane.FILE))
-        // 按钮上是动词而不是状态词：四个通道的开关才说「开/关」。
-        assertNotEquals("开", ControlPageText.FILE_ACTION_LABEL)
-        assertNotEquals("关", ControlPageText.FILE_ACTION_LABEL)
+        assertEquals("文件：打开文件管理", ControlPageText.fileActionDescription())
+        val source = com.nycdesk.app.support.MainActivitySource.textOf("view/ControlPageText.kt")
+        assertFalse("「打开」按钮的标签已删除", source.contains("FILE_ACTION_LABEL"))
+        assertFalse("「面板」按钮的标签已删除", source.contains("FILE_PANEL_LABEL"))
+        assertFalse("浮层的读屏文案已删除", source.contains("filePanelDescription"))
     }
 
     /**
-     * 「文件」那一行必须有**第二个**动作：打开文件面板。
+     * 文件那一行只有一个入口：整行点击进全屏文件管理页（NYCD-494）。
      *
-     * 这条钉的是 2026-12-22 真机上的缺陷：文件面板承载着「文件通道走的是独立连接还是会话
-     * 通道」和「远端剪贴板：文本 N 字节」两行状态，而它在底栏没有槽位、控制页的「打开」
-     * 又只进全屏文件管理页 —— 于是那两行字用户一次也看不到。
-     *
-     * 判据是**两个标签不同**：只断言"有个按钮"会被"把「打开」改个名"满足，而那样
-     * 文件管理页就再也进不去了。
+     * 改前有三个入口、两个目的地（整行点击与【打开】进文件管理页，【面板】进画面页浮层）；
+     * 这里钉住「按钮没了、整行点击还在」，并且不再出现第二个动作的词。
      */
     @Test
-    fun `文件那一行有第二个动作：面板，且与打开不是同一个词`() {
-        assertEquals("面板", ControlPageText.FILE_PANEL_LABEL)
-        assertNotEquals(
-            "两个按钮写同一个词，用户分不清哪个进哪",
-            ControlPageText.FILE_ACTION_LABEL,
-            ControlPageText.FILE_PANEL_LABEL,
+    fun `文件那一行只有整行点击一个入口`() {
+        val source = com.nycdesk.app.support.MainActivitySource.textOf("view/ControlPageText.kt")
+        assertFalse("不许再出现第二个动作（面板）", source.contains("面板"))
+        val session = com.nycdesk.app.support.MainActivitySource.textOf("MainActivitySession.kt")
+        val row = com.nycdesk.app.support.MainActivitySource.sectionIn(
+            session,
+            "internal fun MainActivity.buildControlLaneRow(",
+            "row.setOnClickListener",
         )
-        assertTrue(
-            "读屏文案要说清它和「打开」不是同一个地方，实际：${ControlPageText.filePanelDescription()}",
-            ControlPageText.filePanelDescription().contains("面板"),
-        )
-        assertNotEquals(
-            ControlPageText.fileActionDescription(),
-            ControlPageText.filePanelDescription(),
-        )
+        assertFalse("文件行右侧不再放任何按钮", row.contains("ui.action("))
+        assertTrue("整行点击仍然进 onControlLaneTapped(FILE)", session.contains("row.setOnClickListener { onControlLaneTapped(lane) }"))
     }
 }

@@ -1230,9 +1230,8 @@ internal fun MainActivity.showPage(page: AppShell.Page) {
  *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
  *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（调试读数，默认 GONE）
  *     ├ wheelBar         —— 半透明滚轮条：贴右缘中段，只在自己矩形内吃触摸（面板/底栏/键盘之下）
- *     ├ moreSheet        ┐
- *     ├ detailSheet      │ 四块面板，共用一块几何（[SessionDockLayout.sheet]），
- *     ├ filePanel        │ 同一时刻最多一块可见（[SessionOverlay]）
+ *     ├ moreSheet        ┐ 三块面板，共用一块几何（[SessionDockLayout.sheet]），
+ *     ├ detailSheet      │ 同一时刻最多一块可见（[SessionOverlay]）
  *     ├ keyboardPanel    ┘（键盘面板也在这层，但位置由它自己的锚点决定）
  *     ├ mousePanel       —— 浮动鼠标面板（唯一可拖动的一块，位置走 ToolbarAnchor）
  *     ├ dock + dockCollapse —— 常驻底栏（第一行 7 槽 + 第二行 5 快捷动作，可折叠）+ 32dp 折叠钮
@@ -1427,15 +1426,14 @@ internal fun MainActivity.buildSessionPane(): View {
 
     // ---- 面板与底栏（NYCD-142）----
     //
-    // z 序（自下而上）：四块面板 → 鼠标面板 → 常驻底栏 → 断线浮层。
+    // z 序（自下而上）：三块面板 → 鼠标面板 → 常驻底栏 → 断线浮层。
+    // 文件管理是整页（挂在 pageHost 上），不在这层浮层里（NYCD-494）。
     // 底栏在面板之上：它是**常驻**入口，如果会被自己的面板压住，用户就再也关不掉那块面板。
     // 同一时刻只有一块面板可见（[SessionOverlay]），所以「面板互相遮挡」在结构上不存在。
     val more = buildMoreSheet()
     stage.addView(more)
     val detail = buildDetailSheet()
     stage.addView(detail)
-    val fileWindow = filePane.buildSheet()
-    stage.addView(fileWindow)
     stage.addView(buildKeyboardPanel())
 
     stage.addView(buildMousePanel())
