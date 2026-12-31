@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "nycdesk/common/endian.hpp"
+#include "nycdesk/media/annexb.hpp"
 #include "nycdesk/platform/file_ops.hpp"
 
 namespace nycdesk {
@@ -19,27 +21,21 @@ namespace fs = std::filesystem;
 void PutU8(std::vector<std::uint8_t>* out, std::uint8_t value) { out->push_back(value); }
 
 void PutU16(std::vector<std::uint8_t>* out, std::uint16_t value) {
-  out->push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFu));
-  out->push_back(static_cast<std::uint8_t>(value & 0xFFu));
+  const std::size_t at = out->size();
+  out->resize(at + 2);
+  WriteBe16(out->data() + at, value);
 }
 
 void PutU32(std::vector<std::uint8_t>* out, std::uint32_t value) {
-  out->push_back(static_cast<std::uint8_t>((value >> 24) & 0xFFu));
-  out->push_back(static_cast<std::uint8_t>((value >> 16) & 0xFFu));
-  out->push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFu));
-  out->push_back(static_cast<std::uint8_t>(value & 0xFFu));
+  const std::size_t at = out->size();
+  out->resize(at + 4);
+  WriteBe32(out->data() + at, value);
 }
 
 void PutBytes(std::vector<std::uint8_t>* out, const std::uint8_t* data, std::size_t size) {
   if (data != nullptr && size > 0) {
     out->insert(out->end(), data, data + size);
   }
-}
-
-std::uint32_t ReadU32(const std::uint8_t* data) {
-  return (static_cast<std::uint32_t>(data[0]) << 24) |
-         (static_cast<std::uint32_t>(data[1]) << 16) |
-         (static_cast<std::uint32_t>(data[2]) << 8) | static_cast<std::uint32_t>(data[3]);
 }
 
 std::vector<std::uint8_t> Box(const char* type, const std::vector<std::uint8_t>& body) {
@@ -77,39 +73,6 @@ void PutUnityMatrix(std::vector<std::uint8_t>* out) {
   PutU32(out, 0);
   PutU32(out, 0);
   PutU32(out, 0x40000000u);
-}
-
-// 逐个 NAL 回调 (payload 起点、长度、NAL 类型)；返回是否至少看到一个 NAL。
-template <typename Fn>
-bool ForEachNal(const std::uint8_t* data, std::size_t size, Fn&& fn) {
-  if (data == nullptr || size < 3) {
-    return false;
-  }
-  bool found = false;
-  std::size_t index = 0;
-  while (index + 3 <= size) {
-    if (data[index] == 0 && data[index + 1] == 0 && data[index + 2] == 1) {
-      const std::size_t start = index + 3;
-      std::size_t next = start;
-      while (next + 3 <= size &&
-             !(data[next] == 0 && data[next + 1] == 0 && data[next + 2] == 1)) {
-        ++next;
-      }
-      std::size_t end = (next + 3 <= size) ? next : size;
-      // 4 字节起始码的前导 0 与 trailing_zero_8bits 都不属于 NAL 载荷。
-      while (end > start && data[end - 1] == 0) {
-        --end;
-      }
-      if (end > start) {
-        fn(start, end - start, static_cast<std::uint8_t>(data[start] & 0x1Fu));
-        found = true;
-      }
-      index = (next + 3 <= size) ? next : size;
-    } else {
-      ++index;
-    }
-  }
-  return found;
 }
 
 bool IsHighProfile(std::uint8_t profile_idc) {
@@ -306,18 +269,18 @@ bool ScanH264AccessUnit(const std::uint8_t* data, std::size_t size, H264AccessUn
     return false;
   }
   *out = H264AccessUnitInfo{};
-  return ForEachNal(data, size, [data, out](std::size_t offset, std::size_t length,
-                                            std::uint8_t type) {
-    if (type == 5) {
-      out->has_idr = true;
-    } else if (type == 7 && !out->has_sps) {
-      out->has_sps = true;
-      out->sps.assign(data + offset, data + offset + length);
-    } else if (type == 8 && !out->has_pps) {
-      out->has_pps = true;
-      out->pps.assign(data + offset, data + offset + length);
-    }
-  });
+  return ForEachAnnexBNal(
+      data, size, [data, out](std::size_t offset, std::size_t length, std::uint8_t type) {
+        if (type == 5) {
+          out->has_idr = true;
+        } else if (type == 7 && !out->has_sps) {
+          out->has_sps = true;
+          out->sps.assign(data + offset, data + offset + length);
+        } else if (type == 8 && !out->has_pps) {
+          out->has_pps = true;
+          out->pps.assign(data + offset, data + offset + length);
+        }
+      });
 }
 
 bool ParseH264Sps(const std::uint8_t* nal, std::size_t size, H264SpsInfo* out) {
@@ -577,14 +540,14 @@ Status Mp4Muxer::AddSample(const std::uint8_t* annexb, std::size_t size, std::ui
   }
   std::vector<std::uint8_t> avcc;
   avcc.reserve(size);
-  ForEachNal(annexb, size, [&avcc, annexb](std::size_t offset, std::size_t length,
-                                           std::uint8_t type) {
-    if (type == 7 || type == 8 || type == 9) {
-      return;  // SPS/PPS 进 avcC；AUD 无意义
-    }
-    PutU32(&avcc, static_cast<std::uint32_t>(length));
-    PutBytes(&avcc, annexb + offset, length);
-  });
+  ForEachAnnexBNal(annexb, size,
+                   [&avcc, annexb](std::size_t offset, std::size_t length, std::uint8_t type) {
+                     if (type == 7 || type == 8 || type == 9) {
+                       return;  // SPS/PPS 进 avcC；AUD 无意义
+                     }
+                     PutU32(&avcc, static_cast<std::uint32_t>(length));
+                     PutBytes(&avcc, annexb + offset, length);
+                   });
   if (avcc.empty()) {
     return Status::InvalidArgument;
   }
@@ -929,14 +892,14 @@ bool Mp4Muxer::VerifyFile(const std::string& path, std::string* detail) {
         failed = true;
         break;
       }
-      std::uint64_t box_size = ReadU32(header);
+      std::uint64_t box_size = ReadBe32(header);
       std::uint64_t header_size = 8;
       if (box_size == 1) {
         if (std::fread(header + 8, 1, 8, file) != 8) {
           failed = true;
           break;
         }
-        box_size = (static_cast<std::uint64_t>(ReadU32(header + 8)) << 32) | ReadU32(header + 12);
+        box_size = ReadBe64(header + 8);
         header_size = 16;
       } else if (box_size == 0) {
         box_size = static_cast<std::uint64_t>(file_size) - position;

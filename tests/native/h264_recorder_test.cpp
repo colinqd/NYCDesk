@@ -38,11 +38,6 @@ using namespace nycdesk_test::mp4;
 
 constexpr std::uint64_t kEpochMs = 1'700'000'000'000ull;
 
-bool WaitState(const H264Recorder& recorder, RecordingState wanted, std::uint32_t timeout_ms = 3000) {
-  return WaitUntil([&recorder, wanted]() { return recorder.Snapshot().state == wanted; },
-                   timeout_ms);
-}
-
 bool ContainsState(const std::vector<RecordingState>& states, RecordingState wanted) {
   for (const RecordingState value : states) {
     if (value == wanted) {
@@ -143,22 +138,18 @@ TEST(h264_recorder_records_and_saves_mp4) {
   CHECK(recorder.path().empty());
   CHECK(recorder.message().empty());
   // 等待关键帧期间只缓存参数集/忽略非关键帧：不建文件。
-  const std::vector<std::uint8_t> sps = Sps320();
-  const std::vector<std::uint8_t> pps = Pps();
-  const std::vector<std::uint8_t> delta = MakeDeltaAu(0x21);
-  recorder.OfferFrame(delta.data(), delta.size(), false, 1'000'000);
+  const std::vector<std::uint8_t> waiting_delta = MakeDeltaAu(0x21);
+  recorder.OfferFrame(waiting_delta.data(), waiting_delta.size(), false, 1'000'000);
   CHECK_EQ(recorder.Snapshot().state, RecordingState::kWaitingKeyframe);
 
-  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x11);
-  recorder.OfferFrame(key.data(), key.size(), true, 1'000'000);
+  const RecordingFrames frames = MakeRecordingFrames(0x11, 0x22, 0x33);
+  recorder.OfferFrame(frames.key.data(), frames.key.size(), true, 1'000'000);
   CHECK_EQ(recorder.Snapshot().state, RecordingState::kRecording);
   CHECK_EQ(recorder.Snapshot().width, 320u);
   CHECK_EQ(recorder.Snapshot().height, 240u);
 
-  const std::vector<std::uint8_t> delta1 = MakeDeltaAu(0x22);
-  const std::vector<std::uint8_t> delta2 = MakeDeltaAu(0x33);
-  recorder.OfferFrame(delta1.data(), delta1.size(), false, 1'033'333);
-  recorder.OfferFrame(delta2.data(), delta2.size(), false, 1'066'666);
+  recorder.OfferFrame(frames.delta1.data(), frames.delta1.size(), false, 1'033'333);
+  recorder.OfferFrame(frames.delta2.data(), frames.delta2.size(), false, 1'066'666);
   // 录制中 duration_ms 实时为首末样本差（不是恒 0；封装完成后才是 MP4 时长）。
   CHECK_EQ(recorder.Snapshot().duration_ms, 66u);
   CHECK(nycdesk::IsOk(recorder.Stop(1'100'000)));
@@ -166,7 +157,8 @@ TEST(h264_recorder_records_and_saves_mp4) {
   CHECK_EQ(recorder.Snapshot().state, RecordingState::kIdle);
   CHECK_EQ(recorder.Snapshot().frames, 3u);
   CHECK_EQ(recorder.Snapshot().duration_ms, 100u);
-  const std::uint64_t expected_bytes = key.size() + delta1.size() + delta2.size();
+  const std::uint64_t expected_bytes =
+      frames.key.size() + frames.delta1.size() + frames.delta2.size();
   CHECK_EQ(recorder.Snapshot().bytes, expected_bytes);
   CHECK(recorder.message().empty());
 
@@ -254,9 +246,7 @@ TEST(h264_recorder_queue_overflow_fails_and_aborts) {
   recorder.SetWriterFactory(MakeFactory(state));
   CHECK(nycdesk::IsOk(recorder.Start(scratch.utf8(), kEpochMs, 1000)));
 
-  const std::vector<std::uint8_t> sps = Sps320();
-  const std::vector<std::uint8_t> pps = Pps();
-  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x41);
+  const std::vector<std::uint8_t> key = Keyframe320(0x41);
   recorder.OfferFrame(key.data(), key.size(), true, 1'000'000);
   CHECK(WaitUntil([&]() {
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -295,11 +285,9 @@ TEST(h264_recorder_write_failure_and_restart) {
   H264Recorder recorder(RecordingKind::kScreen);
   recorder.SetWriterFactory(MakeFactory(state));
   CHECK(nycdesk::IsOk(recorder.Start(scratch.utf8(), kEpochMs, 1000)));
-  const std::vector<std::uint8_t> sps = Sps320();
-  const std::vector<std::uint8_t> pps = Pps();
-  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x51);
+  const std::vector<std::uint8_t> key = Keyframe320(0x51);
   recorder.OfferFrame(key.data(), key.size(), true, 1'000'000);
-  CHECK(WaitState(recorder, RecordingState::kFailed, 3000));
+  CHECK(WaitRecorderState(recorder, RecordingState::kFailed, 3000));
   CHECK(recorder.message().find("磁盘空间不足") != std::string::npos);
   CHECK(recorder.path().empty());
   {
