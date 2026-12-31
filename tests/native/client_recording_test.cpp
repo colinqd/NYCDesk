@@ -47,10 +47,18 @@ using namespace nycdesk_test::mp4;
 
 constexpr std::uint64_t kEpochMs = 1'700'000'000'000ull;
 
-bool WaitRecorderState(H264Recorder& recorder, RecordingState wanted,
-                       std::uint32_t timeout_ms = 3000) {
-  return WaitUntil([&recorder, wanted]() { return recorder.Snapshot().state == wanted; },
-                   timeout_ms);
+bool OpenLoopbackPair(nycdesk::transport::Socket** dialed, nycdesk::transport::Socket** peer) {
+  return nycdesk::test::LoopbackSocketPair(dialed, peer) && *dialed != nullptr && *peer != nullptr;
+}
+
+nycdesk::session::ClientConfig MakeRecordingClientConfig(
+    nycdesk::transport::Socket** dialed, std::atomic<bool>* cancel,
+    const std::shared_ptr<RecordingControl>& control) {
+  nycdesk::session::ClientConfig client = nycdesk::test::MakeLoopbackClientConfig(dialed);
+  client.receive_sec = nycdesk::session::kUnlimitedReceiveSec;
+  client.cancel = cancel;
+  client.recording_control = control;
+  return client;
 }
 
 void PumpPeer(nycdesk::transport::Channel* channel, SteadyClock& clock) {
@@ -72,6 +80,11 @@ bool SendVideoFrame(nycdesk::transport::Channel* channel, SteadyClock& clock,
   return nycdesk::IsOk(sent);
 }
 
+Status SendText(nycdesk::transport::Channel* channel, const std::string& body) {
+  return channel->SendMessage(
+      nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 bool SendCameraState(nycdesk::transport::Channel* channel, SteadyClock& clock,
                      nycdesk::protocol::CameraStreamState state) {
   nycdesk::protocol::CameraState camera{};
@@ -82,8 +95,7 @@ bool SendCameraState(nycdesk::transport::Channel* channel, SteadyClock& clock,
   camera.fps = 30;
   camera.kbps = 1000;
   const std::string body = nycdesk::protocol::EncodeCameraState(camera);
-  const Status sent = channel->SendMessage(nycdesk::MakeSpan(
-      reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  const Status sent = SendText(channel, body);
   PumpPeer(channel, clock);
   return nycdesk::IsOk(sent);
 }
@@ -123,8 +135,8 @@ bool ReadSampleTables(const std::string& path, std::uint32_t* sample_count,
   if (stsz == nullptr || stss == nullptr) {
     return false;
   }
-  *sample_count = Be32(file.data() + stsz->offset + stsz->header + 8);
-  *sync_count = Be32(file.data() + stss->offset + stss->header + 4);
+  *sample_count = ReadBe32(file.data() + stsz->offset + stsz->header + 8);
+  *sync_count = ReadBe32(file.data() + stss->offset + stss->header + 4);
   return true;
 }
 
@@ -154,9 +166,9 @@ TEST(client_recording_loopback_screen_writes_mp4) {
   }
   nycdesk::transport::Socket* dialed = nullptr;
   nycdesk::transport::Socket* peer = nullptr;
-  const bool paired = nycdesk::test::LoopbackSocketPair(&dialed, &peer);
+  const bool paired = OpenLoopbackPair(&dialed, &peer);
   CHECK(paired);
-  if (!paired || dialed == nullptr || peer == nullptr) {
+  if (!paired) {
     return;
   }
 
@@ -169,10 +181,7 @@ TEST(client_recording_loopback_screen_writes_mp4) {
       nycdesk::IsOk(screen->Start(scratch.utf8(), kEpochMs, nycdesk::MonotonicUs() / 1000u));
   CHECK(started);
 
-  nycdesk::session::ClientConfig client = nycdesk::test::MakeLoopbackClientConfig(&dialed);
-  client.receive_sec = nycdesk::session::kUnlimitedReceiveSec;
-  client.cancel = &cancel;
-  client.recording_control = control;
+  nycdesk::session::ClientConfig client = MakeRecordingClientConfig(&dialed, &cancel, control);
   client.on_session_ready = [&ready]() { ready.store(true); };
 
   SteadyClock peer_clock;
@@ -195,18 +204,14 @@ TEST(client_recording_loopback_screen_writes_mp4) {
   bool tables_ok = false;
   std::string saved_path;
   if (session_ready && started) {
-    const std::vector<std::uint8_t> sps = Sps320();
-    const std::vector<std::uint8_t> pps = Pps();
-    const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x11);
-    const std::vector<std::uint8_t> delta1 = MakeDeltaAu(0x22);
-    const std::vector<std::uint8_t> delta2 = MakeDeltaAu(0x33);
-    (void)SendVideoFrame(peer_channel.get(), peer_clock, 0, 0, 0, true, key);
+    const RecordingFrames frames = MakeRecordingFrames(0x11, 0x22, 0x33);
+    (void)SendVideoFrame(peer_channel.get(), peer_clock, 0, 0, 0, true, frames.key);
     recording_started = WaitRecorderState(*screen, RecordingState::kRecording, 3000);
     if (recording_started) {
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
-      (void)SendVideoFrame(peer_channel.get(), peer_clock, 0, 1, 33, false, delta1);
+      (void)SendVideoFrame(peer_channel.get(), peer_clock, 0, 1, 33, false, frames.delta1);
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
-      (void)SendVideoFrame(peer_channel.get(), peer_clock, 0, 2, 66, false, delta2);
+      (void)SendVideoFrame(peer_channel.get(), peer_clock, 0, 2, 66, false, frames.delta2);
       frames_done = WaitUntil([&screen]() { return screen->Snapshot().frames == 3; }, 3000);
       mid = screen->Snapshot();
       stop_ok = nycdesk::IsOk(screen->Stop(nycdesk::MonotonicUs()));
@@ -256,9 +261,9 @@ TEST(client_recording_loopback_camera_duplicate_streaming_keeps_recording) {
   }
   nycdesk::transport::Socket* dialed = nullptr;
   nycdesk::transport::Socket* peer = nullptr;
-  const bool paired = nycdesk::test::LoopbackSocketPair(&dialed, &peer);
+  const bool paired = OpenLoopbackPair(&dialed, &peer);
   CHECK(paired);
-  if (!paired || dialed == nullptr || peer == nullptr) {
+  if (!paired) {
     return;
   }
 
@@ -272,10 +277,7 @@ TEST(client_recording_loopback_camera_duplicate_streaming_keeps_recording) {
   CHECK(started);
 
   // request_camera 保持 false：摄像头没有解码器，旁路也必须能录（放在 stream 1 解码分支之前）。
-  nycdesk::session::ClientConfig client = nycdesk::test::MakeLoopbackClientConfig(&dialed);
-  client.receive_sec = nycdesk::session::kUnlimitedReceiveSec;
-  client.cancel = &cancel;
-  client.recording_control = control;
+  nycdesk::session::ClientConfig client = MakeRecordingClientConfig(&dialed, &cancel, control);
   client.on_session_ready = [&ready]() { ready.store(true); };
 
   SteadyClock peer_clock;
@@ -300,19 +302,15 @@ TEST(client_recording_loopback_camera_duplicate_streaming_keeps_recording) {
   if (session_ready && started) {
     using nycdesk::protocol::CameraStreamState;
     streaming_sent = SendCameraState(peer_channel.get(), peer_clock, CameraStreamState::Streaming);
-    const std::vector<std::uint8_t> sps = Sps320();
-    const std::vector<std::uint8_t> pps = Pps();
-    const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x41);
-    const std::vector<std::uint8_t> delta1 = MakeDeltaAu(0x42);
-    const std::vector<std::uint8_t> delta2 = MakeDeltaAu(0x43);
-    (void)SendVideoFrame(peer_channel.get(), peer_clock, 1, 0, 0, true, key);
+    const RecordingFrames frames = MakeRecordingFrames(0x41, 0x42, 0x43);
+    (void)SendVideoFrame(peer_channel.get(), peer_clock, 1, 0, 0, true, frames.key);
     recording_started = WaitRecorderState(*camera, RecordingState::kRecording, 3000);
     if (recording_started) {
-      (void)SendVideoFrame(peer_channel.get(), peer_clock, 1, 1, 33, false, delta1);
+      (void)SendVideoFrame(peer_channel.get(), peer_clock, 1, 1, 33, false, frames.delta1);
       (void)WaitUntil([&camera]() { return camera->Snapshot().frames == 2; }, 3000);
       // 宿主在遮挡变化/背压自适应时会重复发 state=Streaming：必须继续录。
       (void)SendCameraState(peer_channel.get(), peer_clock, CameraStreamState::Streaming);
-      (void)SendVideoFrame(peer_channel.get(), peer_clock, 1, 2, 66, false, delta2);
+      (void)SendVideoFrame(peer_channel.get(), peer_clock, 1, 2, 66, false, frames.delta2);
       duplicate_kept_recording =
           WaitUntil([&camera]() { return camera->Snapshot().frames == 3; }, 3000) &&
           camera->Snapshot().state == RecordingState::kRecording;
