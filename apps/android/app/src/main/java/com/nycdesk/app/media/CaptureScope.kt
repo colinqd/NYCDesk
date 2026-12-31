@@ -20,7 +20,7 @@ enum class CaptureScope(val label: String) {
     WholeScreen("整个屏幕"),
 
     /** 默认显示器配置没走通，退回系统原本的对话框；那个对话框里「单个应用 / 整个屏幕」由用户选。 */
-    SystemChoice("单个应用或整个屏幕（由系统对话框选择）"),
+    SystemChoice("单个应用或整个屏幕"),
     ;
 
     companion object {

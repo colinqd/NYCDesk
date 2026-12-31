@@ -207,9 +207,7 @@ class HostUiController {
             val raw = pairCode.trim()
             if (raw.isEmpty()) return HostTexts.PAIR_CODE_REQUIRED
             val normalized = ConnectCode.normalize(raw)
-            if (!ConnectCode.isValid(normalized)) {
-                return "配对码格式不对：${ConnectCode.expectedForm()}"
-            }
+            ConnectCode.problem(normalized)?.let { return it }
             val port = portText.trim().toIntOrNull()
             if (port == null || port !in 1..65535) return HostTexts.PORT_INVALID
             return null
@@ -242,14 +240,14 @@ object HostTexts {
     const val LAMP_FAILED = "连接失败"
 
     const val PAIR_CODE_LABEL = "配对码"
-    const val PAIR_CODE_HINT = "8 位字母数字；主控端要用它认证"
+    const val PAIR_CODE_HINT = "8 位字母数字"
     const val PORT_LABEL = "本机端口"
     const val PORT_HINT = "例如 7812"
-    const val FINGERPRINT_LABEL = "会话指纹（SPKI SHA-256）"
-    const val FINGERPRINT_HINT = "主控端会用它核对这台手机的身份"
+    const val FINGERPRINT_LABEL = "会话指纹"
+    const val FINGERPRINT_HINT = "主控端用它核对身份"
 
-    const val PAIR_CODE_REQUIRED = "需要先设定配对码——它是唯一的进门凭证。"
-    const val PORT_INVALID = "端口必须是 1..65535 的整数。"
+    const val PAIR_CODE_REQUIRED = "请先填写配对码"
+    const val PORT_INVALID = "端口须为 1–65535"
 
     const val NOTIFICATION_TITLE = "NYCDesk 被控中 · 点按断开"
     const val NOTIFICATION_CHANNEL_ID = "nycdesk.host"
@@ -262,7 +260,7 @@ object HostTexts {
     const val CAMERA_UNSUPPORTED = "本端摄像头推流尚未提供"
     const val MICROPHONE_UNSUPPORTED = "本端麦克风推流尚未提供"
 
-    const val CONSENT_DENIED = "没有屏幕录制授权：系统拒绝了这次授权，被控没有启动。"
+    const val CONSENT_DENIED = "未获得屏幕录制授权"
 
     fun notificationText(port: Int): String = "端口 $port · 点按断开"
 
@@ -313,20 +311,20 @@ object HostTexts {
      * 与桌面被控页的 listenHint 是同一件事（两边都这么写，用户不会以为按错了）。
      */
     fun listenHint(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
-        HostUiController.State.IDLE -> "按当前连接方式开始监听；主控端用上面的配对码接入。"
-        HostUiController.State.CONSENT -> "正在等系统的「屏幕录制」授权：允许之后才会开始监听。"
-        HostUiController.State.WAITING -> "正在等主控端接入。再点一次按钮 = 停止监听，宿主进程会结束。"
-        HostUiController.State.CONTROLLING -> "主控端正在操作这台手机。再点一次按钮 = 结束这次被控。"
-        HostUiController.State.STOPPING -> "正在停止监听…"
+        HostUiController.State.IDLE -> "点按钮开始监听，主控端用配对码接入"
+        HostUiController.State.CONSENT -> "允许后自动开始监听"
+        HostUiController.State.WAITING -> "再点一次停止监听"
+        HostUiController.State.CONTROLLING -> "再点一次结束这次被控"
+        HostUiController.State.STOPPING -> "正在停止…"
     }
 
     /** 按钮的读屏描述：名字 + 这次按下去会发生什么（颜色对读屏用户不存在）。 */
     fun buttonDescription(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
-        HostUiController.State.IDLE -> "开启监听：开始监听本机端口，主控端用配对码接入"
-        HostUiController.State.CONSENT -> "等待系统授权：屏幕录制允许后开始监听"
+        HostUiController.State.IDLE -> "开启监听：开始监听本机端口"
+        HostUiController.State.CONSENT -> "等待系统授权：允许后开始监听"
         HostUiController.State.WAITING -> "等待连接：再点一次停止监听"
         HostUiController.State.CONTROLLING -> "连接中：再点一次结束这次被控"
-        HostUiController.State.STOPPING -> "正在停止：请稍候"
+        HostUiController.State.STOPPING -> "正在停止"
     }
 
     fun canStart(snapshot: HostUiController.Snapshot): Boolean = snapshot.state == HostUiController.State.IDLE

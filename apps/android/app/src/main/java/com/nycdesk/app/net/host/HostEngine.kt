@@ -231,7 +231,7 @@ class HostEngine private constructor(private val context: Context) {
                 // 会话结束 = 这张屏幕录制授权用完了。端口必须跟着关，状态回 IDLE 并留下
                 // 「要再次被控请重新允许」的出路；留在 WAITING 会让下一次连接必然失败。
                 controller.clientClosed(
-                    "会话已结束：$reason。要再次被控请重新点「允许被控」（会重新请求屏幕录制授权）。",
+                    "会话已结束：$reason",
                 )
                 HostService.stop(context)
                 generation++
