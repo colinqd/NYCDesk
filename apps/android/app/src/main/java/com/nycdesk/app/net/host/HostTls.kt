@@ -41,7 +41,7 @@ object HostTls {
         val enabled = enabledProtocols(socket.supportedProtocols)
         if (enabled.isEmpty()) {
             runCatching { socket.close() }
-            throw HostSessionException("本机不支持 ${PROTOCOLS.joinToString("/")}，拒绝建立会话")
+            throw HostSessionException("本机不支持 TLS 1.3/1.2")
         }
         socket.enabledProtocols = enabled
         try {
@@ -60,7 +60,7 @@ object HostTls {
     fun handshake(socket: SSLSocket, timeoutMs: Int) {
         val enabled = enabledProtocols(socket.supportedProtocols)
         if (enabled.isEmpty()) {
-            throw HostSessionException("本机不支持 ${PROTOCOLS.joinToString("/")}，拒绝建立会话")
+            throw HostSessionException("本机不支持 TLS 1.3/1.2")
         }
         socket.enabledProtocols = enabled
         socket.soTimeout = timeoutMs
@@ -72,11 +72,13 @@ object HostTls {
         PROTOCOLS.filter { it in supported }.toTypedArray()
 
     private fun bindFailureMessage(port: Int, error: Exception): String {
-        val message = error.message.orEmpty()
+        val message = error.message.orEmpty().trim()
         return if (error is java.net.BindException || message.contains("in use", ignoreCase = true)) {
-            "端口 $port 已被占用：换一个端口再试（同一台手机同一时刻只能服务一条被控会话）"
+            "端口 $port 已被占用"
+        } else if (message.isEmpty()) {
+            "监听端口 $port 失败"
         } else {
-            "监听端口 $port 失败：${error.javaClass.simpleName} ${message}".trim()
+            "监听端口 $port 失败：$message"
         }
     }
 

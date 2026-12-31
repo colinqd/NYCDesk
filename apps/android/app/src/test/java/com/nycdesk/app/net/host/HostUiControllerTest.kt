@@ -127,6 +127,51 @@ class HostUiControllerTest {
     }
 
     @Test
+    fun `启动失败亮红灯并在灯旁给出原因，改输入后清掉旧失败`() {
+        // NYCD-497：启动失败（端口占用、授权被拒）只亮红灯不显示原因是既有缺口；
+        // 灯的词、颜色判据与灯旁那一行原因都必须读同一个 snapshot.failure。
+        val controller = HostUiController()
+        assertFalse(HostTexts.lampFailed(controller.snapshot()))
+        assertEquals(HostTexts.LAMP_IDLE, HostTexts.lampLabel(controller.snapshot()))
+        assertNull(HostTexts.lampReason(controller.snapshot()))
+
+        controller.beginStart("ABCD2345")
+        assertFalse("启动中还没失败，不许提前亮红灯", HostTexts.lampFailed(controller.snapshot()))
+        assertNull(HostTexts.lampReason(controller.snapshot()))
+        assertFalse("非空闲态没有可清的失败原因", controller.clearFailure())
+
+        controller.fail("端口 7812 已被占用")
+        assertTrue(HostTexts.lampFailed(controller.snapshot()))
+        assertEquals(HostTexts.LAMP_FAILED, HostTexts.lampLabel(controller.snapshot()))
+        assertEquals("端口 7812 已被占用", HostTexts.lampReason(controller.snapshot()))
+
+        // 重试（开始新一轮启动）也会清掉上一次失败；成功监听时灯旁不显示任何原因。
+        assertTrue(controller.beginStart("ABCD2345"))
+        assertNull(controller.snapshot().failure)
+        assertFalse(HostTexts.lampFailed(controller.snapshot()))
+        assertEquals(HostTexts.LAMP_WAITING, HostTexts.lampLabel(controller.snapshot()))
+        assertNull(HostTexts.lampReason(controller.snapshot()))
+        assertTrue(controller.listening(7812))
+        assertNull(HostTexts.lampReason(controller.snapshot()))
+        controller.stopRequested()
+        controller.stopped("用户断开")
+
+        controller.fail("端口 7812 已被占用")
+        assertTrue("改输入后清掉旧失败态", controller.clearFailure())
+        assertFalse(HostTexts.lampFailed(controller.snapshot()))
+        assertEquals(HostTexts.LAMP_IDLE, HostTexts.lampLabel(controller.snapshot()))
+        assertNull(HostTexts.lampReason(controller.snapshot()))
+        assertFalse("已经清过就不再报变化", controller.clearFailure())
+
+        // 屏幕录制授权被拒走同一盏红灯与同一行原因。
+        assertTrue(controller.beginConsent())
+        assertTrue(controller.consentDenied(HostTexts.CONSENT_DENIED))
+        assertTrue(HostTexts.lampFailed(controller.snapshot()))
+        assertEquals(HostTexts.LAMP_FAILED, HostTexts.lampLabel(controller.snapshot()))
+        assertEquals(HostTexts.CONSENT_DENIED, HostTexts.lampReason(controller.snapshot()))
+    }
+
+    @Test
     fun `状态机给出端口、被控对象与按钮`() {
         // 那句「一句话状态」已删（2026-12-13）：被控页不再印状态词（归底部状态条），
         // 页面只读这里的事实字段（端口 / 被控对象 / 失败原因）。断言因此改成钉字段本身。

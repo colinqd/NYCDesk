@@ -2,8 +2,10 @@ package com.nycdesk.app.net.host
 
 import com.nycdesk.app.net.TlsPin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -46,6 +48,20 @@ class HostTlsTest {
         } finally {
             runCatching { server.close() }
             acceptThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun `端口被占用时给出一行最短可读原因`() {
+        // NYCD-497：启动失败原因会显示在红灯旁，必须是系统错误的最短可读形式（不堆机制解释）。
+        val occupied = ServerSocket(0)
+        try {
+            val port = occupied.localPort
+            val error = runCatching { HostTls.createServerSocket(HostTestCerts.ec, port) }.exceptionOrNull()
+            assertNotNull("端口被占用必须抛出可显示的 HostSessionException", error)
+            assertEquals("端口 $port 已被占用", (error as HostSessionException).message)
+        } finally {
+            runCatching { occupied.close() }
         }
     }
 
