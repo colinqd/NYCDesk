@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "cc5bb111527f7582",
-          "value": 32669,
-          "why": "NYCD-489: 合入 #269（NYCD-488）后刷新 integration dup 基线（dup=29878，total 2176967→2177944，cap 32655→32669，files 1500，input_digest 2c3467441ab9→173064338c5f）"
+          "digest": "915797bea5504ddb",
+          "value": 33348,
+          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
         },
         "abs_headroom": {
-          "digest": "6bcc05d40b175299",
-          "value": 2791,
-          "why": "NYCD-489: 合入 #269（NYCD-488）后刷新 integration dup 基线（dup=29878，total 2176967→2177944，cap 32655→32669，files 1500，input_digest 2c3467441ab9→173064338c5f）"
+          "digest": "e6d3cee8c029277d",
+          "value": 959,
+          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "98c7410361f3780b",
-          "value": 29878,
-          "why": "NYCD-487: 合入 #264–#266 后刷新 integration dup 基线（dup=29878，total 2169456→2176967，cap 32542→32655，files 1490→1500，input_digest 更新）"
+          "digest": "bb91daa5678900bb",
+          "value": 32389,
+          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
         },
         "files": {
-          "digest": "9f69998560dcfd80",
-          "value": 1500,
-          "why": "NYCD-487: 合入 #264–#266 后刷新 integration dup 基线（dup=29878，total 2169456→2176967，cap 32542→32655，files 1490→1500，input_digest 更新）"
+          "digest": "8f08fb89c225a58e",
+          "value": 1520,
+          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "775803ab92b5f233",
-          "value": "173064338c5ffab81527931d4c42dde48eb4c913ae0d06e982bf5f4e2cafa413",
-          "why": "NYCD-489: 合入 #269（NYCD-488）后刷新 integration dup 基线（dup=29878，total 2176967→2177944，cap 32655→32669，files 1500，input_digest 2c3467441ab9→173064338c5f）"
+          "digest": "3faf44a19210fe9e",
+          "value": "e6b536652b9a5560478f2b4179cb7d2e2875bbc6bf797aee4c327c30c2945289",
+          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "81b95952aacfebe3",
-          "value": 2177944,
-          "why": "NYCD-489: 合入 #269（NYCD-488）后刷新 integration dup 基线（dup=29878，total 2176967→2177944，cap 32655→32669，files 1500，input_digest 2c3467441ab9→173064338c5f）"
+          "digest": "57506679bb694d19",
+          "value": 2223203,
+          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
