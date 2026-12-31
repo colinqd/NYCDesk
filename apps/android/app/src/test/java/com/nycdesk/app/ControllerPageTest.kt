@@ -54,21 +54,30 @@ class ControllerPageTest {
         MainActivitySource.sectionIn(text, start, end)
 
     @Test
-    fun fileEntryLivesInFileSheetAndControlCardStaysDeleted() {
-        // 用户 2026-12-16 明令：控制页那张「文件」卡整张删掉（不是隐藏——死代码必须清除），
-        // 文件入口只剩「文件」面板（发送文件 / 文件管理）与独立文件管理页。
+    fun fileEntryLivesInTransferSectionAndControlCardStaysDeleted() {
+        // 用户 2026-12-16 明令：控制页那张「文件」卡整张删掉（不是隐藏——死代码必须清除）。
         assertFalse("控制页不许再构建文件卡", mainActivity.contains("buildControlFileCard()"))
         assertFalse("死代码簇必须清干净", mainActivity.contains("remoteEntryRow"))
         assertFalse("死代码簇必须清干净", mainActivity.contains("downloadRemoteFile"))
         assertFalse("死代码簇必须清干净", mainActivity.contains("browseHint"))
 
-        // R-16 第 1 步：面板本体搬进 files/FilePaneController.kt，断言内容不变、读的文件换人。
-        val remoteSheet = sectionIn(filePane, "fun buildSheet()", "fun render(")
-        // 2026-12-22：四个按钮的 layoutParams 是同一段 4 行代码，抽成了 fullWidthButton ——
-        // 断言跟着换成新写法，强度不变（仍然是「这个入口在 buildSheet 里，而且是个按钮」）。
-        assertTrue("发送文件入口在文件面板", remoteSheet.contains("fullWidthButton(\"发送文件…\""))
-        assertTrue("文件管理入口在文件面板", remoteSheet.contains("fullWidthButton(\"文件管理…\""))
-        // 选完文件回到文件面板看进度：openFileSheet 就是文件面板本身，这条路径是合法的。
+        // 2026-12-31（NYCD-494）：文件浮层并入全屏文件管理页的「传输」区，不再有独立浮层。
+        val section = sectionIn(filePane, "fun transferSection()", "fun renderFileChannel(")
+        assertTrue("传输区必须有标题「传输」", section.contains("\"传输\""))
+        assertTrue("粘贴远端剪贴板在传输区里", section.contains("\"粘贴远端剪贴板\""))
+        assertTrue(
+            "两行状态各占一个 TextView（文件通道 + 远端剪贴板）",
+            section.contains("channelNote =") && section.contains("clipboardNote ="),
+        )
+        val page = MainActivitySource.textOf("files/FileManagerPageController.kt")
+        assertTrue(
+            "传输区由文件管理页挂进页面",
+            page.contains("transferSection()") && page.contains("transferView = transfer"),
+        )
+        assertTrue(
+            "文件管理页有挂载传输区的位置",
+            MainActivitySource.textOf("view/FileManagerView.kt").contains("transferView?.let"),
+        )
     }
 
     @Test
@@ -146,57 +155,59 @@ class ControllerPageTest {
     }
 
     /**
-     * 「文件」行的第二个按钮必须真的接到 `filePane.openSheet()` 上。
+     * 「文件」行只留整行点击进文件管理页；【打开】【面板】两枚按钮与浮层一起删掉（NYCD-494）。
      *
-     * 为什么读源码：这个按钮建在 `MainActivity` 里，而 JVM 单测建不出 Activity
+     * 为什么读源码：文件行建在 `MainActivity` 里，而 JVM 单测建不出 Activity
      * （CREW：套件里不能建真 `MainActivity`，会毒 18 条无关 TLS 用例）。
      *
-     * 判据是**接线**而不是"有个按钮"：只断言标签存在，会被"按钮建了但 onClick 是空的"
-     * 满足 —— 那正是 2026-12-22 之前的状态（面板存在、没有任何入口）。
+     * 判据分两半：坏东西不在（按钮常量、浮层入口、浮层本体、overlay.file、底栏 FILE 残留），
+     * 好东西在（整行点击 → openFiles + 打开文件管理页，且行里没有按钮分支）。
      */
     @Test
-    fun fileRowHasAPanelButtonWiredToOpenSheet() {
-        assertTrue(
-            "控制页「文件」行必须建第二个动作按钮",
-            mainActivity.contains("ControlPageText.FILE_PANEL_LABEL"),
+    fun fileRowHasNoSecondEntryAndWholeRowOpensFileManager() {
+        assertFalse("文件行不许再建「打开」按钮", mainActivity.contains("FILE_ACTION_LABEL"))
+        assertFalse("文件行不许再建「面板」按钮", mainActivity.contains("FILE_PANEL_LABEL"))
+        assertFalse("文件浮层入口已删除", mainActivity.contains("filePane.openSheet()"))
+        assertFalse("文件浮层本体已删除", filePane.contains("fun buildSheet("))
+        assertFalse(
+            "文件浮层不再进 SessionOverlay",
+            MainActivitySource.textOf("session/state/SessionOverlay.kt").contains("val file: Boolean"),
         )
-        assertTrue(
-            "那个按钮必须真的打开文件面板（不是只建了个按钮）",
-            mainActivity.contains("filePane.openSheet()"),
+        assertFalse(
+            "底栏不再有 FILE 槽位残留",
+            MainActivitySource.textOf("view/SessionDock.kt").contains("const val FILE ="),
         )
-        // 文件面板是画面页上的浮层（按底栏定位，底栏只在画面页存在）。不先进画面，
-        // 面板会开在控制页底下 —— 2026-12-23 真机实测：overlay open=file 打了，屏幕上没东西。
-        // 断言用「段」而不是跨行字面量：源码是 CRLF，写死换行符的断言会随编辑器换行风格变红。
-        val panelAction = sectionIn(
+        val tap = sectionIn(mainActivity, "ControlLane.FILE -> run {", "Log.i(")
+        assertTrue("整行点击必须打开文件管理页", tap.contains("openFileManager()"))
+        assertTrue("整行点击走 openFiles（唯一入口，不是 toggle）", tap.contains("sessionControl.openFiles(controlLink)"))
+        assertFalse("整行点击不许再调 toggleFiles", tap.contains("toggleFiles"))
+        assertTrue("整行本身接点击", mainActivity.contains("row.setOnClickListener { onControlLaneTapped(lane) }"))
+        val row = sectionIn(
             mainActivity,
-            "ui.action(ControlPageText.FILE_PANEL_LABEL)",
-            "}.apply {",
+            "internal fun MainActivity.buildControlLaneRow(",
+            "row.setOnClickListener",
         )
-        val pictureAt = panelAction.indexOf("enterPictureUi()")
-        val sheetAt = panelAction.indexOf("filePane.openSheet()")
-        assertTrue("从控制页开面板必须先切到画面页，否则面板被控制页盖住", pictureAt >= 0)
-        assertTrue("切页之后必须真的打开面板", sheetAt > pictureAt)
-        assertTrue(
-            "读屏文案要一起给，否则读屏用户听到的是两个「按钮」",
-            mainActivity.contains("ControlPageText.filePanelDescription()"),
-        )
+        assertFalse("文件行右侧不再放任何按钮", row.contains("ui.action("))
+        assertTrue("只有非文件行才建开关", row.contains("if (lane != ControlLane.FILE)"))
+        assertTrue("读屏文案仍要说清点它去哪", mainActivity.contains("ControlPageText.fileActionDescription()"))
     }
 
     /**
-     * 文件面板里必须有「粘贴远端剪贴板」，且接到 host 上。
+     * 文件面板里必须有「粘贴远端剪贴板」，且接到 host 上（NYCD-494 起画在文件管理页的传输区里）。
      *
      * 这条钉的是缺陷一的界面那一半：`ClipboardChannel.requestRemote` 有了、但没有任何
      * 按钮调它，等于还是拿不到内容。判据是**按钮 + 接线**两样都在。
      */
     @Test
     fun filePaneHasAPasteRemoteClipboardButtonWiredToTheHost() {
+        val section = sectionIn(filePane, "fun transferSection()", "fun renderFileChannel(")
         assertTrue(
-            "文件面板必须有「粘贴远端剪贴板」按钮",
-            filePane.contains("粘贴远端剪贴板"),
+            "传输区必须有「粘贴远端剪贴板」按钮",
+            section.contains("粘贴远端剪贴板"),
         )
         assertTrue(
             "按钮必须接到 onPasteRemote()，不是空 onClick",
-            filePane.contains("onPasteRemote()"),
+            section.contains("onPasteRemote()"),
         )
         assertTrue(
             "FilePaneController 必须收下这个动作，否则接线编译不过",
@@ -206,5 +217,27 @@ class ControllerPageTest {
             "Activity 必须真的把 pasteRemoteClipboard 传进去（不是传个空 lambda）",
             mainActivity.contains("pasteRemoteClipboard()"),
         )
+    }
+
+    /**
+     * 两处顺修（NYCD-494）：
+     *  1. 文件页点「发送文件」后进度开在 GONE 浮层 —— 现在发送入口不再先关页，选完文件由
+     *     `startSend` 保证文件管理页处于打开态，进度画在页面的「传输」区里；
+     *  2. 会话结束不关文件管理页 —— 主动断开与断线都走 `closeSessionResources`，必须把它收掉。
+     */
+    @Test
+    fun sendingFromFilePageKeepsProgressInThePageAndSessionEndClosesIt() {
+        val startSend = sectionIn(filePane, "fun startSend(", "fun transferSection()")
+        assertTrue("startSend 必须先保证文件管理页打开（进度画在页内传输区）", startSend.contains("onOpenManager()"))
+        assertFalse("startSend 不许再走已删除的浮层", startSend.contains("openSheet()"))
+        val pageLambda = sectionIn(mainActivity, "internal val fileManagerPage: FileManagerPageController by lazy {", "\n    }")
+        assertTrue("页内「发送文件」只开选择器", pageLambda.contains("filePane.pickForSend()"))
+        assertFalse("选文件前不再关掉文件页（否则进度无处可看）", pageLambda.contains("closeManager()"))
+        val close = sectionIn(
+            session,
+            "internal fun MainActivity.closeSessionResources()",
+            "internal fun MainActivity.sessionDropped(",
+        )
+        assertTrue("会话结束必须关文件管理页", close.contains("fileManagerPage.closeManager()"))
     }
 }

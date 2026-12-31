@@ -11,12 +11,12 @@ package com.nycdesk.app.view
  *
  *  1. **一个**底栏，第一行**槽位不超过 [SLOT_MAX] 个**；它不再贴死某条边，位置由用户拖（见
  *     [FloatingToolbar]），尺寸只由形状决定（[SessionDockLayout.bar]）。
- *  2. 槽位按功能归类，顺序固定（用户的位置记忆不会跳）：键盘(输入) → 文件(传输) →
+ *  2. 槽位按功能归类，顺序固定（用户的位置记忆不会跳）：键盘(输入) →
  *     鼠标(输入) → 声音(输入/同意) → 摄像头(显示) → 远程解锁(信息) → 更多(系统)。
- *  3. **键盘与文件是一级**：点一次就到位，不许经过任何抽屉。其余入口也都是一级，
+ *  3. **键盘是一级**：点一次就到位，不许经过任何抽屉。其余入口也都是一级，
  *     只是它们的动作（断开、旋转、隐私屏…）收在「更多」里。
  *  4. **同一时刻只有一个面板**（见 [com.nycdesk.app.session.state.SessionOverlay]）：抽屉 / 详情 /
- *     文件 / 输入区共用同一块几何（[SessionDockLayout.sheet]），所以它们不可能互相遮挡 ——
+ *     输入区共用同一块几何（[SessionDockLayout.sheet]），所以它们不可能互相遮挡 ——
  *     这是「减少锚点」的直接结果，不是又加了一条摆放规则。
  *  5. 「详情」**不在底栏**（用户 2026-12-05：「详情按钮改为远程解锁按钮，详情放到更多菜单里」）：
  *     它的位置由远程解锁顶上，抽屉入口变成 [ROW_DETAIL]。
@@ -37,7 +37,6 @@ object SessionDock {
     // ---------------- 槽位 id（界面与单测共用同一组字符串） ----------------
 
     const val KEYBOARD = "keyboard"
-    const val FILE = "file"
     const val MOUSE = "mouse"
     /** 声音开关（NYCD-156）：开关，不是面板；点了立刻开/关被控端麦克风。 */
     const val AUDIO = "audio"
@@ -80,7 +79,7 @@ object SessionDock {
     )
 
     /** 自绘图标的名字。Activity 把它映射成 `R.drawable.*`，单测按同一份名字找资源文件。 */
-    enum class Icon { KEYBOARD, FILE, MOUSE, AUDIO, CAMERA, UNLOCK, DETAIL, MORE, POWER, STOP }
+    enum class Icon { KEYBOARD, MOUSE, AUDIO, CAMERA, UNLOCK, DETAIL, MORE, POWER, STOP }
 
     /**
      * 一个槽位。
@@ -357,7 +356,7 @@ data class DockShape(
  * **位置**由归一化锚点算（[FloatingToolbar.place]，与鼠标面板同一套 `ToolbarAnchor`）。
  * 所以这一层只回答两件事：底栏多大、抽屉开在哪。
  *
- * 抽屉（更多 / 详情 / 文件 / 输入区）与底栏**永远不重叠**：抽屉开在底栏所在一侧**之外**的
+ * 抽屉（更多 / 详情 / 输入区）与底栏**永远不重叠**：抽屉开在底栏所在一侧**之外**的
  * 那一半（底栏在下半屏就往上方开，在上半屏就往下方开；横屏同理左右），并且按 [footprint]
  * 一起避开折叠钮。这一条是几何上成立的，不是摆放顺序凑出来的 —— 单测按 1080×2400 与
  * 2400×1080、11 个拖动位置、展开/折叠各算一遍。

@@ -97,7 +97,7 @@ internal fun MainActivity.attachClipboard(client: SessionClient) {
     client.onClipboardNotice = { notice ->
         Log.i(TAG, "clipboard_notice seq=${notice.seq} formats=${notice.formats}")
         channel.onNotice(notice)
-        runOnUiThread { filePane.renderFileChannel(ClipboardStatusText.remote(notice)) }
+        runOnUiThread { filePane.renderClipboardStatus(ClipboardStatusText.remote(notice)) }
     }
     client.onClipboardGet = { request -> channel.onGet(request) }
     client.onClipboardData = { data -> channel.onData(data) }
@@ -154,7 +154,7 @@ internal fun MainActivity.onClipboardAssembled(data: com.nycdesk.app.protocol.Cl
     val channel = clipboard
     val applied = data.errorCode.isEmpty() && channel != null && channel.applyLocal(data)
     runOnUiThread {
-        filePane.renderFileChannel(
+        filePane.renderClipboardStatus(
             if (data.errorCode.isEmpty() && !applied) {
                 "剪贴板：写不进本机剪贴板"
             } else {

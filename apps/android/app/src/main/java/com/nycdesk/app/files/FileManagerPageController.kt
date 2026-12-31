@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.nycdesk.app.net.FmRemoteOperations
@@ -33,6 +34,11 @@ interface FileManagerPageHost {
 
     /** 进连接日志（与页面其它说明同一条时间线）。 */
     fun note(text: String)
+
+    /** 文件管理页已打开 / 已关闭：控制页「文件」那一行的状态跟着页面走（filesOpen）。 */
+    fun onFilesPageOpened()
+
+    fun onFilesPageClosed()
 }
 
 /** 全屏文件管理页的生命周期与数据接线。 */
@@ -40,7 +46,9 @@ class FileManagerPageController(
     private val host: FileManagerPageHost,
     private val context: Context,
     private val ui: Ui,
-    /** 页内「发送文件」入口：先关这一页再开选择器（面板被它挡住就等于点了没反应）。 */
+    /** 页内「传输」区（两行状态 / 粘贴远端剪贴板 / 传输行 / 要约）：由 FilePaneController 建。 */
+    private val transferSection: () -> View? = { null },
+    /** 页内「发送文件」入口：开系统选择器；选完回来进度就画在这一页的「传输」区里。 */
     private val onSendFile: () -> Unit,
 ) {
     /** 页面本体；null = 没打开。 */
@@ -58,6 +66,9 @@ class FileManagerPageController(
      */
     fun openManager() {
         if (manager != null) return
+        // 传输区是复用的同一个视图：挂进新页面之前先从上一个页面摘下，否则 addView 会因已有父容器抛异常。
+        val transfer = transferSection()
+        (transfer?.parent as? ViewGroup)?.removeView(transfer)
         val view = FileManagerView(
             context = context,
             ui = ui,
@@ -66,7 +77,8 @@ class FileManagerPageController(
             remote = remoteSource(),
             onStorageAccess = { openStorageSettings() },
             // 手机 → 电脑的入口就在这一页的标题栏（2026-12-18）：它走的是
-            // 原有的 openSheet()/pickForSend() 链路，不另造一条传输路径。
+            // 原有的 pickForSend()/startSend() 链路，不另造一条传输路径。
+            transferView = transfer,
             onSendFile = onSendFile,
             onClose = { closeManager() },
         )
@@ -77,6 +89,7 @@ class FileManagerPageController(
             ),
         )
         manager = view
+        host.onFilesPageOpened()
     }
 
     /**
@@ -120,6 +133,7 @@ class FileManagerPageController(
         val view = manager ?: return
         host.filePaneHostView.removeView(view)
         manager = null
+        host.onFilesPageClosed()
     }
 
     /** 从系统授权页回来（或存储状态变化）后重算位置表：读不到的那几条当场变成可进入。 */

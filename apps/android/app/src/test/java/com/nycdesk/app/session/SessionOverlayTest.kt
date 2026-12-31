@@ -15,7 +15,6 @@ import org.junit.Test
 class SessionOverlayTest {
 
     private val keyboard = SessionDock.KEYBOARD
-    private val file = SessionDock.FILE
     private val mouse = SessionDock.MOUSE
     private val detail = SessionDock.DETAIL
     private val more = SessionDock.MORE
@@ -23,24 +22,26 @@ class SessionOverlayTest {
     @Test
     fun `只看画面时没有任何面板开着`() {
         assertNull(SessionOverlay.NONE.openId)
-        for (id in listOf(keyboard, file, mouse, detail, more)) {
+        for (id in listOf(keyboard, mouse, detail, more)) {
             assertFalse("$id 不该一开始就开着", SessionOverlay.NONE.isOpen(id))
         }
     }
 
     @Test
-    fun `键盘与文件从只看画面到能用只要一次点击`() {
+    fun `键盘从只看画面到能用只要一次点击`() {
         assertTrue("键盘必须一次点击就进输入态", SessionOverlay.usableAfterOneTap(keyboard))
-        assertTrue("文件必须一次点击就打开面板", SessionOverlay.usableAfterOneTap(file))
         // 而且那一次点击之后，开着的就是它自己（不是「先打开了另一块」）。
         assertEquals(keyboard, SessionOverlay.NONE.tap(keyboard).openId)
-        assertEquals(file, SessionOverlay.NONE.tap(file).openId)
     }
 
     @Test
-    fun `五枚槽位都是一次点击到位`() {
-        for (id in listOf(keyboard, file, mouse, detail, more)) {
+    fun `四枚槽位都是一次点击到位`() {
+        for (id in listOf(keyboard, mouse, detail, more)) {
             assertTrue("$id 应当一次点击就开", SessionOverlay.usableAfterOneTap(id))
+        }
+        // 文件不再是浮层（NYCD-494）：整页文件管理不进 SessionOverlay。
+        for (id in listOf("file", SessionDock.SCREENSHOT, SessionDock.RECORD, SessionDock.LOCK_SCREEN)) {
+            assertFalse("$id 不是浮层面板，点它不该让某块面板开起来", SessionOverlay.usableAfterOneTap(id))
         }
         // 反向：底栏上的一次性动作槽（摄像头 / 声音 / 解锁）不是面板 —— 点它们不该打开任何面板。
         for (id in listOf(SessionDock.CAMERA, SessionDock.AUDIO, SessionDock.UNLOCK)) {
@@ -60,7 +61,7 @@ class SessionOverlayTest {
         assertEquals("同一时刻只允许一块", 1, openCount(second))
 
         // 换任何两枚都成立，不是只在键盘/详情这一对上成立。
-        val ids = listOf(keyboard, file, mouse, detail, more)
+        val ids = listOf(keyboard, mouse, detail, more)
         for (a in ids) {
             for (b in ids) {
                 if (a == b) continue
@@ -72,7 +73,7 @@ class SessionOverlayTest {
 
     @Test
     fun `再点同一个槽位就收起，回到只看画面`() {
-        for (id in listOf(keyboard, file, mouse, detail, more)) {
+        for (id in listOf(keyboard, mouse, detail, more)) {
             val state = SessionOverlay.NONE.tap(id).tap(id)
             assertNull("再点 $id 应当收起，实际还开着 ${state.openId}", state.openId)
             assertEquals(0, openCount(state))
@@ -124,5 +125,5 @@ class SessionOverlayTest {
     }
 
     private fun openCount(state: SessionOverlay): Int =
-        listOf(state.keyboard, state.file, state.mouse, state.detail, state.more).count { it }
+        listOf(state.keyboard, state.mouse, state.detail, state.more).count { it }
 }

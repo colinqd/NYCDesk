@@ -47,11 +47,6 @@ class SessionControlTest {
             sent += "files_open"
             return filesOpenResult
         }
-
-        override fun closeFiles(): String? {
-            sent += "files_close"
-            return null
-        }
     }
 
     /**
@@ -213,16 +208,45 @@ class SessionControlTest {
     }
 
     @Test
-    fun `⑧ 只点文件互传：只开文件面板，没有画面音频摄像头静音的消息`() {
+    fun `⑧ 只点文件互传：只开文件管理页，没有画面音频摄像头静音的消息`() {
         val (control, link) = ready()
-        assertNull(control.toggleFiles(link))
+        assertNull(control.openFiles(link))
         assertEquals(listOf("files_open"), link.sent)
         assertTrue(control.filesOpen)
-        assertFalse("文件面板不许先进画面", control.desktopOn)
+        assertFalse("文件管理页不许先进画面", control.desktopOn)
         assertEquals(LanePhase.ON, control.phase(ControlLane.FILE))
         assertEquals(LanePhase.OFF, control.phase(ControlLane.AUDIO))
         assertEquals(LanePhase.OFF, control.phase(ControlLane.CAMERA))
         assertEquals(LanePhase.OFF, control.phase(ControlLane.MUTE))
+    }
+
+    @Test
+    fun `文件入口不是 toggle：页面开着再点不重发，关页后状态跟着回到关`() {
+        val (control, link) = ready()
+        assertNull(control.openFiles(link))
+        assertNull("页面开着再点一次不重复发（不是「再点一次关闭」）", control.openFiles(link))
+        assertEquals(listOf("files_open"), link.sent)
+
+        // 页面被返回键/关闭按钮关掉：界面回写 onClosed，状态必须跟着回到关。
+        control.files.onClosed()
+        assertFalse("关页后 filesOpen 必须回到 false（旧实现停在 true）", control.filesOpen)
+        assertEquals(LanePhase.OFF, control.phase(ControlLane.FILE))
+
+        // 再点一次（整行点击）重新打开：重新发一次 openFiles。
+        assertNull(control.openFiles(link))
+        assertEquals(listOf("files_open", "files_open"), link.sent)
+        assertTrue(control.filesOpen)
+    }
+
+    @Test
+    fun `页面打开由页面生命周期回写：onOpened 置真，会话结束复位`() {
+        val (control, link) = ready()
+        control.files.onOpened()
+        assertTrue(control.filesOpen)
+        assertEquals(LanePhase.ON, control.phase(ControlLane.FILE))
+        control.onSessionEnded(link)
+        assertFalse("会话结束清掉文件页状态", control.filesOpen)
+        assertEquals("会话结束后这一路回到灰态（尚未连接）", LanePhase.UNAVAILABLE, control.phase(ControlLane.FILE))
     }
 
     @Test
@@ -233,7 +257,7 @@ class SessionControlTest {
         val lane = control.lane(ControlLane.FILE)
         assertEquals(LanePhase.UNAVAILABLE, lane.phase)
         assertEquals(reason, lane.hint)
-        assertEquals("灰态点了只回原因", reason, control.toggleFiles(link))
+        assertEquals("灰态点了只回原因", reason, control.openFiles(link))
         assertEquals(emptyList<String>(), link.sent)
     }
 
@@ -267,7 +291,7 @@ class SessionControlTest {
         assertTrue(control.toggleAudio(link)!!.contains("尚未连接"))
         assertTrue(control.toggleCamera(link)!!.contains("尚未连接"))
         assertTrue(control.toggleMute(link)!!.contains("尚未连接"))
-        assertTrue(control.toggleFiles(link)!!.contains("尚未连接"))
+        assertTrue(control.openFiles(link)!!.contains("尚未连接"))
         assertEquals(emptyList<String>(), link.sent)
     }
 

@@ -610,7 +610,6 @@ internal fun MainActivity.applyOverlay(next: SessionOverlay, reason: String) {
 
     showSheet(moreSheet, SessionDock.MORE)
     showSheet(detailSheet, SessionDock.DETAIL)
-    showSheet(filePanel, SessionDock.FILE)
     showSheet(keyboardPanel, SessionDock.KEYBOARD)
 
     mousePanel?.let { panel ->
@@ -626,7 +625,6 @@ internal fun MainActivity.applyOverlay(next: SessionOverlay, reason: String) {
         // 读数随面板一起停：后台每 1Hz 刷一块看不见的文字只是白烧电。
         stopInfoTicker()
     }
-    if (next.file) filePane.render(filePane.snapshot)
     if (next.keyboard) keyboardPanel?.post { focusKeyboardField() }
 
     updateDockStates()
@@ -681,13 +679,8 @@ internal fun MainActivity.openFileManager() {
 /** 底栏的状态投影：哪一枚生效中（强调色 + 描边）、文件活动计数、三个开关的小字、第二行快捷动作高亮。 */
 internal fun MainActivity.updateDockStates() {
     setSlotActive(SessionDock.KEYBOARD, overlay.keyboard)
-    setSlotActive(SessionDock.FILE, overlay.file)
     setSlotActive(SessionDock.MOUSE, overlay.mouse || mouseButtons.held != null)
     setSlotActive(SessionDock.MORE, overlay.more)
-    val fileLabel = FileTransferText.entryLabel(filePane.snapshot.activeCount)
-    dockSlotLabels[SessionDock.FILE]?.text = fileLabel
-    dockSlots[SessionDock.FILE]?.contentDescription =
-        "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）· " + fileLabel
     // 倍数读数落在「适应屏幕」这一行（抽屉行与第二行快捷动作的小字同一份值）。
     setDockRowValue(SessionDock.ROW_FIT, currentZoomLabel())
     refreshQuickStates()
@@ -802,7 +795,6 @@ internal fun MainActivity.placeSheet() {
     )
     placeOneSheet(moreSheet, SessionDock.MORE, footprint, MORE_SHEET_HEIGHT_DP)
     placeOneSheet(detailSheet, SessionDock.DETAIL, footprint, DETAIL_SHEET_HEIGHT_DP)
-    placeOneSheet(filePanel, SessionDock.FILE, footprint, FILE_SHEET_HEIGHT_DP)
     // 键盘面板不跟底栏走：它有自己的锚点（可拖到任意位置），见 [placeKeyboardPanel]。
     placeKeyboardPanel()
 }
@@ -1718,7 +1710,6 @@ internal fun MainActivity.dangerRowBackground(): Drawable = GradientDrawable().a
 /** 自绘图标 → drawable 资源。模型里只有名字（[SessionDock.Icon]），映射只此一处。 */
 internal fun MainActivity.iconRes(icon: SessionDock.Icon): Int = when (icon) {
     SessionDock.Icon.KEYBOARD -> R.drawable.ic_dock_keyboard
-    SessionDock.Icon.FILE -> R.drawable.ic_dock_file
     SessionDock.Icon.MOUSE -> R.drawable.ic_dock_mouse
     SessionDock.Icon.AUDIO -> R.drawable.ic_dock_audio
     SessionDock.Icon.CAMERA -> R.drawable.ic_dock_camera

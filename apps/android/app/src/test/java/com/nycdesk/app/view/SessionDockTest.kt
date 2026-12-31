@@ -68,10 +68,10 @@ class SessionDockTest {
     }
 
     @Test
-    fun `摄像头、声音、文件不再占底栏——它们在会话控制页上`() {
+    fun `摄像头、声音不再占底栏——它们在会话控制页上`() {
         val ids = slots().map { it.id }
-        // 用户 2026-12-12：这三条通道已经有专门的落地页，画面层再放一遍就是两处入口、两套状态。
-        for (id in listOf(SessionDock.CAMERA, SessionDock.AUDIO, SessionDock.FILE)) {
+        // 用户 2026-12-12：这两条通道已经有专门的落地页，画面层再放一遍就是两处入口、两套状态。
+        for (id in listOf(SessionDock.CAMERA, SessionDock.AUDIO)) {
             assertFalse("$id 不该再出现在画面层底栏（控制页已有同一通道）", ids.contains(id))
         }
         // 剩下四枚一个都不许再被动。
@@ -81,7 +81,7 @@ class SessionDockTest {
     }
 
     @Test
-    fun `键盘与文件是一级入口`() {
+    fun `键盘是一级入口`() {
         val ids = slots().map { it.id }
         for (id in SessionDock.LEVEL_ONE) {
             assertTrue("$id 必须在一级（底栏槽位）里", ids.contains(id))

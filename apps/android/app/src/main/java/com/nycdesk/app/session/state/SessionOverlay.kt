@@ -6,21 +6,23 @@ import com.nycdesk.app.view.SessionDock
  * 会话里**哪一块面板开着**（同一时刻最多一块）。纯数据类，零 `android.*` 依赖。
  *
  * 为什么要有这一块：改前四块浮窗各自一个可见性（控制面板走 `PanelVisibility.input`、信息面板
- * 走自己的 `visibility`、文件面板又一个、输入区靠 `keyboardAnchor.collapsed`），于是
+ * 走自己的 `visibility`、输入区靠 `keyboardAnchor.collapsed`），于是
  * 「同时开着三块、互相压住」在结构上就是可能的 —— 用户抱怨「挡画面」的一半来源在这里。
  *
  * 现在的规矩：
  *   * **互斥**：打开一块自动关掉别的（[tap]）。抽屉叠抽屉是上一版最贵的一课；
- *   * **一次点击到位**：只看画面（全部关闭）时，点键盘就是「能打字」、点文件就是「面板开着」，
+ *   * **一次点击到位**：只看画面（全部关闭）时，点键盘就是「能打字」，
  *     中间没有「先展开容器再找按钮」那一步（[tapsToUsable] 钉住这条，单测覆盖）；
  *   * **再点一次关闭**：同一个槽位是开关，不是「只开不关」。
+ *
+ * 文件不在这套浮层里（NYCD-494）：文件管理是一个**整页**（盖住页面宿主），
+ * 不再是一块按底栏定位的浮层，所以没有 `file` 这一块可开。
  *
  * 鼠标面板也在这套互斥里：它是浮动的（可以拖到拇指舒服的位置），但同一时刻只它一块可见。
  * 这样「屏幕上永远最多一块面板」是结构成立的，不靠摆放顺序去凑。
  */
 data class SessionOverlay(
     val keyboard: Boolean = false,
-    val file: Boolean = false,
     val detail: Boolean = false,
     val more: Boolean = false,
     val mouse: Boolean = false,
@@ -30,7 +32,6 @@ data class SessionOverlay(
     val openId: String?
         get() = when {
             keyboard -> SessionDock.KEYBOARD
-            file -> SessionDock.FILE
             mouse -> SessionDock.MOUSE
             detail -> SessionDock.DETAIL
             more -> SessionDock.MORE
@@ -45,13 +46,12 @@ data class SessionOverlay(
     /**
      * 点一枚底栏槽位。
      *
-     * 点同一枚 = 关（[openId] 回到 null）；点别的 = 换成它。键盘 / 文件因此在**一次点击**内
+     * 点同一枚 = 关（[openId] 回到 null）；点别的 = 换成它。键盘因此在**一次点击**内
      * 从「只看画面」到达可用态 —— 这一条是用户 2026-12-04 的硬要求，单测按点击次数断言。
      */
     fun tap(id: String): SessionOverlay {
         val target: SessionOverlay = when (id) {
             SessionDock.KEYBOARD -> copy(keyboard = true)
-            SessionDock.FILE -> copy(file = true)
             SessionDock.MOUSE -> copy(mouse = true)
             SessionDock.DETAIL -> copy(detail = true)
             SessionDock.MORE -> copy(more = true)
@@ -63,7 +63,6 @@ data class SessionOverlay(
     /** 只留下 [id] 那一块：互斥的唯一实现点。 */
     private fun only(id: String): SessionOverlay = SessionOverlay(
         keyboard = id == SessionDock.KEYBOARD,
-        file = id == SessionDock.FILE,
         mouse = id == SessionDock.MOUSE,
         detail = id == SessionDock.DETAIL,
         more = id == SessionDock.MORE,

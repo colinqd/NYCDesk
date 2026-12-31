@@ -3,6 +3,7 @@ package com.nycdesk.app.view
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -50,6 +51,8 @@ class FileManagerView(
     roots: List<FmRoot>,
     private val remote: FmRemoteSource? = null,
     private val onStorageAccess: () -> Unit = {},
+    /** 「传输」区（两行通道/剪贴板状态、粘贴远端剪贴板、传输行、要约）：由 FilePaneController 建。 */
+    private val transferView: View? = null,
     /** 「发送文件」：手机 → 电脑。null = 这一层拿不到传输通道（测试/无会话），不画入口。 */
     private val onSendFile: (() -> Unit)? = null,
     private val onClose: () -> Unit,
@@ -120,6 +123,10 @@ class FileManagerView(
         chrome.onCancelJob = { actions.cancel() }
         chrome.onSendFile = { onSendFile?.invoke() }
         addView(chrome.titleBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))
+        // 「传输」区在标题栏下、目录列表上方（NYCD-494：原画面页文件浮层并入这一页）。
+        transferView?.let {
+            addView(it, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
         addView(chrome.segmentBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))
         addView(chrome.pathBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))
         addView(headerBox, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))

@@ -882,6 +882,8 @@ internal fun MainActivity.closeSessionResources() {
     // 不能只依赖 onAck/超时路径（NYCD-474 F3）。
     pendingUnlockPassword.clear()
     sessionControl.onSessionEnded(controlLink)
+    // 文件管理页是会话的一整页：会话结束（主动断开或断线）就把它收掉，不能把上一场的目录留在屏上。
+    fileManagerPage.closeManager()
     applyRemoteControlUi()
     applyUnlockUi()
     connected = false
@@ -1220,36 +1222,10 @@ internal fun MainActivity.buildControlLaneRow(lane: ControlLane): View {
     texts.addView(label, ui.matchWrap())
     texts.addView(hint, ui.matchWrap())
     row.addView(texts)
-    // 「文件」不是一条开/关的通道，而是一个**要去操作的地方**（用户 2026-12-15 定，2026-12-18 再确认）：
-    // 右侧放按钮（动词「打开」），不是开关（状态词「开/关」）。其余四条仍然是系统开关。
-    // 两者都挂在整行的点击上：按钮自己不接监听，避免一次点击被处理两遍。
-    if (lane == ControlLane.FILE) {
-        row.addView(
-            ui.action(ControlPageText.FILE_ACTION_LABEL) {
-                onControlLaneTapped(ControlLane.FILE)
-            }.apply {
-                contentDescription = ControlPageText.fileActionDescription()
-            },
-        )
-        // 第二个动作：文件面板。它和「打开」不是同一个地方 —— 前者是全屏文件管理页
-        // （浏览/下载），后者是浮层（通道状态 + 剪贴板 + 在途传输）。两个都留着，
-        // 因为面板上那两行状态没有别处可看（见 ControlPageText.FILE_PANEL_LABEL）。
-        row.addView(
-            ui.action(ControlPageText.FILE_PANEL_LABEL) {
-                if (session == null) {
-                    showError("还没有连接，无法打开文件面板")
-                } else {
-                    // 文件面板是**画面页**上的浮层：它按底栏定位，而底栏只在画面页存在。
-                    // 从控制页点它必须先进画面 —— 否则面板会开在控制页底下，用户什么都
-                    // 看不到（2026-12-23 真机实测：overlay open=file 打了，屏幕上没东西）。
-                    enterPictureUi()
-                    filePane.openSheet()
-                }
-            }.apply {
-                contentDescription = ControlPageText.filePanelDescription()
-            },
-        )
-    } else {
+    // 「文件」不是一条开/关的通道，而是一个**要去操作的地方**（用户 2026-12-15 定）：
+    // 整行点击直接进全屏文件管理页（NYCD-494 起一个入口、一个页面），右侧不再放
+    // 【打开】【面板】两枚按钮，也不放开关。其余四条仍然是系统开关。
+    if (lane != ControlLane.FILE) {
         val toggle = android.widget.Switch(this).apply {
             isClickable = false
             isFocusable = false
@@ -1277,17 +1253,17 @@ internal fun MainActivity.onControlLaneTapped(lane: ControlLane) {
         ControlLane.AUDIO -> sessionControl.toggleAudio(controlLink)
         ControlLane.CAMERA -> sessionControl.toggleCamera(controlLink)
         ControlLane.MUTE -> sessionControl.toggleMute(controlLink)
-        // 用户 2026-12-15：「控制界面的文件开关改为按钮，点击按钮打开文件管理页面」。
-        // 文件不是「开/关一条通道」，而是一个要去操作的地方：点它直接进文件管理页，
-        // 通道开关由页面自己按需打开（页面里两侧面板即本地/被控端）。
+        // 用户 2026-12-15：「控制界面的文件开关改为按钮，点击按钮打开文件管理页面」；
+        // 2026-12-31（NYCD-494）收敛成一个入口：整行点击 → 全屏文件管理页（传输区也在那一页里）。
+        // 文件不是「开/关一条通道」，而是一个要去操作的地方。
         ControlLane.FILE -> run {
             if (session == null) {
                 showError("还没有连接，无法打开文件管理")
                 null
             } else {
-                // 文件通道本身是「默认拒绝」的服务端能力：进页面前先把它打开，
-                // 失败也只提示、不挡住页面（本地侧照样能浏览）。
-                val filesReason = sessionControl.toggleFiles(controlLink)
+                // 进页面前让远端浏览起来（openFiles 只发文件浏览这一路）；失败也只提示、
+                // 不挡住页面（本地侧照样能浏览）。
+                val filesReason = sessionControl.openFiles(controlLink)
                 if (filesReason != null) {
                     Toast.makeText(this, filesReason, Toast.LENGTH_LONG).show()
                 }
@@ -1350,16 +1326,6 @@ internal fun MainActivity.applyControlUi() {
         )
     }
     applyCameraWindow()
-}
-
-/** 在控制页里展开文件面板（滚动到能看到发送按钮的位置）。 */
-internal fun MainActivity.openControlFilePanel() {
-    // 用户 2026-12-16：控制页那张文件卡已删除（改为按钮 + 独立文件管理页）。
-    // 这里只负责把通道能力打开并进入文件管理页，不再展开任何页内面板
-    // —— 旧实现直接碰 `controlFileBody`，卡片删掉之后就成了真崩溃
-    // （真机 crash：lateinit property controlFileBody has not been initialized）。
-    remoteBrowser?.start()
-    openFileManager()
 }
 
 /** 连接成功后的落地：控制页（不是画面）。 */
