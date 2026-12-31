@@ -495,6 +495,7 @@ internal fun MainActivity.buildControlledPage(): View {
         listOf(ConnectScreen.Mode.DIRECT.label, ConnectScreen.Mode.SIGNALING.label),
     ) { index ->
         controlledMode = if (index == 0) ConnectScreen.Mode.DIRECT else ConnectScreen.Mode.SIGNALING
+        hostEngine.clearFailure()
         renderScreen()
     }
     modeCard.body.addView(controlledSegmented, ui.matchWrap())
@@ -510,7 +511,7 @@ internal fun MainActivity.buildControlledPage(): View {
         isSingleLine = true
         inputType = android.text.InputType.TYPE_CLASS_NUMBER
         setText(HostSession.DEFAULT_PORT.toString())
-        addTextChangedListener(AfterTextChanged { renderControlled() })
+        addTextChangedListener(AfterTextChanged { onControlledInputEdited() })
     }
     controlledDirectGroup.addView(ui.label(HostTexts.FINGERPRINT_LABEL))
     controlledFingerprint = ui.text(
@@ -564,7 +565,7 @@ internal fun MainActivity.buildControlledPage(): View {
     ).apply {
         typeface = Typeface.MONOSPACE
         setText(HostPairCode.generate())
-        addTextChangedListener(AfterTextChanged { renderControlled() })
+        addTextChangedListener(AfterTextChanged { onControlledInputEdited() })
     }
     listenCard.body.addView(ui.hint("主控端连接时需输入此码"))
     controlledStartButton = ui.button(HostTexts.BUTTON_START, Ui.Kind.PRIMARY) {
@@ -614,6 +615,23 @@ internal fun MainActivity.buildControlledPage(): View {
 }
 
 // ---------- 被控端（NYCD-191） ----------
+
+/** 端口/配对码被用户编辑：上一次启动失败的原因不再对应当前输入，清掉再重画。 */
+internal fun MainActivity.onControlledInputEdited() {
+    if (!suppressControlledEditClear) hostEngine.clearFailure()
+    renderControlled()
+}
+
+/** 程序写配对码（换新码 / 锁成当前码）：不算用户编辑，不能清掉刚留下的失败原因。 */
+internal fun MainActivity.setControlledPairCodeText(value: String) {
+    if (controlledPairCodeInput.text?.toString() == value) return
+    suppressControlledEditClear = true
+    try {
+        controlledPairCodeInput.setText(value)
+    } finally {
+        suppressControlledEditClear = false
+    }
+}
 
 /** 用户点「允许被控 / 断开被控」：状态机决定这一步做什么，界面不自己猜。 */
 internal fun MainActivity.onControlledPrimary() {
@@ -726,7 +744,7 @@ internal fun MainActivity.renderControlled() {
         previousState != HostUiController.State.IDLE &&
         snapshot.state == HostUiController.State.IDLE
     ) {
-        controlledPairCodeInput.setText(HostPairCode.generate())
+        setControlledPairCodeText(HostPairCode.generate())
         // 会话结束就没有「当前」范围了；下一次授权会重新记。
         captureScope = null
     }
@@ -734,13 +752,9 @@ internal fun MainActivity.renderControlled() {
     val locked = snapshot.state != HostUiController.State.IDLE
     controlledPortInput.isEnabled = !locked
     controlledPairCodeInput.isEnabled = !locked
-    snapshot.activePairCode?.let { active ->
-        if (controlledPairCodeInput.text?.toString() != active) {
-            controlledPairCodeInput.setText(active)
-        }
-    }
+    snapshot.activePairCode?.let { active -> setControlledPairCodeText(active) }
     if (!locked && controlledPairCodeInput.text.isNullOrBlank()) {
-        controlledPairCodeInput.setText(HostPairCode.generate())
+        setControlledPairCodeText(HostPairCode.generate())
     }
     controlledFingerprint.text = snapshot.fingerprintHex.ifEmpty { "读取中…" }
 
@@ -748,12 +762,12 @@ internal fun MainActivity.renderControlled() {
     // 用起来只有一处赋值，判据只有这一份 —— 灯的更新时间与按钮在同一次 renderControlled 里，
     // 所以两者不可能各说一件事（用户 2026-12-18 的"不重复造状态"）。
     if (isControlledLampLabelInitialized()) {
-        val failed = snapshot.state == HostUiController.State.IDLE && snapshot.failure != null
-        controlledLampLabel.text = when {
-            failed -> HostTexts.LAMP_FAILED
-            else -> HostTexts.lampLabel(snapshot)
-        }
+        val failed = HostTexts.lampFailed(snapshot)
+        controlledLampLabel.text = HostTexts.lampLabel(snapshot)
         (controlledLampDot.background?.mutate() as? GradientDrawable)?.setColor(lampColor(snapshot, failed))
+        val failure = HostTexts.lampReason(snapshot)
+        controlledLampReason.text = failure.orEmpty()
+        controlledLampReason.visibility = if (failure == null) View.GONE else View.VISIBLE
     }
 
     controlledStartButton.text = HostTexts.buttonLabel(snapshot)
@@ -909,6 +923,17 @@ internal fun MainActivity.controlledLampRow(): View {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { leftMargin = dp(6) },
+    )
+    controlledLampReason = ui.text("", R.dimen.nyc_text_small, R.color.nyc_danger).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        visibility = View.GONE
+    }
+    row.addView(
+        controlledLampReason,
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(6)
+        },
     )
     return row
 }

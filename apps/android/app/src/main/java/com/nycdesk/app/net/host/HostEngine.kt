@@ -74,6 +74,11 @@ class HostEngine private constructor(private val context: Context) {
         return true
     }
 
+    /** 用户改了启动参数（端口/配对码/连接方式）：清掉上一次启动失败的原因并通知界面重画。 */
+    fun clearFailure() {
+        if (controller.clearFailure()) publish()
+    }
+
     /** 注入端不可用时的原因；null = 可用。界面必须把它显示出来。 */
     fun inputUnavailableReason(): String? =
         if (inputSink.isReady()) null else inputSink.notReadyReason()
@@ -252,9 +257,9 @@ class HostEngine private constructor(private val context: Context) {
                 identityError = null
                 post { controller.setFingerprint(loaded.fingerprintHex) }
             } catch (e: Exception) {
-                val message = "会话证书不可用：${e.message ?: e.javaClass.simpleName}"
+                val message = "会话证书不可用"
                 identityError = message
-                Log.w(TAG, "host.identity.error $message")
+                Log.w(TAG, "host.identity.error $message（${e.javaClass.simpleName}: ${e.message.orEmpty()}）")
                 post { controller.setFingerprint("") }
             }
         }
@@ -263,7 +268,8 @@ class HostEngine private constructor(private val context: Context) {
     private fun friendlyStartError(error: Exception): String {
         if (error is HostSessionException) return error.message ?: "启动失败"
         identityError?.let { return it }
-        return "启动失败：${error.message ?: error.javaClass.simpleName}"
+        val detail = error.message.orEmpty().trim()
+        return if (detail.isEmpty()) "启动失败" else "启动失败：$detail"
     }
 
     private fun publish() {

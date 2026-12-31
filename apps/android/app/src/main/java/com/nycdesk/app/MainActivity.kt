@@ -1146,6 +1146,8 @@ class MainActivity : Activity() {
     internal lateinit var controlledNotice: TextView
     internal lateinit var controlledLampDot: View
     internal lateinit var controlledLampLabel: TextView
+    /** 红灯旁那一行启动失败原因（单行，超出省略）；非失败态 GONE。 */
+    internal lateinit var controlledLampReason: TextView
     internal lateinit var controlledDirectGroup: LinearLayout
     internal lateinit var controlledSignalingGroup: LinearLayout
     internal lateinit var controlledRegistrationLine: TextView
@@ -1170,6 +1172,8 @@ class MainActivity : Activity() {
     internal var captureScope: CaptureScope? = null
     /** 上一次渲染的被控状态：用来在"断开 → 空闲"那一刻换一个配对码。 */
     internal var renderedHostState: HostUiController.State? = null
+    /** 程序写配对码（换码/锁定）时置位：那不是用户编辑，不许清掉刚留下的失败原因。 */
+    internal var suppressControlledEditClear: Boolean = false
     internal lateinit var serverDropdown: DropdownPicker
     /** 设置页「设备信息」卡：设备 ID / 指纹两行可复制 + 一行身份状态。 */
     internal lateinit var settingsDeviceIdRow: Ui.RowView

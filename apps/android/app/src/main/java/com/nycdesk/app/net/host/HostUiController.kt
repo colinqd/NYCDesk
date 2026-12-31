@@ -88,6 +88,16 @@ class HostUiController {
         detail = null
     }
 
+    /**
+     * 用户改了启动参数（端口、配对码或连接方式）：旧失败原因不再对应当前输入，清掉它，
+     * 红灯回到「未监听」。只在空闲且有失败原因时生效。
+     */
+    fun clearFailure(): Boolean {
+        if (state != State.IDLE || failure == null) return false
+        failure = null
+        return true
+    }
+
     /** 用户点了「允许被控」，且采集需要系统授权：等对话框。 */
     fun beginConsent(): Boolean {
         if (state != State.IDLE) return false
@@ -273,13 +283,26 @@ object HostTexts {
      * 灯说的是"现在这台手机处于什么相位"。两者必须同源，但不该同字——否则按钮那一格
      * 既要当前状态又要下一步动作，一条文字承担两件事，用户两边都读不准。
      */
-    fun lampLabel(snapshot: HostUiController.Snapshot): String = when (snapshot.state) {
-        HostUiController.State.IDLE -> LAMP_IDLE
-        HostUiController.State.CONSENT -> LAMP_CONSENT
-        HostUiController.State.WAITING -> LAMP_WAITING
-        HostUiController.State.CONTROLLING -> LAMP_CONNECTED
-        HostUiController.State.STOPPING -> LAMP_STOPPING
-    }
+    fun lampLabel(snapshot: HostUiController.Snapshot): String =
+        if (lampFailed(snapshot)) {
+            LAMP_FAILED
+        } else {
+            when (snapshot.state) {
+                HostUiController.State.IDLE -> LAMP_IDLE
+                HostUiController.State.CONSENT -> LAMP_CONSENT
+                HostUiController.State.WAITING -> LAMP_WAITING
+                HostUiController.State.CONTROLLING -> LAMP_CONNECTED
+                HostUiController.State.STOPPING -> LAMP_STOPPING
+            }
+        }
+
+    /** 红灯：空闲但留着一次启动失败原因（启动失败、屏幕录制授权被拒）。 */
+    fun lampFailed(snapshot: HostUiController.Snapshot): Boolean =
+        snapshot.state == HostUiController.State.IDLE && snapshot.failure != null
+
+    /** 红灯旁那一行失败原因；不是失败态时为 null（灯旁不显示任何文字）。 */
+    fun lampReason(snapshot: HostUiController.Snapshot): String? =
+        snapshot.failure?.takeIf { lampFailed(snapshot) }
 
     /**
      * 三态按钮下面那句话：说清"现在在等什么 / 再点一次会发生什么"。
