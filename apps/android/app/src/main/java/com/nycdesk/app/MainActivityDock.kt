@@ -686,6 +686,18 @@ internal fun MainActivity.updateDockStates() {
     refreshQuickStates()
     applyUnlockUi()
     applyMediaUi()
+    recorderHost.renderScreenRecord()
+}
+
+/** 底栏「录像」槽的状态投影：录制中 = 红色停止方块 + 红字/红边，空闲恢复原图标与说明。 */
+internal fun MainActivity.applyScreenRecordUi(ui: SessionDock.RecordUi) {
+    val slot = dockSlots[SessionDock.RECORD] ?: return
+    val icon = dockSlotIcons[SessionDock.RECORD]
+    icon?.setImageResource(iconRes(ui.icon))
+    icon?.setColorFilter(ui.colorArgb, PorterDuff.Mode.SRC_IN)
+    dockSlotLabels[SessionDock.RECORD]?.setTextColor(if (ui.recording) ui.colorArgb else UiPalette.INK_MUTED_ARGB)
+    slot.background = dockTileBackground(ui.recording, if (ui.recording) UiPalette.DANGER_ARGB else UiPalette.ACCENT_ARGB)
+    slot.contentDescription = ui.description
 }
 
 /** 一枚槽位的两种外观：生效中 = 强调色图标 + 描边；其余 = 前景色 + 透明底。 */
@@ -1669,12 +1681,12 @@ internal fun MainActivity.surfaceBackground(cornerDp: Int): Drawable = GradientD
     cornerRadius = dp(cornerDp).toFloat()
 }
 
-/** 底栏槽位的底：常态透明（底栏本身够浅了）、按下亮一点、生效中描一圈强调色。 */
-internal fun MainActivity.dockTileBackground(active: Boolean): Drawable {
+/** 底栏槽位的底：常态透明（底栏本身够浅了）、按下亮一点、生效中描一圈强调色（录制中可换红色）。 */
+internal fun MainActivity.dockTileBackground(active: Boolean, accent: Int = UiPalette.ACCENT_ARGB): Drawable {
     val idle = GradientDrawable().apply {
         cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
         setColor(if (active) UiPalette.TILE_PRESSED_ARGB else Color.TRANSPARENT)
-        if (active) setStroke(dp(UiPalette.STROKE_DP), UiPalette.ACCENT_ARGB)
+        if (active) setStroke(dp(UiPalette.STROKE_DP), accent)
     }
     return StateListDrawable().apply {
         addState(
@@ -1705,6 +1717,7 @@ internal fun MainActivity.iconRes(icon: SessionDock.Icon): Int = when (icon) {
     SessionDock.Icon.DETAIL -> R.drawable.ic_dock_detail
     SessionDock.Icon.MORE -> R.drawable.ic_dock_more
     SessionDock.Icon.POWER -> R.drawable.ic_dock_power
+    SessionDock.Icon.STOP -> R.drawable.ic_dock_stop
 }
 
 /** 带标签的输入框（服务器表单、详情里的框）：与 `ui.field` 同一套令牌，对话框里也是浅色。 */

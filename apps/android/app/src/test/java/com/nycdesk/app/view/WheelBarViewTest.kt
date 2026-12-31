@@ -154,7 +154,7 @@ class WheelBarViewTest {
     }
 
     @Test
-    fun dragUpOnBar_emitsNegativeNotchPerFortyDp() {
+    fun dragUpOnBar_emitsNegativeNotchPerFortyEightPx() {
         val s = buildStage()
         val deltas = mutableListOf<Int>()
         val padEvents = mutableListOf<String>()
@@ -162,17 +162,17 @@ class WheelBarViewTest {
         s.pad.onTrack = { _, _ -> padEvents += "track" }
         s.pad.onTap = { _, _ -> padEvents += "tap" }
 
-        // 密度 3：40dp = 120px；每帧 15px/16ms = 937.5px/s < 1200px/s（400dp/s）→ 慢速步长 120px。
+        // 步长按屏幕像素（48px/格，不随 density 3 缩放）：8 帧 × 6px = 48px → 负一格。
         var y = 1300f
         val touch = Touch(s.root)
         touch.down(1020f, y)
         repeat(8) {
-            y -= 15f
+            y -= 6f
             touch.move(1020f, y)
         }
         touch.up(1020f, y)
 
-        assertEquals("手指上拖 40dp = 负一格（页面向下滚）", listOf(-120), deltas)
+        assertEquals("手指上拖 48px = 负一格（页面向下滚）", listOf(-120), deltas)
         assertTrue("条上拖动不许触发输入面任何语义，实际 $padEvents", padEvents.isEmpty())
     }
 

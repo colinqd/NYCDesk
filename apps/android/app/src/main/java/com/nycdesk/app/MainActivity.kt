@@ -303,6 +303,7 @@ class MainActivity : Activity() {
             cameraRecordButton.isEnabled = ui.enabled
             cameraRecordButton.contentDescription = ui.description
         }
+        override fun renderScreenRecord(ui: SessionDock.RecordUi) = applyScreenRecordUi(ui)
     }
 
     internal val recorderHost = RecorderHost(recorderUiHost)
@@ -1242,6 +1243,7 @@ class MainActivity : Activity() {
         super.onResume()
         // 从系统授权页回来（或存储状态变化）后重算位置表：读不到的那几条当场变成可进入。
         fileManagerPage.onRootsChanged()
+        recorderHost.renderScreenRecord()
     }
 
     internal val cameraWatchHandler = Handler(Looper.getMainLooper())
@@ -1750,7 +1752,6 @@ class MainActivity : Activity() {
         // 网络恢复监听随前台生命周期注销：后台的网络恢复交给回前台那条路。
         unregisterNetworkReconnectWatch()
         releaseMouseButtons("background")
-        wheelBar?.stopInertia()
         applyEffects(lifecycle.appBackgrounded())
         super.onStop()
     }

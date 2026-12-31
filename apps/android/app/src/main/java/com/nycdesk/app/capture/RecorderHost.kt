@@ -5,6 +5,7 @@ import com.nycdesk.app.media.H264Mp4Recorder
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.protocol.ParameterSetCache
+import com.nycdesk.app.view.SessionDock
 
 /** 一段录制需要的输入：这一路的画面尺寸与 H.264 参数集（没有参数集就写不出可播的 MP4）。 */
 data class RecorderInput(val size: VideoSize, val sets: ParameterSetCache.Sets)
@@ -38,6 +39,9 @@ interface RecorderUiHost {
 
     /** 摄像头录像按钮重画（文字/可点/说明）。 */
     fun renderCameraRecord(ui: CameraRecordUi)
+
+    /** 远端桌面录像槽重画（图标/颜色/读屏说明）。 */
+    fun renderScreenRecord(ui: SessionDock.RecordUi)
 }
 
 /**
@@ -73,6 +77,7 @@ class RecorderHost(private val host: RecorderUiHost) {
                 return
             }
             current.stop()
+            renderScreenRecord()
             host.toast("正在完成 MP4 封装…", long = false)
             return
         }
@@ -94,12 +99,14 @@ class RecorderHost(private val host: RecorderUiHost) {
             ) { uri, error ->
                 host.postUi {
                     screen = null
+                    renderScreenRecord()
                     if (error != null) host.showError(error) else host.toast("桌面录屏已保存：$uri", long = true)
                 }
             }
             // 录制从 GOP 中间开始时，第一帧必须是 IDR 才会入库——立刻向宿主要一颗，
             // 不等下一个 GOP 边界（这条请求宿主按 stream_id 分派给桌面编码器）。
             host.requestKeyframe()
+            renderScreenRecord()
             host.toast("开始录制远端桌面", long = false)
         } catch (error: Throwable) {
             screen = null
@@ -193,6 +200,15 @@ class RecorderHost(private val host: RecorderUiHost) {
         cameraToken = null
         screen?.stop()
         screen = null
+    }
+
+    /** 按当前状态重画底栏「录像」槽：录制中（screen 存在且未进入封装）= 红色停止方块。 */
+    fun renderScreenRecord() = host.renderScreenRecord(SessionDock.recordUi(screen?.isFinalizing == false))
+
+    /** 会话结束（断线/主动断开）收尾桌面录屏：停止封装，录像槽立即回到空闲；回调到达再清 recorder。 */
+    fun stopScreen() {
+        screen?.stop()
+        renderScreenRecord()
     }
 
     /** 按当前状态重画摄像头录像按钮（只在界面已建好后调用）。 */

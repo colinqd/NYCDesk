@@ -352,6 +352,28 @@ class SessionDockTest {
         )
     }
 
+    @Test
+    fun `录像槽投影随录制状态切换——录制中红色停止方块，空闲恢复原图标`() {
+        val idle = SessionDock.recordUi(recording = false)
+        val recording = SessionDock.recordUi(recording = true)
+        assertFalse("空闲不是录制态", idle.recording)
+        assertEquals("空闲恢复原图标", SessionDock.Icon.POWER, idle.icon)
+        assertEquals("空闲用主前景色", UiPalette.INK_ARGB, idle.colorArgb)
+        assertTrue("空闲读屏说明是开始录像", idle.description.contains("开始录制"))
+        assertTrue("录制中必须是录制态", recording.recording)
+        assertEquals("录制中必须是停止方块图标", SessionDock.Icon.STOP, recording.icon)
+        assertEquals("录制中图标/文字必须是红色（危险文字色）", UiPalette.DANGER_INK_ARGB, recording.colorArgb)
+        val red = recording.colorArgb shr 16 and 0xFF
+        val green = recording.colorArgb shr 8 and 0xFF
+        val blue = recording.colorArgb and 0xFF
+        assertTrue("录制态颜色必须是红色：r=$red g=$green b=$blue", red > green && red > blue)
+        assertTrue("录制中读屏说明切到停止录像", recording.description.contains("停止录像"))
+        assertNotEquals("两态读屏说明必须不同", idle.description, recording.description)
+        val slot = slots().single { it.id == SessionDock.RECORD }
+        assertEquals("底栏初建与投影同源（图标）", idle.icon, slot.icon)
+        assertEquals("底栏初建与投影同源（说明）", idle.description, slot.description)
+    }
+
     private fun knownGroups(): Set<String> = setOf(
         SessionDock.GROUP_INPUT,
         SessionDock.GROUP_VIEW,

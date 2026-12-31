@@ -904,6 +904,7 @@ internal fun MainActivity.closeSessionResources() {
     fileTransfer?.stop()
     fileTransfer = null
     closeFileChannel()
+    recorderHost.stopScreen()
     detachClipboard()
     echoThread?.interrupt()
     session?.close()
