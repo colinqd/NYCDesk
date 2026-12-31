@@ -495,6 +495,7 @@ internal fun MainActivity.buildControlledPage(): View {
         listOf(ConnectScreen.Mode.DIRECT.label, ConnectScreen.Mode.SIGNALING.label),
     ) { index ->
         controlledMode = if (index == 0) ConnectScreen.Mode.DIRECT else ConnectScreen.Mode.SIGNALING
+        hostEngine.clearFailure()
         renderScreen()
     }
     modeCard.body.addView(controlledSegmented, ui.matchWrap())
@@ -510,7 +511,7 @@ internal fun MainActivity.buildControlledPage(): View {
         isSingleLine = true
         inputType = android.text.InputType.TYPE_CLASS_NUMBER
         setText(HostSession.DEFAULT_PORT.toString())
-        addTextChangedListener(AfterTextChanged { renderControlled() })
+        addTextChangedListener(AfterTextChanged { onControlledInputEdited() })
     }
     controlledDirectGroup.addView(ui.label(HostTexts.FINGERPRINT_LABEL))
     controlledFingerprint = ui.text(
@@ -537,13 +538,10 @@ internal fun MainActivity.buildControlledPage(): View {
         onDelete = ::deleteSelectedServer,
     )
     controlledSignalingGroup.addView(controlledServerDropdown, ui.matchWrap())
-    controlledRegistrationLine = ui.hint("注册状态：未开始").apply {
+    controlledRegistrationLine = ui.hint("未注册").apply {
         setTextIsSelectable(true)
     }
     controlledSignalingGroup.addView(controlledRegistrationLine)
-    controlledSignalingGroup.addView(
-        ui.hint("没选中任何一台时只有直连可用；监听起来之后才会注册，断开即撤掉。"),
-    )
     modeCard.body.addView(controlledSignalingGroup)
 
     // 「主控端（桌面或另一台手机）用『直连』填这台手机的地址、端口与配对码」删掉：
@@ -567,11 +565,9 @@ internal fun MainActivity.buildControlledPage(): View {
     ).apply {
         typeface = Typeface.MONOSPACE
         setText(HostPairCode.generate())
-        addTextChangedListener(AfterTextChanged { renderControlled() })
+        addTextChangedListener(AfterTextChanged { onControlledInputEdited() })
     }
-    listenCard.body.addView(
-        ui.hint("配对码只在这台手机上显示，主控端要用它认证；断开后重新开始会换一个新码。"),
-    )
+    listenCard.body.addView(ui.hint("主控端连接时需输入此码"))
     controlledStartButton = ui.button(HostTexts.BUTTON_START, Ui.Kind.PRIMARY) {
         onControlledPrimary()
     }
@@ -607,18 +603,35 @@ internal fun MainActivity.buildControlledPage(): View {
     netCard.body.addView(netSection)
     col.addView(netCard.root, ui.cardParams())
 
-    val logCard = ui.card("连接日志", "只在本机内存里")
+    val logCard = ui.card("连接日志")
     val logBox = ui.logBox("最近记录")
     logBox.addHeaderAction(LogBoxActions.VIEW_ALL_TEXT) { showLogPage() }
     logBox.addHeaderAction(LogBoxActions.CLEAR_TEXT) { clearConnectLog() }
     logBoxes.add(logBox)
     logCard.body.addView(logBox.view)
-    logCard.body.addView(ui.hint(LogBoxActions.CLEAR_NOTE))
+    logCard.body.addView(ui.hint("日志只存本机内存，不上传"))
     col.addView(logCard.root, ui.cardParams())
     return scroll
 }
 
 // ---------- 被控端（NYCD-191） ----------
+
+/** 端口/配对码被用户编辑：上一次启动失败的原因不再对应当前输入，清掉再重画。 */
+internal fun MainActivity.onControlledInputEdited() {
+    if (!suppressControlledEditClear) hostEngine.clearFailure()
+    renderControlled()
+}
+
+/** 程序写配对码（换新码 / 锁成当前码）：不算用户编辑，不能清掉刚留下的失败原因。 */
+internal fun MainActivity.setControlledPairCodeText(value: String) {
+    if (controlledPairCodeInput.text?.toString() == value) return
+    suppressControlledEditClear = true
+    try {
+        controlledPairCodeInput.setText(value)
+    } finally {
+        suppressControlledEditClear = false
+    }
+}
 
 /** 用户点「允许被控 / 断开被控」：状态机决定这一步做什么，界面不自己猜。 */
 internal fun MainActivity.onControlledPrimary() {
@@ -731,7 +744,7 @@ internal fun MainActivity.renderControlled() {
         previousState != HostUiController.State.IDLE &&
         snapshot.state == HostUiController.State.IDLE
     ) {
-        controlledPairCodeInput.setText(HostPairCode.generate())
+        setControlledPairCodeText(HostPairCode.generate())
         // 会话结束就没有「当前」范围了；下一次授权会重新记。
         captureScope = null
     }
@@ -739,28 +752,22 @@ internal fun MainActivity.renderControlled() {
     val locked = snapshot.state != HostUiController.State.IDLE
     controlledPortInput.isEnabled = !locked
     controlledPairCodeInput.isEnabled = !locked
-    snapshot.activePairCode?.let { active ->
-        if (controlledPairCodeInput.text?.toString() != active) {
-            controlledPairCodeInput.setText(active)
-        }
-    }
+    snapshot.activePairCode?.let { active -> setControlledPairCodeText(active) }
     if (!locked && controlledPairCodeInput.text.isNullOrBlank()) {
-        controlledPairCodeInput.setText(HostPairCode.generate())
+        setControlledPairCodeText(HostPairCode.generate())
     }
-    controlledFingerprint.text = snapshot.fingerprintHex.ifEmpty {
-        "读取中…（首次启动会生成一张自签证书）"
-    }
+    controlledFingerprint.text = snapshot.fingerprintHex.ifEmpty { "读取中…" }
 
     // 红绿灯：灰=未监听、黄=监听等待（含等系统授权）、绿=已连接、红=失败或正在收尾。
     // 用起来只有一处赋值，判据只有这一份 —— 灯的更新时间与按钮在同一次 renderControlled 里，
     // 所以两者不可能各说一件事（用户 2026-12-18 的"不重复造状态"）。
     if (isControlledLampLabelInitialized()) {
-        val failed = snapshot.state == HostUiController.State.IDLE && snapshot.failure != null
-        controlledLampLabel.text = when {
-            failed -> HostTexts.LAMP_FAILED
-            else -> HostTexts.lampLabel(snapshot)
-        }
+        val failed = HostTexts.lampFailed(snapshot)
+        controlledLampLabel.text = HostTexts.lampLabel(snapshot)
         (controlledLampDot.background?.mutate() as? GradientDrawable)?.setColor(lampColor(snapshot, failed))
+        val failure = HostTexts.lampReason(snapshot)
+        controlledLampReason.text = failure.orEmpty()
+        controlledLampReason.visibility = if (failure == null) View.GONE else View.VISIBLE
     }
 
     controlledStartButton.text = HostTexts.buttonLabel(snapshot)
@@ -781,7 +788,7 @@ internal fun MainActivity.renderControlled() {
         controlledMode == ConnectScreen.Mode.DIRECT -> snapshot.failure
         snapshot.state == HostUiController.State.IDLE -> signalingStartBlock(snapshot)
         else -> (hostRegistrationState as? HostRegistration.State.Refused)?.let {
-            "注册被拒（${it.code}）：${it.reason}"
+            "注册失败：${it.reason}"
         } ?: snapshot.failure
     }
     controlledNotice.text = reason ?: ""
@@ -803,7 +810,7 @@ internal fun MainActivity.renderControlled() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            append("通知权限未开：断开入口只在 App 内可见（通知栏没有「点按断开」）。")
+            append("通知权限未开，无法从通知栏断开")
         }
     }.trim()
     controlledSessionHint.visibility =
@@ -821,8 +828,8 @@ internal fun MainActivity.renderControlled() {
 internal fun MainActivity.signalingStartBlock(snapshot: HostUiController.Snapshot): String? {
     if (controlledMode != ConnectScreen.Mode.SIGNALING) return null
     val server = serverBook.selectedServer()
-    if (server == null) return "先在下面的「信令服务器」下拉里选一台（或点「添加」）"
-    if (server.pin.isNullOrBlank()) return "这台服务器还没有 pin：先核对并保存它的证书指纹"
+    if (server == null) return "请先选择信令服务器"
+    if (server.pin.isNullOrBlank()) return "请先核对并保存服务器证书指纹"
     if (snapshot.state == HostUiController.State.IDLE) {
         return HostUiController.startBlock(
             controlledPairCodeInput.text?.toString().orEmpty(),
@@ -872,15 +879,9 @@ internal fun MainActivity.syncHostRegistration(snapshot: HostUiController.Snapsh
 }
 
 internal fun MainActivity.hostRegistrationText(): String = when (val state = hostRegistrationState) {
-    is HostRegistration.State.Idle ->
-        if (controlledMode == ConnectScreen.Mode.SIGNALING) {
-            "注册状态：未开始（点「允许被控」并等监听起来后自动注册）"
-        } else {
-            "注册状态：未开始"
-        }
-    is HostRegistration.State.Stopped -> "注册状态：已停止"
-    is HostRegistration.State.Connecting ->
-        "注册中：${state.server}（第 ${state.attempt} 次）"
+    is HostRegistration.State.Idle -> "未注册"
+    is HostRegistration.State.Stopped -> "已停止"
+    is HostRegistration.State.Connecting -> "注册中…"
     is HostRegistration.State.Online -> buildString {
         append("已注册：").append(state.server)
         append("\n配对码：").append(state.pairCode)
@@ -890,9 +891,8 @@ internal fun MainActivity.hostRegistrationText(): String = when (val state = hos
         state.note?.let { append("\n").append(it) }
     }
     is HostRegistration.State.Reconnecting ->
-        "重连中（第 ${state.attempt} 次，${state.retryInMs}ms 后重试）：${state.reason}"
-    is HostRegistration.State.Refused ->
-        "注册被拒（${state.code}）：${state.reason}"
+        "重连中（第 ${state.attempt} 次）：${state.reason}"
+    is HostRegistration.State.Refused -> "注册失败"
 }
 
 /** 三态按钮的色调：未监听=主色（蓝）、等待中=危险（红）、有连接=成功（绿）。 */
@@ -923,6 +923,17 @@ internal fun MainActivity.controlledLampRow(): View {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { leftMargin = dp(6) },
+    )
+    controlledLampReason = ui.text("", R.dimen.nyc_text_small, R.color.nyc_danger).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        visibility = View.GONE
+    }
+    row.addView(
+        controlledLampReason,
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(6)
+        },
     )
     return row
 }
@@ -1230,9 +1241,8 @@ internal fun MainActivity.showPage(page: AppShell.Page) {
  *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
  *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（调试读数，默认 GONE）
  *     ├ wheelBar         —— 半透明滚轮条：贴右缘中段，只在自己矩形内吃触摸（面板/底栏/键盘之下）
- *     ├ moreSheet        ┐
- *     ├ detailSheet      │ 四块面板，共用一块几何（[SessionDockLayout.sheet]），
- *     ├ filePanel        │ 同一时刻最多一块可见（[SessionOverlay]）
+ *     ├ moreSheet        ┐ 三块面板，共用一块几何（[SessionDockLayout.sheet]），
+ *     ├ detailSheet      │ 同一时刻最多一块可见（[SessionOverlay]）
  *     ├ keyboardPanel    ┘（键盘面板也在这层，但位置由它自己的锚点决定）
  *     ├ mousePanel       —— 浮动鼠标面板（唯一可拖动的一块，位置走 ToolbarAnchor）
  *     ├ dock + dockCollapse —— 常驻底栏（第一行 7 槽 + 第二行 5 快捷动作，可折叠）+ 32dp 折叠钮
@@ -1427,15 +1437,14 @@ internal fun MainActivity.buildSessionPane(): View {
 
     // ---- 面板与底栏（NYCD-142）----
     //
-    // z 序（自下而上）：四块面板 → 鼠标面板 → 常驻底栏 → 断线浮层。
+    // z 序（自下而上）：三块面板 → 鼠标面板 → 常驻底栏 → 断线浮层。
+    // 文件管理是整页（挂在 pageHost 上），不在这层浮层里（NYCD-494）。
     // 底栏在面板之上：它是**常驻**入口，如果会被自己的面板压住，用户就再也关不掉那块面板。
     // 同一时刻只有一块面板可见（[SessionOverlay]），所以「面板互相遮挡」在结构上不存在。
     val more = buildMoreSheet()
     stage.addView(more)
     val detail = buildDetailSheet()
     stage.addView(detail)
-    val fileWindow = filePane.buildSheet()
-    stage.addView(fileWindow)
     stage.addView(buildKeyboardPanel())
 
     stage.addView(buildMousePanel())

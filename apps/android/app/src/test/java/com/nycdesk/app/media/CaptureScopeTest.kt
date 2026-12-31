@@ -19,9 +19,8 @@ class CaptureScopeTest {
     @Test
     fun systemChoiceLabelsBothPossibilities() {
         // 用户自己选了单应用时，这一行是唯一说真话的地方：两种范围都要点到，不许只说「整个屏幕」。
-        val text = CaptureScope.scopeLine(CaptureScope.SystemChoice)!!
-        assertTrue(text, text.contains("单个应用"))
-        assertTrue(text, text.contains("整个屏幕"))
+        // NYCD-493：括号里的机制解释删掉，保留一行。
+        assertEquals("捕获范围：单个应用或整个屏幕", CaptureScope.scopeLine(CaptureScope.SystemChoice))
     }
 
     @Test

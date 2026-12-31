@@ -44,6 +44,7 @@ namespace session {
 class PeerSession;      // 文件互传桥只在这个 TU 里碰它，头文件不必引入实现头。
 class FileTransferBridge;
 class FileManagerBridge;
+class RecordingControl;
 
 // 运行时输入注入队列（会话存活期间由 UI 线程写入、会话线程泵出）。
 //
@@ -619,6 +620,12 @@ struct ClientConfig {
   // 剪贴板桥（schema_rev 34，NYCD-328 阶段二）。非空：Attach 后每拍推本端变化并执行
   // UI 排队的动作。空 = 整条分支空跑，CLI 与老客户端的行为逐字节不变。
   std::shared_ptr<ClipboardBridge> clipboard;
+
+  // 桌面端录像（NYCD-499）：两路录制器（桌面 stream 0 / 摄像头 stream 1）在**解码前**
+  // 旁路压缩帧，不重编码。非空时：主循环在 TakeFrame 循环里把 Annex-B 帧投给对应录制器，
+  // 等关键帧期间按节拍发 keyframe_request(Recovery)，摄像头流停止/会话结束时收尾。
+  // 留空时（CLI/一次性会话）逐字节不变：不解码前 tap、不发任何 keyframe_request。
+  std::shared_ptr<RecordingControl> recording_control;
 
   // 会话中止信号（可空）。置位后 RunVideoClient 在主循环下一拍退出并走正常收尾
   // （发 Bye、关通道），RunClient 返回 Ok —— 常驻会话的 receive_sec 不限时，没有这个

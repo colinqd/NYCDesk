@@ -37,8 +37,6 @@ class SessionMediaLinkTest {
         override fun setHostMute(muted: Boolean): String? = media.setHostMute(muted, 1L)
 
         override fun openFiles(): String? = null
-
-        override fun closeFiles(): String? = null
     }
 
     /** 会话已连上、画面已出的那一刻：控制页落地，五条通道由用户逐条打开。 */

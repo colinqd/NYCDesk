@@ -74,6 +74,11 @@ class HostEngine private constructor(private val context: Context) {
         return true
     }
 
+    /** 用户改了启动参数（端口/配对码/连接方式）：清掉上一次启动失败的原因并通知界面重画。 */
+    fun clearFailure() {
+        if (controller.clearFailure()) publish()
+    }
+
     /** 注入端不可用时的原因；null = 可用。界面必须把它显示出来。 */
     fun inputUnavailableReason(): String? =
         if (inputSink.isReady()) null else inputSink.notReadyReason()
@@ -114,7 +119,7 @@ class HostEngine private constructor(private val context: Context) {
         if (normalized.isEmpty()) {
             controller.fail(
                 if (pairCode.isBlank()) HostTexts.PAIR_CODE_REQUIRED
-                else "配对码格式不对：${pairCode.trim()}（需要 6 或 8 位 A-Z/0-9）",
+                else "配对码格式不对（需 6 或 8 位字母数字）",
             )
             publish()
             return false
@@ -226,7 +231,7 @@ class HostEngine private constructor(private val context: Context) {
                 // 会话结束 = 这张屏幕录制授权用完了。端口必须跟着关，状态回 IDLE 并留下
                 // 「要再次被控请重新允许」的出路；留在 WAITING 会让下一次连接必然失败。
                 controller.clientClosed(
-                    "会话已结束：$reason。要再次被控请重新点「允许被控」（会重新请求屏幕录制授权）。",
+                    "会话已结束：$reason",
                 )
                 HostService.stop(context)
                 generation++
@@ -252,18 +257,19 @@ class HostEngine private constructor(private val context: Context) {
                 identityError = null
                 post { controller.setFingerprint(loaded.fingerprintHex) }
             } catch (e: Exception) {
-                val message = "会话证书不可用：${e.message ?: e.javaClass.simpleName}"
+                val message = "会话证书不可用"
                 identityError = message
-                Log.w(TAG, "host.identity.error $message")
+                Log.w(TAG, "host.identity.error $message（${e.javaClass.simpleName}: ${e.message.orEmpty()}）")
                 post { controller.setFingerprint("") }
             }
         }
     }
 
     private fun friendlyStartError(error: Exception): String {
-        if (error is HostSessionException) return error.message ?: "启动被控失败"
-        identityError?.let { return "$it（启动被控失败）" }
-        return "启动被控失败：${error.javaClass.simpleName} ${error.message.orEmpty()}".trim()
+        if (error is HostSessionException) return error.message ?: "启动失败"
+        identityError?.let { return it }
+        val detail = error.message.orEmpty().trim()
+        return if (detail.isEmpty()) "启动失败" else "启动失败：$detail"
     }
 
     private fun publish() {

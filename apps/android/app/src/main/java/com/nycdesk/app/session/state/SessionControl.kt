@@ -49,7 +49,7 @@ data class LaneView(
  *
  * 继承 [MediaLink] 是刻意的：声音与摄像头必须和会话底栏那两枚开关共用**同一份**状态
  * （[MediaSwitches]），否则控制页写着「声音 已开」、进画面后底栏写着「声音」，同一个会话
- * 两份真相。画面与文件是本地动作（起解码器 / 开面板），没有对应的协议消息。
+ * 两份真相。画面与文件是本地动作（起解码器 / 开文件管理页），没有对应的协议消息。
  */
 interface ControlLink : MediaLink {
     fun startDesktop(): String?
@@ -59,8 +59,6 @@ interface ControlLink : MediaLink {
     fun setHostMute(muted: Boolean): String?
 
     fun openFiles(): String?
-
-    fun closeFiles(): String?
 }
 
 class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
@@ -73,13 +71,14 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
     var desktopOn: Boolean = false
         private set
 
-    /** 文件面板是否展开（它自己就是「文件通道在活动」的本地表现）。 */
-    var filesOpen: Boolean = false
-        private set
+    /** 文件管理页的生命周期状态（打开 / 关闭 / 被拒）：界面事实，见 [FilePageLane]。 */
+    val files = FilePageLane()
+
+    /** 文件管理页是否打开（与页面同寿：打开置真、关闭置假，不再是 toggle 的本地猜测）。 */
+    val filesOpen: Boolean get() = files.open
 
     /** 文件通道被对端明确拒掉的原因；非空 = 这一路灰态，点了也照旧说原因。 */
-    var fileProblem: String = ""
-        private set
+    val fileProblem: String get() = files.problem
 
     /** 被控端外放的真实静音状态。null = 还没收到回执（界面必须写「状态未知」，不许猜）。 */
     var hostMuted: Boolean? = null
@@ -111,8 +110,7 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
         switches.reset()
         live = true
         desktopOn = false
-        filesOpen = false
-        fileProblem = ""
+        files.reset()
         hostMuted = null
         hostMuteProblem = ""
         mutePending = null
@@ -128,8 +126,7 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
         switches.forgetHostAuthorization()
         live = false
         desktopOn = false
-        filesOpen = false
-        fileProblem = ""
+        files.reset()
         hostMuted = null
         hostMuteProblem = ""
         mutePending = null
@@ -208,34 +205,27 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
     }
 
     /**
-     * 文件互传：展开/收起文件面板。
+     * 文件：打开文件管理页（唯一入口，整行点击）。
      *
-     * 这一路不需要先进画面，也不发任何会话消息 —— 面板里的「发送文件」才会发 `file_offer`。
+     * 这一路不需要先进画面，也不发任何会话消息 —— 只让远端浏览起来（`openFiles`），
+     * 页面里的「发送文件」才会发 `file_offer`。它**不是** toggle：页面开着再调一次不重复发，
+     * 关页由页面生命周期回写 [FilePageLane.onClosed]（否则返回键关页后状态停在开）。
      * 对端明确拒掉（`file_reject` 的原因 / 能力缺失）后由 [onFileRejected] 把它变成灰态，
      * 而不是让用户反复点一份永远发不出去的文件。
      */
-    fun toggleFiles(link: ControlLink?): String? {
+    fun openFiles(link: ControlLink?): String? {
         if (!live) return NOT_CONNECTED
-        if (fileProblem.isNotEmpty()) {
-            filesOpen = false
-            return fileProblem
-        }
+        if (files.problem.isNotEmpty()) return files.problem
         val l = link ?: return NOT_CONNECTED
-        return if (filesOpen) {
-            val reason = l.closeFiles()
-            if (reason == null) filesOpen = false
-            reason
-        } else {
-            val reason = l.openFiles()
-            if (reason == null) filesOpen = true
-            reason
-        }
+        if (files.open) return null
+        val reason = l.openFiles()
+        if (reason == null) files.onOpened()
+        return reason
     }
 
     /** 对端拒收文件：这一路当场变灰，原因写清楚（重试无用，别让人反复点）。 */
     fun onFileRejected(reason: String) {
-        fileProblem = reason.ifEmpty { FILE_REJECTED_FALLBACK }
-        filesOpen = false
+        files.onRejected(reason)
     }
 
     /**
@@ -266,11 +256,7 @@ class SessionControl(val switches: MediaSwitches = MediaSwitches()) {
                 )
                 else -> LaneView(lane, LanePhase.OFF, "还没收到被控端的外放状态（点一下请求静音）")
             }
-            ControlLane.FILE -> when {
-                fileProblem.isNotEmpty() -> LaneView(lane, LanePhase.UNAVAILABLE, fileProblem)
-                filesOpen -> LaneView(lane, LanePhase.ON, "文件面板已打开：选文件发送 / 看接收与进度")
-                else -> LaneView(lane, LanePhase.OFF, "点一下打开文件面板（不需要进入画面）")
-            }
+            ControlLane.FILE -> files.view(lane)
         }
     }
 

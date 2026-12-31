@@ -552,6 +552,64 @@ class UnlockStateEvent {
   final String message;
 }
 
+/// 录制种类（FFI v1.37 的 NYCDESK_RECORD_KIND_* 同值）。
+enum RecordingKind {
+  desktop(0, 'screen'),
+  camera(1, 'camera');
+
+  const RecordingKind(this.wire, this.fileTag);
+
+  final int wire;
+
+  /// 文件名里的种类标记（`NYCDesk-{screen,camera}-<epochMs>.mp4`）。
+  final String fileTag;
+}
+
+/// 一次录制状态变化（快照后的值 + 最近说明/保存路径，不是指针）。
+class RecordingStateEvent {
+  const RecordingStateEvent({
+    required this.kind,
+    required this.snapshot,
+    this.message = '',
+    this.path = '',
+  });
+
+  final RecordingKind kind;
+  final RecordingStatusSnapshot snapshot;
+  final String message;
+  final String path;
+}
+
+/// 录像通道（v1.37）：把主控端收到的压缩帧旁路写成 MP4。
+///
+/// 与隐私屏/锁屏同一条纪律：`recordStart`/`recordStop` 只入队，界面**不得**乐观置位 ——
+/// 真实状态经 [recordingStateEvents]（快照后）回来；老 DLL 缺符号时 [recordingSupported]
+/// 为 false，界面不显示入口。
+abstract class RecordingChannel {
+  bool get recordingSupported;
+
+  /// 常驻会话在跑且原生侧挂了录制控制。
+  bool get recordingAvailable;
+
+  /// 开始录制（只入队）。[directory] 是落盘目录（不存在由原生创建）。
+  /// 返回 FFI 错误码：0 = 已入队；BUSY / INVALID_ARGUMENT / UNSUPPORTED / IO 见 ffi.dart。
+  int recordStart({required RecordingKind kind, required String directory});
+
+  /// 停止录制（只入队；封装结果经事件回来）。
+  int recordStop(RecordingKind kind);
+
+  /// 状态快照；null = 老 DLL 没有这条导出。
+  RecordingStatusSnapshot? recordStatus(RecordingKind kind);
+
+  /// 最近一次失败/提示文案（线程私有副本）。
+  String recordMessage(RecordingKind kind);
+
+  /// 最近一次保存的文件路径；空 = 还没有保存过。
+  String recordPath(RecordingKind kind);
+
+  Stream<RecordingStateEvent> get recordingStateEvents;
+}
+
 /// 画面开关通道（schema_rev 36，NYCD-433 任务 B）：会话页「远程桌面」lane 的开关
 /// 走到被控端。`videoEnable` 只入队；video_enable 没有应答消息（开关是幂等的
 /// 事实，被控端照单执行），所以这里没有状态流 —— 界面的 lane 状态就是唯一真相。
@@ -653,6 +711,7 @@ class FfiDesktopNative
         LockScreenChannel,
         UnlockServiceChannel,
         UnlockChannel,
+        RecordingChannel,
         VideoControlChannel,
         ClipboardChannel {
   FfiDesktopNative._(this._ffi) {
@@ -947,6 +1006,34 @@ class FfiDesktopNative
   @override
   Stream<UnlockStateEvent> get unlockStateEvents => _unlockStates.stream;
 
+  // ---- v1.37 录像 ----
+
+  @override
+  bool get recordingSupported => _ffi.supportsRecording;
+
+  @override
+  bool get recordingAvailable => recordingSupported && _ffi.recordAvailable(_instance) != 0;
+
+  @override
+  int recordStart({required RecordingKind kind, required String directory}) =>
+      _ffi.recordStart(_instance, kind: kind.wire, directory: directory);
+
+  @override
+  int recordStop(RecordingKind kind) => _ffi.recordStop(_instance, kind.wire);
+
+  @override
+  RecordingStatusSnapshot? recordStatus(RecordingKind kind) =>
+      _ffi.recordStatus(_instance, kind.wire);
+
+  @override
+  String recordMessage(RecordingKind kind) => _ffi.recordMessage(_instance, kind.wire);
+
+  @override
+  String recordPath(RecordingKind kind) => _ffi.recordPath(_instance, kind.wire);
+
+  @override
+  Stream<RecordingStateEvent> get recordingStateEvents => _recordingStates.stream;
+
   final StreamController<AudioStateEvent> _audioStates =
       StreamController<AudioStateEvent>.broadcast();
   final StreamController<HostAudioStateEvent> _hostAudioStates =
@@ -961,6 +1048,8 @@ class FfiDesktopNative
       StreamController<UnlockServiceStateEvent>.broadcast();
   final StreamController<UnlockStateEvent> _unlockStates =
       StreamController<UnlockStateEvent>.broadcast();
+  final StreamController<RecordingStateEvent> _recordingStates =
+      StreamController<RecordingStateEvent>.broadcast();
 
   final StreamController<CameraStateEvent> _cameraStates =
       StreamController<CameraStateEvent>.broadcast();
@@ -1094,6 +1183,25 @@ class FfiDesktopNative
         snapshot: status,
         message: _ffi.unlockMessage(_instance),
       ));
+    } else if (kind == nycdeskEventRecordingState) {
+      // 真实值一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
+      // 读不到 payload 里的 kind，两路都按快照派发（没变的那一路控制器幂等应用）。
+      if (!_ffi.supportsRecording) {
+        return;
+      }
+      for (final RecordingKind recordingKind in RecordingKind.values) {
+        final RecordingStatusSnapshot? status =
+            _ffi.recordStatus(_instance, recordingKind.wire);
+        if (status == null) {
+          continue;
+        }
+        _recordingStates.add(RecordingStateEvent(
+          kind: recordingKind,
+          snapshot: status,
+          message: _ffi.recordMessage(_instance, recordingKind.wire),
+          path: _ffi.recordPath(_instance, recordingKind.wire),
+        ));
+      }
     } else if (kind == nycdeskEventCameraState) {
       // 状态与尺寸一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
       final CameraStatusSnapshot? status = _ffi.cameraStatus(_instance);
@@ -1550,6 +1658,7 @@ class FfiDesktopNative
     unawaited(_lockStateEvents.close());
     unawaited(_unlockServiceStates.close());
     unawaited(_unlockStates.close());
+    unawaited(_recordingStates.close());
   }
 
   void _ensureAlive() {

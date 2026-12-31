@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
@@ -18,8 +17,8 @@ import com.nycdesk.app.input.WheelFeel
  * 只在自己的矩形内吃触摸（View 本身就是那条矩形，不是全屏遮罩）：画面其他区域的触摸、
  * 手势照常落到下面的 [InputPadView]；条上也不触发 onTrack/onTap/按键/键盘弹出。
  *
- * 手势判定全部在纯 Kotlin 的 [WheelBarController]（40dp/格 + 速度自适应 + 惯性 + 轻点
- * 上半/下半 ±1 格），本类只做三件事：把 MotionEvent 喂给它、按帧驱动惯性、画半透明外观。
+ * 手势判定全部在纯 Kotlin 的 [WheelBarController]（线性 48px/格 + 轻点上半/下半 ±1 格），
+ * 本类只做两件事：把 MotionEvent 喂给它、画半透明外观。
  * 发送回调 [onWheel] 由宿主接到现有 `wheelHandler(horizontal = false)`，协议字段与日志口径不变。
  */
 class WheelBarView(context: Context) : View(context) {
@@ -27,7 +26,7 @@ class WheelBarView(context: Context) : View(context) {
 
     private val controller = WheelBarController(
         barHeightPx = 0f,
-        wheelStepPx = WheelFeel.SLOW_STEP_DP * density,
+        wheelStepPx = WheelFeel.DRAG_STEP_PX,
         wheelUnit = WheelFeel.WHEEL_UNIT,
         tapSlopPx = TouchGestureTracker.DEFAULT_TAP_SLOP_DP * density,
     )
@@ -42,7 +41,6 @@ class WheelBarView(context: Context) : View(context) {
             controller.wheelSensitivity = value
         }
 
-    private var inertiaScheduled = false
     private var lastLoggedRect: String? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -58,15 +56,6 @@ class WheelBarView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
         strokeCap = Paint.Cap.ROUND
-    }
-
-    private val inertiaTicker = object : Runnable {
-        override fun run() {
-            inertiaScheduled = false
-            if (controller.advanceInertia(SystemClock.uptimeMillis())) {
-                scheduleInertia()
-            }
-        }
     }
 
     init {
@@ -120,23 +109,20 @@ class WheelBarView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                cancelInertia()
-                controller.down(event.x, event.y, event.eventTime)
+                controller.down(event.x, event.y)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                controller.move(event.x, event.y, event.eventTime)
+                controller.move(event.x, event.y)
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                controller.up(event.x, event.y, event.eventTime)
-                if (controller.isInertiaActive) scheduleInertia()
+                controller.up(event.x, event.y)
                 performClick()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 controller.cancel()
-                cancelInertia()
                 return true
             }
             // 条上多指：只认第一根手指的拖动/轻点，其余指针事件吃掉即可（不落到输入面）。
@@ -148,28 +134,6 @@ class WheelBarView(context: Context) : View(context) {
     override fun performClick(): Boolean {
         super.performClick()
         return true
-    }
-
-    /** 停掉惯性（再次触摸、隐藏、控件离窗时）：不让内容在手指离开后继续走。 */
-    fun stopInertia() {
-        cancelInertia()
-    }
-
-    private fun scheduleInertia() {
-        if (inertiaScheduled) return
-        inertiaScheduled = true
-        postOnAnimation(inertiaTicker)
-    }
-
-    private fun cancelInertia() {
-        inertiaScheduled = false
-        removeCallbacks(inertiaTicker)
-        controller.stopInertia()
-    }
-
-    override fun onDetachedFromWindow() {
-        cancelInertia()
-        super.onDetachedFromWindow()
     }
 
     private fun dp(value: Float): Float = value * density

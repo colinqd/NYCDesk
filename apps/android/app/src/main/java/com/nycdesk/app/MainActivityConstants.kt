@@ -102,12 +102,11 @@ internal const val KEY_CAMERA_WINDOW_Y = "camera_window_y"
 internal const val KEY_CAMERA_WINDOW_W = "camera_window_w"
 
 /**
- * 四块面板想要的**内容高度**（dp）。真实高度还要被 `SessionDockLayout.sheet` 夹一次：
+ * 两块抽屉面板想要的**内容高度**（dp）。真实高度还要被 `SessionDockLayout.sheet` 夹一次：
  * 竖屏最多占画面 55%、横屏最多占可用宽度的 90% —— 抽屉打开时画面还得看得见。
  */
 internal const val MORE_SHEET_HEIGHT_DP = 420
 internal const val DETAIL_SHEET_HEIGHT_DP = 380
-internal const val FILE_SHEET_HEIGHT_DP = 340
 
 /** SAF 选文件的活动结果码（只在本 Activity 内用，取一个不会与系统请求撞的值）。 */
 

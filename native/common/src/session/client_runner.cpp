@@ -42,6 +42,7 @@
 #include "nycdesk/session/peer_error_report.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/receive_budget.hpp"
+#include "nycdesk/session/recording_control.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 
@@ -619,9 +620,17 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     }
   });
-  session.SetCameraStateHandler([&config, &camera_last_state, &camera_streaming](const protocol::CameraState& state) {
+  session.SetCameraStateHandler([&config, &clock, &camera_last_state, &camera_streaming](const protocol::CameraState& state) {
+    const bool was_streaming = camera_streaming;
     camera_last_state = state;
     camera_streaming = state.state == protocol::CameraStreamState::Streaming;
+    // 宿主会重复发 state=Streaming（遮挡变化/背压自适应），必须按「是否离开 Streaming」
+    // 判定，不能把仍在 Streaming 的重复通知当停止；Starting 也不收尾。
+    const bool picture_stopped = CameraStreamStopsRecording(was_streaming, state.state);
+    if (config.recording_control != nullptr && picture_stopped) {
+      // 摄像头停止/出错：正在录的那一段保留已录部分并停（与 Android 关摄像头同口径）。
+      config.recording_control->camera()->OnStreamStopped(clock.NowUs());
+    }
     PrintCameraStateLine(state);
     if (config.on_camera_state) {
       try {
@@ -1792,6 +1801,22 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         config.injector->PopText();
       }
     }
+    // 桌面端录像（NYCD-499）：等首个 IDR 时按节拍重发 keyframe_request(Recovery)。
+    // Recovery 免 host 侧 500ms 合并窗退避（idr_gate），周期 GOP 不够保证秒级起录。
+    if (config.recording_control != nullptr) {
+      for (int32_t kind = 0; kind < 2; ++kind) {
+        const std::shared_ptr<media::H264Recorder> recorder =
+            config.recording_control->recorder(kind);
+        if (recorder == nullptr) {
+          continue;
+        }
+        bool send_request = false;
+        if (recorder->PollKeyframeRequest(now_ms, &send_request) && send_request) {
+          const std::uint8_t stream_id = kind == 0 ? kDesktopStreamId : kCameraStreamId;
+          (void)session.SendKeyframeRequest(protocol::KeyframeReason::Recovery, 0, stream_id);
+        }
+      }
+    }
     std::vector<std::uint8_t> assembled;
     protocol::MediaHeader header{};
     while (session.TakeFrame(kDirectionHostToClient, &assembled, &header)) {
@@ -1802,6 +1827,17 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                              1u << static_cast<unsigned>(protocol::MediaFlags::Keyframe))) != 0
               ? 1
               : 0;
+      // 桌面端录像：**解码前**旁路（完整 Annex-B + keyframe 位 + stream_id 都在手上，
+      // 不重编码、不依赖本路解码器是否存在）。放在 stream 1 分支之前：摄像头未建解码器
+      // 时也要能录。
+      if (config.recording_control != nullptr) {
+        const std::shared_ptr<media::H264Recorder> recorder =
+            config.recording_control->ForStream(header.stream_id);
+        if (recorder != nullptr) {
+          recorder->OfferFrame(assembled.data(), assembled.size(), trace_keyframe != 0,
+                               clock.NowUs());
+        }
+      }
       if (header.stream_id == 1) {
         // 第二路流（摄像头）：独立解码器，独立计数。没有摄像头解码器（未请求）时直接丢，
         // 绝不能送进桌面解码器 —— 那会把桌面参考链打断，表现是「开了摄像头桌面就花屏」。
@@ -1885,6 +1921,19 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 循环退出时若还有未收口的切换窗（例如被 --receive-sec 预算截断），
   // 仍然打印它 —— 一条"没测到首帧"的样本要留在报告里，不能被静默丢掉。
   close_viewport_window();
+
+  // 桌面端录像（NYCD-499）：会话结束/取消/断链时把两路录制器收尾（取消等待中的录制，
+  // 或封装已录部分），有界等待写线程完成，避免 .part 残留或半写文件。
+  if (config.recording_control != nullptr) {
+    const std::uint64_t shutdown_us = clock.NowUs();
+    for (int32_t kind = 0; kind < 2; ++kind) {
+      const std::shared_ptr<media::H264Recorder> recorder =
+          config.recording_control->recorder(kind);
+      if (recorder != nullptr) {
+        recorder->Shutdown(shutdown_us, 5000);
+      }
+    }
+  }
 
   // 主动关摄像头：被控端的设备是独占资源，客户端退出必须让它立刻释放。
   if (camera_streaming && !camera_last_state.camera_id.empty()) {

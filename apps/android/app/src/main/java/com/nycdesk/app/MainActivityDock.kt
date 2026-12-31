@@ -610,7 +610,6 @@ internal fun MainActivity.applyOverlay(next: SessionOverlay, reason: String) {
 
     showSheet(moreSheet, SessionDock.MORE)
     showSheet(detailSheet, SessionDock.DETAIL)
-    showSheet(filePanel, SessionDock.FILE)
     showSheet(keyboardPanel, SessionDock.KEYBOARD)
 
     mousePanel?.let { panel ->
@@ -626,7 +625,6 @@ internal fun MainActivity.applyOverlay(next: SessionOverlay, reason: String) {
         // 读数随面板一起停：后台每 1Hz 刷一块看不见的文字只是白烧电。
         stopInfoTicker()
     }
-    if (next.file) filePane.render(filePane.snapshot)
     if (next.keyboard) keyboardPanel?.post { focusKeyboardField() }
 
     updateDockStates()
@@ -681,18 +679,25 @@ internal fun MainActivity.openFileManager() {
 /** 底栏的状态投影：哪一枚生效中（强调色 + 描边）、文件活动计数、三个开关的小字、第二行快捷动作高亮。 */
 internal fun MainActivity.updateDockStates() {
     setSlotActive(SessionDock.KEYBOARD, overlay.keyboard)
-    setSlotActive(SessionDock.FILE, overlay.file)
     setSlotActive(SessionDock.MOUSE, overlay.mouse || mouseButtons.held != null)
     setSlotActive(SessionDock.MORE, overlay.more)
-    val fileLabel = FileTransferText.entryLabel(filePane.snapshot.activeCount)
-    dockSlotLabels[SessionDock.FILE]?.text = fileLabel
-    dockSlots[SessionDock.FILE]?.contentDescription =
-        "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）· " + fileLabel
     // 倍数读数落在「适应屏幕」这一行（抽屉行与第二行快捷动作的小字同一份值）。
     setDockRowValue(SessionDock.ROW_FIT, currentZoomLabel())
     refreshQuickStates()
     applyUnlockUi()
     applyMediaUi()
+    recorderHost.renderScreenRecord()
+}
+
+/** 底栏「录像」槽的状态投影：录制中 = 红色停止方块 + 红字/红边，空闲恢复原图标与说明。 */
+internal fun MainActivity.applyScreenRecordUi(ui: SessionDock.RecordUi) {
+    val slot = dockSlots[SessionDock.RECORD] ?: return
+    val icon = dockSlotIcons[SessionDock.RECORD]
+    icon?.setImageResource(iconRes(ui.icon))
+    icon?.setColorFilter(ui.colorArgb, PorterDuff.Mode.SRC_IN)
+    dockSlotLabels[SessionDock.RECORD]?.setTextColor(if (ui.recording) ui.colorArgb else UiPalette.INK_MUTED_ARGB)
+    slot.background = dockTileBackground(ui.recording, if (ui.recording) UiPalette.DANGER_ARGB else UiPalette.ACCENT_ARGB)
+    slot.contentDescription = ui.description
 }
 
 /** 一枚槽位的两种外观：生效中 = 强调色图标 + 描边；其余 = 前景色 + 透明底。 */
@@ -790,7 +795,6 @@ internal fun MainActivity.placeSheet() {
     )
     placeOneSheet(moreSheet, SessionDock.MORE, footprint, MORE_SHEET_HEIGHT_DP)
     placeOneSheet(detailSheet, SessionDock.DETAIL, footprint, DETAIL_SHEET_HEIGHT_DP)
-    placeOneSheet(filePanel, SessionDock.FILE, footprint, FILE_SHEET_HEIGHT_DP)
     // 键盘面板不跟底栏走：它有自己的锚点（可拖到任意位置），见 [placeKeyboardPanel]。
     placeKeyboardPanel()
 }
@@ -1677,12 +1681,12 @@ internal fun MainActivity.surfaceBackground(cornerDp: Int): Drawable = GradientD
     cornerRadius = dp(cornerDp).toFloat()
 }
 
-/** 底栏槽位的底：常态透明（底栏本身够浅了）、按下亮一点、生效中描一圈强调色。 */
-internal fun MainActivity.dockTileBackground(active: Boolean): Drawable {
+/** 底栏槽位的底：常态透明（底栏本身够浅了）、按下亮一点、生效中描一圈强调色（录制中可换红色）。 */
+internal fun MainActivity.dockTileBackground(active: Boolean, accent: Int = UiPalette.ACCENT_ARGB): Drawable {
     val idle = GradientDrawable().apply {
         cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
         setColor(if (active) UiPalette.TILE_PRESSED_ARGB else Color.TRANSPARENT)
-        if (active) setStroke(dp(UiPalette.STROKE_DP), UiPalette.ACCENT_ARGB)
+        if (active) setStroke(dp(UiPalette.STROKE_DP), accent)
     }
     return StateListDrawable().apply {
         addState(
@@ -1706,7 +1710,6 @@ internal fun MainActivity.dangerRowBackground(): Drawable = GradientDrawable().a
 /** 自绘图标 → drawable 资源。模型里只有名字（[SessionDock.Icon]），映射只此一处。 */
 internal fun MainActivity.iconRes(icon: SessionDock.Icon): Int = when (icon) {
     SessionDock.Icon.KEYBOARD -> R.drawable.ic_dock_keyboard
-    SessionDock.Icon.FILE -> R.drawable.ic_dock_file
     SessionDock.Icon.MOUSE -> R.drawable.ic_dock_mouse
     SessionDock.Icon.AUDIO -> R.drawable.ic_dock_audio
     SessionDock.Icon.CAMERA -> R.drawable.ic_dock_camera
@@ -1714,6 +1717,7 @@ internal fun MainActivity.iconRes(icon: SessionDock.Icon): Int = when (icon) {
     SessionDock.Icon.DETAIL -> R.drawable.ic_dock_detail
     SessionDock.Icon.MORE -> R.drawable.ic_dock_more
     SessionDock.Icon.POWER -> R.drawable.ic_dock_power
+    SessionDock.Icon.STOP -> R.drawable.ic_dock_stop
 }
 
 /** 带标签的输入框（服务器表单、详情里的框）：与 `ui.field` 同一套令牌，对话框里也是浅色。 */

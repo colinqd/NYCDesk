@@ -251,7 +251,7 @@ class HostRegistration(
                 return Prepared.Failure(
                     State.Refused(
                         addr, "SERVER_PIN_MISSING",
-                        "这台信令服务器还没有确认身份（缺 pin），不能注册。先在「设置 → 信令服务器」里确认它的指纹。",
+                        "服务器缺少 pin（指纹），请先核对并保存",
                     ),
                 )
             }
@@ -265,13 +265,13 @@ class HostRegistration(
             return Prepared.Failure(
                 State.Refused(
                     addr, "PAIR_CODE_INVALID",
-                    "配对码格式不对（应为 6 或 8 位字母数字）：先在「设置 → 被控端 → 配对码」里设一个。",
+                    "配对码格式不对（需 6 或 8 位字母数字）",
                 ),
             )
         }
         if (request.listenPort !in 1..65_535) {
             return Prepared.Failure(
-                State.Refused(addr, "PORT_INVALID", "会话端口不对（${request.listenPort}）：应在 1..65535。"),
+                State.Refused(addr, "PORT_INVALID", "端口须为 1–65535"),
             )
         }
         val sessionPin = request.sessionPin?.trim()?.takeIf { it.isNotEmpty() }?.let {
@@ -279,7 +279,7 @@ class HostRegistration(
                 TlsPin.normalizePin(it)
             } catch (e: IllegalArgumentException) {
                 return Prepared.Failure(
-                    State.Refused(addr, "SESSION_PIN_INVALID", "会话证书指纹格式不对：${e.message ?: "应为 64 位 hex"}"),
+                    State.Refused(addr, "SESSION_PIN_INVALID", "会话指纹格式不对：${e.message ?: "应为 64 位 hex"}"),
                 )
             }
         }
@@ -288,12 +288,11 @@ class HostRegistration(
             ?: return Prepared.Failure(
                 State.Refused(
                     addr, "IDENTITY_UNAVAILABLE",
-                    "设备身份不可用（${(identityState as? IdentityState.Absent)?.reason ?: "未知原因"}），" +
-                        "无法注册到信令服务器。重启 App 后再试。",
+                    "设备身份不可用：${(identityState as? IdentityState.Absent)?.reason ?: "未知原因"}",
                 ),
             )
         val spki = identityState.publicKeyOrNull
-            ?: return Prepared.Failure(State.Refused(addr, "IDENTITY_UNAVAILABLE", "设备身份没有公钥，无法注册。"))
+            ?: return Prepared.Failure(State.Refused(addr, "IDENTITY_UNAVAILABLE", "设备身份不可用：缺少公钥"))
 
         val advertised = request.advertise?.trim()?.takeIf { it.isNotEmpty() }
         val hosts = if (advertised != null) listOf(advertised) else addresses.lanIpv4()
@@ -459,7 +458,7 @@ class HostRegistration(
                 is SignalingException -> {
                     // 服务端明确拒绝：只有 errors.toml 标了 retryable=true 的码才等下一轮。
                     if (error.code in RETRYABLE_CODES) return null
-                    return error.code to "服务器拒绝了这次注册 [${error.code}]：${error.message}"
+                    return error.code to "服务器拒绝：${error.message}"
                 }
                 is IllegalArgumentException -> return "INVALID_CONFIG" to (error.message ?: "注册参数不合法")
                 else -> return null
@@ -467,11 +466,11 @@ class HostRegistration(
         }
 
         private fun describe(error: Throwable): String = when (error) {
-            is SocketTimeoutException -> "连接超时（${error.message ?: "对端没有应答"}）"
+            is SocketTimeoutException -> "连接超时"
             is EOFException -> "服务器关闭了连接"
             // 服务端业务码要带着：只说「太快了」的话，用户与日志都看不出该等多久。
             is SignalingException -> "${error.code}: ${error.message}"
-            else -> "${error.javaClass.simpleName}: ${error.message ?: "无详情"}"
+            else -> error.message?.takeIf { it.isNotBlank() } ?: "连接中断"
         }
 
         companion object {
@@ -485,8 +484,7 @@ class HostRegistration(
             internal val RETRYABLE_CODES =
                 setOf("DEVICE_OFFLINE", "BUSY", "TIMEOUT", "NETWORK_UNREACHABLE", "RATE_LIMITED")
 
-            internal const val NO_ADDRESS_NOTE =
-                "服务器已确认注册，但本机没有可公布的局域网地址：主控端只能靠其它网络路径连入。"
+            internal const val NO_ADDRESS_NOTE = "没有局域网地址，主控端可能连不上"
         }
     }
 

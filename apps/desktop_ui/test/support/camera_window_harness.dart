@@ -5,18 +5,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
-
-import 'camera_fakes.dart';
+import 'package:nycdesk_desktop_ui/src/session/recording_controller.dart';
 
 Future<CameraController> pumpCameraWindow(
   WidgetTester tester,
-  FakeCameraGateway gateway, {
+  CameraGateway gateway, {
   String? peer,
+  RecordingController? recording,
 }) async {
   final CameraController controller = CameraController(gateway: gateway);
   controller.bindPeer(peer);
   await tester.pumpWidget(MaterialApp(
-    home: Scaffold(body: Stack(children: <Widget>[CameraWindow(controller: controller)])),
+    home: Scaffold(
+      body: Stack(children: <Widget>[
+        CameraWindow(controller: controller, recording: recording),
+      ]),
+    ),
   ));
   await controller.toggle();
   await tester.pumpAndSettle();

@@ -26,6 +26,7 @@ class PlatformGateways {
     this.lockScreenChannel,
     this.unlockServiceChannel,
     this.unlockChannel,
+    this.recordingChannel,
     this.clipboardChannel,
     this.manifestVerifier,
   });
@@ -67,6 +68,10 @@ class PlatformGateways {
   /// null = 老 DLL 没有这组导出，界面不显示解锁入口。
   final UnlockChannel? unlockChannel;
 
+  /// 录像通道（v1.37）：把主控端收到的压缩帧旁路写成 MP4。null = 老 DLL 没有这组导出，
+  /// 界面不显示录制入口。
+  final RecordingChannel? recordingChannel;
+
   /// 剪贴板通道（v1.27，schema_rev 34）。null = 老 DLL 没有这组导出，界面不显示剪贴板区。
   /// 与文件通道**独立**：剪贴板里可能有密码，而"能传文件"不等于"同意同步剪贴板"。
   final ClipboardChannel? clipboardChannel;
@@ -104,6 +109,7 @@ PlatformGateways createPlatformGateways({String? libraryName}) {
     lockScreenChannel: native,
     unlockServiceChannel: native,
     unlockChannel: native,
+    recordingChannel: native,
     clipboardChannel: native,
     manifestVerifier: native.manifestVerifier,
   );
