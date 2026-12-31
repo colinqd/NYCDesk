@@ -10,7 +10,6 @@ import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.nycdesk.app.files.FilePaneController
 import com.nycdesk.app.files.FilePaneHost
-import com.nycdesk.app.files.FileManagerView
 import com.nycdesk.app.files.FmRoot
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.net.FileTransferController
