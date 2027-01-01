@@ -29,7 +29,7 @@ class KeyboardShelfTest {
 
     @Test
     fun `拖出屏幕会被夹到至少留 48dp 可见`() {
-        // 面板比可视区还宽（输入法把 stage 压矮后常见）：两档都要保证「露出来的那段 ≥ 48dp」。
+        // 面板比可视区还宽（横屏/分屏 + 高输入法时常见）：两档都要保证「露出来的那段 ≥ 48dp」。
         val oversize = KeyboardShelf.horizontalRange(box(500, 700), area())
         assertEquals("左边最多拖到只露 48dp", -452, oversize.low)
         assertEquals("右边最多拖到只露 48dp", 312, oversize.high)
@@ -76,6 +76,25 @@ class KeyboardShelfTest {
         val capped = KeyboardPad.cappedHeight(900, 400)
         assertEquals((400 * KeyboardPad.MAX_HEIGHT_FRACTION).toInt(), capped)
         assertTrue("输入法弹出后 400px 高的可视区里，面板不许超过它的 55%", capped < 400)
+    }
+
+    @Test
+    fun `可见区极矮时面板高度兜底到 chrome 加一行而不是只剩标题`() {
+        // 横屏/分屏 + 高输入法：可见区 200px，55% 只有 110px，低于固定 chrome 60dp（density=2 时 120px）。
+        val floor = (KeyboardPad.CHROME_DP + UiPalette.CONTROL_DP + KeyboardPad.GAP_DP) * 2
+        val height = KeyboardPad.panelHeightPx(contentPx = 1000, visibleHeightPx = 200, density = 2f)
+        assertEquals("兜底为 chrome + 一行键位（含行上缝）", floor, height)
+        assertTrue(
+            "滚动区至少完整露出一行键位",
+            height - KeyboardPad.CHROME_DP * 2 >= (UiPalette.CONTROL_DP + KeyboardPad.GAP_DP) * 2,
+        )
+        assertEquals("兜底不超过可见区本身", 100, KeyboardPad.panelHeightPx(1000, 100, 2f))
+        assertEquals("内容本来就矮时不被兜底抬高", 80, KeyboardPad.panelHeightPx(80, 200, 2f))
+        assertEquals(
+            "可见区正常时仍是 55% 上限",
+            (926 * KeyboardPad.MAX_HEIGHT_FRACTION).toInt(),
+            KeyboardPad.panelHeightPx(1000, 926, 2f),
+        )
     }
 
     @Test

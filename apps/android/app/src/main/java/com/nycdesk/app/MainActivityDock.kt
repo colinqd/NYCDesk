@@ -748,8 +748,9 @@ internal fun MainActivity.portrait(): Boolean =
  * 底栏与四块面板落位。
  *
  * 底栏：尺寸只由形状决定（[SessionDockLayout.bar]：7 槽 + 可折叠第二行），位置由 [dockAnchor] 算
- * （[FloatingToolbar.place]，与鼠标面板同一套）。转屏、换尺寸、弹输入法（Activity 是
- * adjustResize，stage 会缩）都走这一条 —— 归一化锚点在这里自动重新展开成像素。
+ * （[FloatingToolbar.place]，与鼠标面板同一套）。转屏、换尺寸（含系统把 stage 压矮）都走
+ * 这一条 —— 归一化锚点在这里自动重新展开成像素。沉浸式下 IME 浮在 stage 上、不压矮
+ * stage：键盘面板与直连键条由 [placeKeyboardPanel] / [placeDirectBar] 按 IME 浮层单独重摆。
  * 拖动过程中跳过重排：否则 stage 的 layout 回调会在每个 MOVE 之后把底栏拽回原位。
  * 折叠钮按底栏矩形单独摆（[placeDockCollapse]）；抽屉按 [SessionDockLayout.footprint]
  * （底栏 + 折叠钮）避让，展开/折叠都压不住它们。
@@ -1441,8 +1442,10 @@ internal fun MainActivity.buildKeyboardPanel(): KeyboardPanelView {
  * 键盘面板落位：宽度「能用多少用多少」（上限 [KeyboardPad.WIDTH_DP]），高度取内容
  * 高度再被可视区的 [KeyboardPad.MAX_HEIGHT_FRACTION] 夹一次，位置由归一化锚点反解。
  *
- * 每次 stage 布局都会走到这里（转屏、弹收输入法），所以输入法把 stage 压矮时，面板会
- * 在同一帧内被夹进**当下**的可见区 —— 而不是留在屏幕外那一块。
+ * 每次 stage 布局（转屏、尺寸变化）都会走到这里，IME 高度变化由 applyImeHeight 直接调用。
+ * 高度上限按 [keyboardVisibleHeightPx]（stage 高度扣掉 IME 浮层覆盖）算：系统压矮 stage 时
+ * 覆盖为 0，沉浸式下 IME 浮在 stage 上时按浮层高度扣，两种行为得到同一个可见区；高度变化后
+ * 把展开页重新滚进视口，避免 IME 弹出把展开的功能键挤出视口。
  */
 internal fun MainActivity.placeKeyboardPanel() {
     val panel = keyboardPanel ?: return
@@ -1460,7 +1463,7 @@ internal fun MainActivity.placeKeyboardPanel() {
     val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
     val visibleHeight = keyboardVisibleHeightPx()
     val contentHeight = panel.contentHeightFor(width, visibleHeight)
-    val height = minOf(contentHeight, KeyboardPad.cappedHeight(contentHeight, visibleHeight))
+    val height = KeyboardPad.panelHeightPx(contentHeight, visibleHeight, density)
     if (lp.width == width && lp.height == height) {
         // 尺寸没变也要重算位置：转屏后同一个锚点落在另一个像素上。
         applyKeyboardPosition(panel, width, height)
@@ -1469,6 +1472,7 @@ internal fun MainActivity.placeKeyboardPanel() {
     lp.width = width
     lp.height = height
     panel.layoutParams = lp
+    panel.revealVisiblePage()
     applyKeyboardPosition(panel, width, height)
 }
 

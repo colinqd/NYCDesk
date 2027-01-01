@@ -8,9 +8,11 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.graphics.Color
+import android.os.Build
 import android.text.Editable
 import android.text.InputType
 import android.text.Spanned
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
@@ -122,6 +124,9 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     /** 键位区（首页三行 + 折叠的 F1–F12）：键位表与渲染的对应关系全在它里面。 */
     val pad: KeyboardPadView
 
+    /** 滚动容器（[buildBody] 里创建）：宿主高度变化后把展开页重新滚进视口。 */
+    private var bodyScroll: PanelScrollView? = null
+
     /** 首页每颗键的按钮（id → 控件），单测与自动化按 id 定位，不靠位置猜。 */
     val keyButtons: Map<String, TextView> get() = pad.keyButtons
 
@@ -172,6 +177,7 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     // ---------- 结构 ----------
 
     private fun buildBody(): View = PanelScrollView(context).apply {
+        bodyScroll = this
         isFillViewport = false
         isVerticalScrollBarEnabled = false
         pad.revealRequest = { target ->
@@ -286,6 +292,17 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     /** 拖动中的落点（按当前可视区夹取），见文件末尾的扩展函数。 */
     fun movePanelTo(wantLeft: Int, wantTop: Int) =
         movePanelInParent(this, wantLeft, wantTop, bottomInsetPx())
+
+    /**
+     * 面板高度变化（IME 弹出/收起、转屏）后把当前展开页重新滚进视口。
+     *
+     * 展开功能键时 IME 弹出：面板从内容高度被夹到 55% 上限，视口变矮后展开区会再次落到
+     * 视口外；这里不改变分页状态，只让 [PanelScrollView] 在下一帧布局后重新对齐展开区。
+     */
+    fun revealVisiblePage() {
+        val target = pad.visiblePage() ?: return
+        bodyScroll?.reveal(target)
+    }
 
     // ---------- 拖动 ----------
 
@@ -439,8 +456,10 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             this.text = text
             textSize = KeyboardPad.LABEL_SP
             gravity = Gravity.CENTER
-            isSingleLine = true
+            // 不能 isSingleLine：那会打开 horizontallyScrolling，autoSize 拿到的可用宽度是 1M px、永远不缩。
+            maxLines = 1
             includeFontPadding = false
+            fitToggleLabel()
             setTextColor(UiPalette.INK_MUTED_ARGB)
             background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
             isClickable = true
@@ -449,19 +468,25 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             setOnClickListener { onClick() }
         }
 
-    private fun buildFunctionToggle(): TextView = TextView(context).apply {
-        text = "功能键 F1–F12 ▾"
-        textSize = KeyboardPad.LABEL_SP
-        gravity = Gravity.CENTER
-        isSingleLine = true
-        includeFontPadding = false
-        setTextColor(UiPalette.INK_MUTED_ARGB)
-        background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
-        isClickable = true
-        isFocusable = true
-        contentDescription = "展开功能键 F1–F12"
-        setOnClickListener { toggleFunctionPage() }
+    /**
+     * 分页开关的文字适配：两枚开关并排各占半行，窄屏 + 大字号下「功能键 F1–F12 ▾」放不下。
+     * API 26+ 用 autoSize 均匀缩到 [KeyboardPad.MIN_TOGGLE_SP]（保留全称，不丢 F1–F12）；
+     * 缩到下限仍放不下（或 API < 26）时用省略号收尾，至少不静默裁字。
+     */
+    private fun TextView.fitToggleLabel() {
+        ellipsize = TextUtils.TruncateAt.END
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            setAutoSizeTextTypeUniformWithConfiguration(
+                KeyboardPad.MIN_TOGGLE_SP.toInt(),
+                KeyboardPad.LABEL_SP.toInt(),
+                1,
+                TypedValue.COMPLEX_UNIT_SP,
+            )
+        }
     }
+
+    private fun buildFunctionToggle(): TextView =
+        buildToggle("功能键 F1–F12 ▾", "展开功能键 F1–F12") { toggleFunctionPage() }
 
     /**
      * 展开/收起字母数字页。
@@ -502,6 +527,13 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
     }
 
     fun functionPageShown(): Boolean = functionBox.visibility == VISIBLE
+
+    /** 当前展开的分页容器（都没展开时为 null）：面板高度变化后据此重新滚进视口。 */
+    fun visiblePage(): View? = when {
+        functionBox.visibility == VISIBLE -> functionBox
+        textBox.visibility == VISIBLE -> textBox
+        else -> null
+    }
 
     /** 锁存高亮：锁存的修饰键填充强调色，其余常态底（与改前 `refreshModifierButtons` 同外观）。 */
     fun refreshLatches(locked: Set<Int>) {
@@ -764,8 +796,9 @@ private fun entryRow(
  * 直连模式的常驻键条（C 融合第二步 + NYCD-484）：粘滞修饰键 Ctrl/Win/Alt/Shift + 常用特殊键
  * Esc/Tab/←↑↓→/Home/End/PgUp/PgDn/Del，外加「键位」展开区（F1–F12、Ins、⏎、⌫、Space）。
  *
- * 系统键盘弹着的时候它也必须够得着：贴在底栏上面 —— adjustResize 把 stage 压矮后，
- * 底栏与这一条都悬在输入法上沿（Win 组合、Esc/方向这类 IME 发不出的键全靠它）。键位表、
+ * 系统键盘弹着的时候它也必须够得着：贴在「底栏与系统 IME 浮层较高者」上面 —— 沉浸式下
+ * IME 浮在 stage 上时由 keyboardBottomInsetPx() 让出浮层高度，系统压矮 stage 时让位自然回到
+ * 底栏，这一条始终悬在输入法上沿（Win 组合、Esc/方向这类 IME 发不出的键全靠它）。键位表、
  * 外观、锁存高亮全部复用面板那一套：这里没有第二份键位定义，直连与缓冲锁的是同一份
  * [com.nycdesk.app.input.ModifierState]。
  *

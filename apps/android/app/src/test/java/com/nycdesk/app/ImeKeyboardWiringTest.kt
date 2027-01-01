@@ -65,10 +65,14 @@ class ImeKeyboardWiringTest {
             "internal fun MainActivity.applyKeyboardPosition(",
         )
         assertTrue(
-            "量内容与 55% 上限都必须以 keyboardVisibleHeightPx()（键盘上方可见区）为基准",
+            "量内容与 55% 上限都必须以 keyboardVisibleHeightPx()（键盘上方可见区）为基准，极矮时用 panelHeightPx 兜底",
             place.contains("val visibleHeight = keyboardVisibleHeightPx()") &&
                 place.contains("panel.contentHeightFor(width, visibleHeight)") &&
-                place.contains("KeyboardPad.cappedHeight(contentHeight, visibleHeight)"),
+                place.contains("KeyboardPad.panelHeightPx(contentHeight, visibleHeight, density)"),
+        )
+        assertTrue(
+            "面板高度变化后要把当前展开页重新滚进视口（IME 弹出把展开功能键挤出视口）",
+            place.contains("panel.revealVisiblePage()"),
         )
         assertTrue(
             "可见区高度 = stage 高度 − IME 浮层遮住的高度",
@@ -125,6 +129,12 @@ class ImeKeyboardWiringTest {
             "分页切换还要通知宿主重算高度（面板高度只在外框变化时才重量的缺口）",
             panelView.contains("onContentChanged?.invoke()") &&
                 dock.contains("onContentChanged = { placeKeyboardPanel() }"),
+        )
+        assertTrue(
+            "面板高度变化后能重新揭示当前展开页（visiblePage → revealVisiblePage）",
+            panelView.contains("fun visiblePage(): View?") &&
+                panelView.contains("fun revealVisiblePage()") &&
+                panelView.contains("bodyScroll?.reveal(target)"),
         )
     }
 }
