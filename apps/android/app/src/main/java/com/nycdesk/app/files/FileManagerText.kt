@@ -50,10 +50,33 @@ fun fmDescribeError(error: Throwable): String = when (error) {
     else -> error.message?.takeIf { it.isNotEmpty() } ?: "操作失败（未给出原因）"
 }
 
+/** 本机目录列不出来时的一句人话：区分「没权限/受系统限制」「已不存在」「其它 IO」，带路径与下一步。 */
+fun fmDescribeLocalListError(error: Throwable, dir: java.io.File?): String {
+    val reason = when (error) {
+        is SecurityException -> "没有权限读取这个文件夹"
+        is java.io.FileNotFoundException -> "文件夹已经不存在（可能已被移动或删除）"
+        is java.io.IOException -> error.message?.takeIf { it.isNotBlank() } ?: "系统拒绝读取这个文件夹"
+        else -> fmDescribeError(error)
+    }
+    val where = if (dir != null && !reason.contains(dir.path)) "：${dir.path}" else ""
+    return "$reason$where · 可点「位置」换一个有权限的存储位置"
+}
+
+/** 文件管理页顶栏的路径文案：本机（位置表 / 普通目录 / SAF 授权目录）与被控端共用。 */
+fun fmChromePath(state: FmPageState): String = when {
+    state.side == FmSide.LOCAL && state.atRootList -> "存储位置"
+    state.side == FmSide.LOCAL && state.inSaf -> fmSafCurrentPath(state)
+    state.side == FmSide.LOCAL -> state.localDir.path
+    !state.remote.available -> state.remote.reason
+    state.remote.path == "." -> if (state.remote.root.isEmpty()) "此电脑" else state.remote.root
+    state.remote.root.isEmpty() -> state.remote.path
+    else -> state.remote.root.trimEnd('/', '\\') + "/" + state.remote.path
+}
+
 /** 被控端协议错误码 → 下一步动作（与桌面端同一套口径，含契约 rev 31 新增的四条）。 */
 fun fmDescribeRemoteError(code: String, detail: String = ""): String = when (code) {
     FileBrowseMsg.ERR_DENIED -> "被控端没有开启文件通道：请到被控端的「被控端」页确认「允许文件传输」是开的"
-    FileBrowseMsg.ERR_ACCESS_DENIED -> "被控端只允许访问它自己的用户目录，当前路径在外面 —— 用「上一级」回到根目录再试"
+    FileBrowseMsg.ERR_ACCESS_DENIED -> "被控端没有权限访问这个位置（系统拒绝、路径不存在或不在允许范围）—— 换一个目录，或检查被控端的权限"
     FileBrowseMsg.ERR_NOT_FOUND -> "被控端上已经没有这个文件（可能被移动或删除），刷新一下再看"
     FileBrowseMsg.ERR_IS_DIRECTORY -> "这是一个目录，要下载它请先进入目录、逐项选择"
     FileBrowseMsg.ERR_NOT_DIRECTORY -> "目标不是一个目录，被控端拒绝了这次列表请求"

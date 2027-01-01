@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7ae445dfd3954889",
-          "value": 33471,
-          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
+          "digest": "77fbdefe8e073860",
+          "value": 33689,
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "abs_headroom": {
-          "digest": "c63efd61a70d0f6b",
-          "value": 875,
-          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
+          "digest": "5a9788c1434d2653",
+          "value": 2251,
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "b3432f472f1e9ddc",
-          "value": 32596,
-          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
+          "digest": "4a6808d91ac1ca25",
+          "value": 31438,
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "files": {
-          "digest": "bce35ce6291ba5b8",
-          "value": 1524,
-          "why": "NYCD-506 dup baseline refresh + async encoder/send queue changes"
+          "digest": "6f52d3110a0e41e4",
+          "value": 1529,
+          "why": "NYCD-512 代码变更后 dup 基线按实测刷新：dup=31292 cap=33667 headroom=2375 input_digest=0252fdd367c3（未抬阈值）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "35b75d779b0de44a",
-          "value": "39b5201d2c1445d6c84c0d4997d58708a8038b2ed9c0a7c5841d625354d56168",
-          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
+          "digest": "29e3c3c7a801a997",
+          "value": "fd011b6a7c854a9e6101de3d27ddb2d246d8606188c21c474012c640830e9943",
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "c4b28824926d3bc5",
-          "value": 2231371,
-          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
+          "digest": "7402e0e1d1fcd8d4",
+          "value": 2245927,
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

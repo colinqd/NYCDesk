@@ -1257,6 +1257,10 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == FileManagerPageController.REQ_PICK_TREE) {
+            if (resultCode == RESULT_OK) data?.data?.let { fmOnSafTreePicked(fileManagerPage, this, it) }
+            return
+        }
         if (requestCode != FilePaneController.REQ_PICK_FILE) return
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) return

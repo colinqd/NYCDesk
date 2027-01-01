@@ -152,7 +152,7 @@ void main() {
       'HOME': '/home/probe',
     };
 
-    test('三条参数一条不少，两个目录按 Windows 口径拼', () {
+    test('三条参数一条不少，接收目录按 Windows 口径拼；浏览根不写死（整机）', () {
       final List<String> args = controlledHostArguments(
         pairCode: '310002',
         settings: const ControlledSettings(),
@@ -160,7 +160,8 @@ void main() {
         isWindows: true,
       );
       expect(args, contains('--allow-file-transfer'));
-      expect(valueOf(args, '--browse-root'), r'C:\Users\probe');
+      // NYCD-512：浏览根不再写死成用户主目录，宿主缺省 = 整机（全部盘符）。
+      expect(args, isNot(contains('--browse-root')));
       expect(valueOf(args, '--file-recv-dir'), r'C:\Users\probe\Downloads\NYCDesk-recv');
       // 发文件是主控端的动作：宿主这里没有要主动发的东西。
       expect(args, isNot(contains('--send-file')));
@@ -173,7 +174,7 @@ void main() {
         environment: environment,
         isWindows: false,
       );
-      expect(valueOf(args, '--browse-root'), '/home/probe');
+      expect(args, isNot(contains('--browse-root')));
       expect(valueOf(args, '--file-recv-dir'), '/home/probe/Downloads/NYCDesk-recv');
     });
 
@@ -324,7 +325,7 @@ void main() {
       final HostLaunchDescriptor? plan = launcher.describe(pairCode: '310002', mode: LinkMode.signaling);
       expect(plan, isNotNull);
       final ControlledFileDirectories expected = controlledFileDirectories();
-      expect(valueOf(plan!.arguments, '--browse-root'), expected.browseRoot);
+      expect(plan!.arguments, isNot(contains('--browse-root')));
       expect(valueOf(plan.arguments, '--file-recv-dir'), expected.receiveDirectory);
       expect(plan.arguments, contains('--allow-file-transfer'));
     });

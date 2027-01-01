@@ -53,6 +53,52 @@ class RemoteFileBrowserTest {
     }
 
     @Test
+    fun `整机根：盘符条目可进入，上一级回到盘符列表`() {
+        val transport = RecordingFileTransport()
+        val browser = RemoteFileBrowser(transport)
+        browser.start()
+        browser.onMessage(FileBrowseMsg.Inbound.List(
+            FileBrowseMsg.ListReply(
+                path = ".",
+                root = "",
+                entries = listOf(
+                    FileBrowseMsg.Entry("C:", 0L, true),
+                    FileBrowseMsg.Entry("D:", 0L, true),
+                ),
+                nextPageToken = "",
+                errorCode = "",
+                message = "",
+            ),
+        ))
+        assertEquals(listOf("C:", "D:"), browser.current.entries.map { it.name })
+        assertEquals(".", browser.current.path)
+
+        browser.enter("C:")
+        assertEquals("C:", browser.current.path)
+        assertTrue(browser.current.entries.isEmpty())
+        val request = transport.controls.last()
+        assertTrue("进入盘符要发相对路径 C:：$request", request.contains("\"path\":\"C:\""))
+
+        browser.onMessage(FileBrowseMsg.Inbound.List(
+            FileBrowseMsg.ListReply(
+                path = "C:",
+                root = "",
+                entries = listOf(FileBrowseMsg.Entry("Users", 0L, true)),
+                nextPageToken = "",
+                errorCode = "",
+                message = "",
+            ),
+        ))
+        assertEquals(listOf("Users"), browser.current.entries.map { it.name })
+        assertFalse(browser.current.atRoot)
+
+        browser.up()
+        assertEquals(".", browser.current.path)
+        assertTrue(browser.current.atRoot)
+        assertTrue(transport.controls.last().contains("\"path\":\".\""))
+    }
+
+    @Test
     fun `refresh does not overlap a request already in flight`() {
         val transport = RecordingFileTransport()
         val browser = RemoteFileBrowser(transport)

@@ -313,9 +313,9 @@ std::FILE* OpenOverwriteTarget(const std::string& path) {
 
 // 复制一整个条目（移动跨卷的退化路径用）。目标已存在即失败，绝不覆盖。
 // 边界与 EnumerateTree 同一套：逐项 FinalPathOfExisting + is_reparse 判链接，
-// BrowsePathWithin(root_final, ...) 判根内；目录链接一律拒绝，文件链接按目标内容复制。
-Status CopyTreeSync(const std::string& from, const std::string& to, const std::string& root_final,
-                    std::size_t depth, std::string* detail) {
+// BrowseScopeContains(scope, ...) 判根内；目录链接一律拒绝，文件链接按目标内容复制。
+Status CopyTreeSync(const std::string& from, const std::string& to,
+                    const BrowseRootScope& scope, std::size_t depth, std::string* detail) {
   if (depth > kMaxTreeDepth) {
     *detail = "source tree is too deep (max " + std::to_string(kMaxTreeDepth) + ")";
     return Status::IoError;
@@ -326,7 +326,7 @@ Status CopyTreeSync(const std::string& from, const std::string& to, const std::s
     *detail = std::string("cannot inspect source: ") + StatusName(resolved);
     return resolved;
   }
-  if (!BrowsePathWithin(root_final, final.path)) {
+  if (!BrowseScopeContains(scope, final.path)) {
     *detail = "symlink target is outside the browse root";
     return Status::AccessDenied;
   }
@@ -359,7 +359,7 @@ Status CopyTreeSync(const std::string& from, const std::string& to, const std::s
       const std::string name = iterator->path().filename().u8string();
       const Status child = CopyTreeSync(iterator->path().u8string(),
                                         (fs::u8path(to) / fs::u8path(name)).u8string(),
-                                        root_final, depth + 1, detail);
+                                        scope, depth + 1, detail);
       if (!IsOk(child)) {
         return child;
       }
@@ -529,7 +529,7 @@ void FileManager::OnDelete(const protocol::FileDelete& request,
                &response->message);
     return;
   }
-  if (target.relative == ".") {
+  if (IsBrowseRootPath(target.relative)) {
     SetFailure(protocol::ErrorCode::FileAccessDenied, "refusing to delete the browse root",
                &response->error_code, &response->message);
     return;
@@ -588,13 +588,14 @@ bool FlushAndCloseOutput(std::FILE* output, int* error_number) {
 
 Status MoveTreeAcrossVolumes(const std::string& root, const std::string& from_absolute,
                              const std::string& to_absolute, std::string* detail) {
-  platform::FinalPath root_final;
-  const Status root_status = platform::FinalPathOfExisting(root, &root_final);
-  if (!IsOk(root_status)) {
-    *detail = "cannot resolve the browse root";
-    return root_status;
+  BrowseRootScope scope;
+  std::string scope_detail;
+  const BrowseFailure scope_failure = ResolveBrowseRootScope(root, &scope, &scope_detail);
+  if (scope_failure != BrowseFailure::None) {
+    *detail = scope_detail.empty() ? "cannot resolve the browse root" : scope_detail;
+    return scope_failure == BrowseFailure::NotFound ? Status::NotFound : Status::AccessDenied;
   }
-  const Status copied = CopyTreeSync(from_absolute, to_absolute, root_final.path, 0, detail);
+  const Status copied = CopyTreeSync(from_absolute, to_absolute, scope, 0, detail);
   if (!IsOk(copied)) {
     return copied;
   }
@@ -620,7 +621,7 @@ bool FileManager::MoveEntry(const std::string& from_relative, const std::string&
     *detail = source.detail;
     return false;
   }
-  if (source.relative == ".") {
+  if (IsBrowseRootPath(source.relative)) {
     *failure_code = protocol::ErrorCode::FileAccessDenied;
     *detail = "refusing to move the browse root";
     return false;
@@ -727,7 +728,7 @@ void FileManager::OnRename(const protocol::FileRename& request,
                &response->message);
     return;
   }
-  if (source.relative == ".") {
+  if (IsBrowseRootPath(source.relative)) {
     SetFailure(protocol::ErrorCode::FileAccessDenied, "refusing to rename the browse root",
                &response->error_code, &response->message);
     return;
@@ -794,7 +795,7 @@ void FileManager::OnStat(const protocol::FileStat& request,
 
 bool FileManager::EnumerateTree(const std::string& absolute, const std::string& relative,
                                 const std::string& dest_suffix, bool is_root,
-                                std::uint32_t group, const std::string& root_final,
+                                std::uint32_t group, const BrowseRootScope& scope,
                                 std::size_t depth, std::string* detail) {
   if (depth > kMaxTreeDepth) {
     *detail = "source tree is too deep (max " + std::to_string(kMaxTreeDepth) + ")";
@@ -841,7 +842,7 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
   }
   // 源本身（is_root）已经由 ResolveBrowseEntry 判过根内（它的 absolute 就是解析后的路径），
   // 这里只判子项。
-  if (!is_root && !BrowsePathWithin(root_final, final.path)) {
+  if (!is_root && !BrowseScopeContains(scope, final.path)) {
     item.failure_code = CodeName(protocol::ErrorCode::FileAccessDenied);
     item.failure_message = "symlink target is outside the browse root";
     job_->items.push_back(std::move(item));
@@ -893,7 +894,7 @@ bool FileManager::EnumerateTree(const std::string& absolute, const std::string& 
     const std::string child_relative = JoinRelative(relative, name);
     const std::string child_suffix = JoinRelative(dest_suffix, name);
     if (!EnumerateTree(iterator->path().u8string(), child_relative, child_suffix, false, group,
-                       root_final, depth + 1, detail)) {
+                       scope, depth + 1, detail)) {
       return false;
     }
   }
@@ -904,12 +905,13 @@ bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
                                    const std::string& dest_dir_absolute,
                                    protocol::ErrorCode* failure_code, std::string* detail) {
   // 子项的根内判定要用**解析后**的根：逐条解析根等于每个链接一次多余的 syscall，
-  // 而根在一次复制里不会变。
-  platform::FinalPath root_final;
-  const Status root_status = platform::FinalPathOfExisting(root_, &root_final);
-  if (!IsOk(root_status)) {
-    *failure_code = CodeForStatus(root_status);
-    *detail = "cannot resolve the browse root";
+  // 而根在一次复制里不会变。整机根下允许范围是全部盘符（每个盘根都算根内）。
+  BrowseRootScope scope;
+  std::string scope_detail;
+  const BrowseFailure scope_failure = ResolveBrowseRootScope(root_, &scope, &scope_detail);
+  if (scope_failure != BrowseFailure::None) {
+    *failure_code = BrowseFailureCode(scope_failure);
+    *detail = scope_detail.empty() ? "cannot resolve the browse root" : scope_detail;
     return false;
   }
   for (std::size_t i = 0; i < request.sources.size(); ++i) {
@@ -919,7 +921,7 @@ bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
       *detail = source.detail;
       return false;
     }
-    if (source.relative == ".") {
+    if (IsBrowseRootPath(source.relative)) {
       *failure_code = protocol::ErrorCode::FileAccessDenied;
       *detail = "refusing to copy the browse root";
       return false;
@@ -948,7 +950,7 @@ bool FileManager::EnumerateSources(const protocol::FileCopyStart& request,
     root.dest_absolute = (fs::u8path(dest_dir_absolute) / fs::u8path(root.name)).u8string();
     job_->roots.push_back(root);
     if (!EnumerateTree(source.absolute, source.relative, "", true,
-                       static_cast<std::uint32_t>(i), root_final.path, 0, detail)) {
+                       static_cast<std::uint32_t>(i), scope, 0, detail)) {
       *failure_code = protocol::ErrorCode::FileAccessDenied;
       return false;
     }

@@ -18,14 +18,23 @@ import com.nycdesk.app.files.FmRoot
 import com.nycdesk.app.files.FmSide
 import com.nycdesk.app.files.FmSelection
 import com.nycdesk.app.files.FsEntry
-import com.nycdesk.app.files.fmCanList
 import com.nycdesk.app.files.fmRealPath
+import com.nycdesk.app.files.fmRefreshRootReadability
 import com.nycdesk.app.files.fmUpWithin
 import com.nycdesk.app.files.startRootList
-import com.nycdesk.app.files.fmDescribeError
 import com.nycdesk.app.files.FmRemoteMutation
 import com.nycdesk.app.files.FmRemoteBatchRunner
 import com.nycdesk.app.files.FmKind
+import com.nycdesk.app.files.FmSafOps
+import com.nycdesk.app.files.fmChromePath
+import com.nycdesk.app.files.fmOpenLocal
+import com.nycdesk.app.files.fmEnterSafRoot
+import com.nycdesk.app.files.fmSafEnter
+import com.nycdesk.app.files.fmOpenSaf
+import com.nycdesk.app.files.fmSafUp
+import com.nycdesk.app.files.fmLocalMkdir
+import com.nycdesk.app.files.fmLocalRename
+import com.nycdesk.app.files.fmLocalReload
 
 // FmRemoteSnapshot/FmRemoteSource 统一用 files/ 的版本（合并去重，本包不留复制）。
 
@@ -56,6 +65,10 @@ class FileManagerView(
     /** 「发送文件」：手机 → 电脑。null = 这一层拿不到传输通道（测试/无会话），不画入口。 */
     private val onSendFile: (() -> Unit)? = null,
     private val onClose: () -> Unit,
+    /** SAF 授权目录的读写后端；null = 没有（测试/旧路径，只影响授权目录）。 */
+    private val saf: FmSafOps? = null,
+    /** 「授权目录」按钮：打开系统 SAF 目录选择器。 */
+    private val onAddSafTree: () -> Unit = {},
 ) : LinearLayout(context) {
 
     private val state = FmPageState(
@@ -73,8 +86,9 @@ class FileManagerView(
         dialogs = dialogs,
         main = main,
         onStateChanged = { renderChrome() },
-        onLocalReload = { openLocal(state.localDir) },
+        onLocalReload = { fmLocalReload(state, store, saf) },
     )
+    init { state.safOps = saf }
 
     /** 远端批量的代数：新一批开始时递增，旧批的迟到回调用它识别自己已过期。 */
     private var remoteBatchSeq = 0L
@@ -122,6 +136,7 @@ class FileManagerView(
         chrome.onRefresh = { navigate(refresh = true) }
         chrome.onCancelJob = { actions.cancel() }
         chrome.onSendFile = { onSendFile?.invoke() }
+        chrome.onAddSafTree = { onAddSafTree() }
         addView(chrome.titleBar(), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.px(R.dimen.nyc_touch)))
         // 「传输」区在标题栏下、目录列表上方（NYCD-494：原画面页文件浮层并入这一页）。
         transferView?.let {
@@ -151,10 +166,17 @@ class FileManagerView(
         }
     }
 
-    /** 点了一个存储位置：能读的进目录；读不到的送系统授权页（回来后 Activity 会重新探测）。 */
+    /** 点了一个存储位置：SAF 授权目录走 document 树；普通目录现场读，读不到送系统授权页并提示。 */
     private fun enterRoot(root: FmRoot) {
+        if (root.treeUri.isNotEmpty()) {
+            val ops = saf ?: return
+            fmEnterSafRoot(state, ops, root)
+            renderAll()
+            return
+        }
         if (!root.readable) {
             onStorageAccess()
+            fmToast(context, "没有权限读取「${root.label}」：请到系统设置开启「所有文件访问」授权")
             return
         }
         state.localRoot = root.dir
@@ -163,15 +185,17 @@ class FileManagerView(
     }
 
     /** 存储授权回来后重算位置表（读不到的那几条会变成可进入）；只有根列表页需要重画。 */
-    fun setRoots(roots: List<FmRoot>) {
+    fun setRoots(roots: List<FmRoot>, revealRoots: Boolean = false) {
         state.roots = roots
+        if (revealRoots) {
+            state.side = FmSide.LOCAL
+            state.startRootList()
+        }
         if (state.atRootList) renderAll()
     }
 
     private fun openLocal(dir: File) {
-        state.localDir = dir
-        state.localEntries = runCatching { store.list(dir) }.getOrElse { emptyList() }
-        state.selection = state.selection.retained(state.localEntries.map { it.name })
+        fmOpenLocal(state, store, dir)
         renderAll()
     }
 
@@ -181,10 +205,16 @@ class FileManagerView(
             if (refresh) remote?.refresh() else remote?.up()
             return
         }
+        if (state.inSaf) {
+            val ops = saf ?: return
+            if (refresh) fmOpenSaf(state, ops, state.localSafDocId) else fmSafUp(state, ops)
+            renderAll()
+            return
+        }
         if (state.atRootList) {
             // 位置表上没有更上层；刷新 = 现场重新探测各位置的可读性（授权可能刚被给了/收回了）。
             if (refresh) {
-                state.roots = state.roots.map { it.copy(readable = fmCanList(it.dir)) }
+                state.roots = fmRefreshRootReadability(state.roots)
                 renderAll()
             }
             return
@@ -234,15 +264,7 @@ class FileManagerView(
     }
 
     private fun renderChrome() {
-        chrome.setPath(
-            when {
-                state.side == FmSide.LOCAL -> state.currentPath
-                !state.remote.available -> state.remote.reason
-                state.remote.root.isEmpty() -> "根"
-                state.remote.path == "." -> state.remote.root
-                else -> state.remote.root + "/" + state.remote.path
-            },
-        )
+        chrome.setPath(fmChromePath(state))
         chrome.setJob(state.job)
     }
 
@@ -252,7 +274,7 @@ class FileManagerView(
         val local = state.side == FmSide.LOCAL && !state.busy && !state.atRootList
         val row1 = LinearLayout(context).apply { orientation = HORIZONTAL }
         row1.addView(
-            fmActionButton(context, ui, "复制到…", local && selected.isNotEmpty()) {
+            fmActionButton(context, ui, "复制到…", local && !state.inSaf && selected.isNotEmpty()) {
                 dialogs.promptCopyTarget(state.currentPath) { target -> actions.copySelection(target) }
             },
             LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
@@ -270,8 +292,9 @@ class FileManagerView(
         row2.addView(
             fmActionButton(context, ui, "新建文件夹", local) {
                 dialogs.promptNewFolder { name ->
-                    val error = runCatching { store.makeDirectory(state.localDir, name) }.exceptionOrNull()
-                    if (error == null) openLocal(state.localDir) else fmToast(context, fmDescribeError(error))
+                    val error = fmLocalMkdir(state, store, saf, name)
+                    if (error == null) fmLocalReload(state, store, saf) else fmToast(context, error)
+                    renderAll()
                 }
             },
             LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
@@ -280,8 +303,9 @@ class FileManagerView(
             fmActionButton(context, ui, "重命名", local && selected.size == 1) {
                 val item = selected.single()
                 dialogs.promptRename(item.name) { name ->
-                    val error = runCatching { store.rename(File(state.localDir, item.name), name) }.exceptionOrNull()
-                    if (error == null) openLocal(state.localDir) else fmToast(context, fmDescribeError(error))
+                    val error = fmLocalRename(state, store, saf, item, name)
+                    if (error == null) fmLocalReload(state, store, saf) else fmToast(context, error)
+                    renderAll()
                 }
             },
             LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
@@ -289,6 +313,7 @@ class FileManagerView(
         actionsBox.addView(row1)
         actionsBox.addView(row2)
         if (state.side == FmSide.REMOTE) renderRemoteActions(selected, row1, row2)
+        if (state.inSaf) actionsBox.addView(fmHint(context, ui, "SAF 授权目录支持新建/重命名/删除；跨位置复制请用「发送文件」"))
     }
 
     /** 被控端那一侧的动作条：能力层接上了就是真按钮，没接上给一句能照着做的原因。 */
@@ -333,11 +358,15 @@ class FileManagerView(
     }
 
     private fun onRowTap(entry: FsEntry) {
-        if (entry.isDir) {
-            if (state.side == FmSide.LOCAL) openLocal(File(state.localDir, entry.name)) else remote?.enter(entry.name)
+        if (!entry.isDir) {
+            state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
+            renderAll()
             return
         }
-        state.selection = state.selection.tap(entry.name, state.visibleNames, ctrl = true, shift = false)
-        renderAll()
+        when {
+            state.side == FmSide.REMOTE -> remote?.enter(entry.name)
+            state.inSaf -> saf?.let { fmSafEnter(state, it, entry); renderAll() }
+            else -> openLocal(File(state.localDir, entry.name))
+        }
     }
 }

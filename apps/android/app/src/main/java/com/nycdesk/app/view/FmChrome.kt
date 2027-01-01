@@ -34,6 +34,8 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
     var onCancelJob: () -> Unit = {}
     /** 「发送文件」：手机 → 电脑的那条路。2026-12-18 之前这条入口被删掉，面板成了死代码。 */
     var onSendFile: () -> Unit = {}
+    /** 「授权目录」：打开系统 SAF 目录选择器（SD 卡/其它提供方目录）。 */
+    var onAddSafTree: () -> Unit = {}
 
     private val localTab = tab("本机")
     private val remoteTab = tab("被控端")
@@ -98,6 +100,7 @@ class FmChrome(private val context: android.content.Context, private val ui: Ui)
         })
         row.addView(textButton("上一级") { onUp() })
         row.addView(textButton("刷新") { onRefresh() })
+        row.addView(textButton("授权目录") { onAddSafTree() })
         return row
     }
 

@@ -318,9 +318,9 @@ struct HostConfig {
   // 绝不退化成"写到当前目录"。CLI 默认填 <下载目录>/NYCDesk。
   std::string file_recv_dir;
   std::uint64_t file_max_bytes{session::kFileMaxBytes};
-  // 远端浏览器的根（schema_rev 30，NYCD-234）：file_list / file_get 的相对路径都解到这里，
-  // 越界与符号链接跳出在这一层被拒。空 = 本机拿不到主目录 → 浏览一律回 FILE_NOT_FOUND，
-  // 绝不当成"从进程工作目录开始"（那会把壳的工作目录暴露给对端）。
+  // 远端浏览器的根（schema_rev 30，NYCD-234；NYCD-512 改为整机）：file_list / file_get /
+  // 写操作的相对路径都解到这里，越界与符号链接跳出在这一层被拒。空 = 整机根（Windows 上
+  // 「此电脑」虚拟根列全部逻辑盘符，POSIX 上为 `/`）；非空 = 显式限制到该目录（--browse-root）。
   // 与 allow_file_transfer 同一个开关：浏览比收文件更敏感（它暴露的是文件名与目录结构）。
   std::string file_browse_root;
   // 非空：会话建立后主动把这份文件发给主控端（host → client）。传完就收工退出，

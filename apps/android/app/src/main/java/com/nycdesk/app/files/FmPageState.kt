@@ -21,6 +21,20 @@ class FmPageState(
     /** 位置表本身（可进入的根 + 读不到的根及其授权提示），由界面层现场探测后送进来。 */
     var roots: List<FmRoot> = emptyList()
     var localEntries: List<FsEntry> = emptyList()
+
+    /** 本机目录读不出来时的原因（权限/已删除）；空 = 正常。绝不静默当成空目录。 */
+    var localError: String = ""
+
+    /** 非空 = 当前在本机 SAF 授权目录里浏览（tree URI / 当前 document id / 面包屑栈）。 */
+    var localSafTree: String = ""
+    var localSafLabel: String = ""
+    var localSafDocId: String = ""
+    var localSafTrail: MutableList<Pair<String, String>> = mutableListOf()
+
+    val inSaf: Boolean get() = localSafTree.isNotEmpty()
+
+    /** SAF 读写后端（由页面注入；null = 当前没有）。 */
+    var safOps: FmSafOps? = null
     var remote: FmRemoteSnapshot = FmRemoteSnapshot()
     var localSort: FmSort = FmSort()
     var remoteSort: FmSort = FmSort()
@@ -64,6 +78,7 @@ class FmPageState(
     val currentPath: String
         get() = when {
             side == FmSide.LOCAL && atRootList -> "存储位置"
+            side == FmSide.LOCAL && inSaf -> fmSafCurrentPath(this)
             side == FmSide.LOCAL -> localDir.path
             else -> remote.path
         }

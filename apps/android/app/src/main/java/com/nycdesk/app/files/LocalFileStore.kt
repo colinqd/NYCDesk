@@ -38,7 +38,7 @@ class LocalFileStore {
     fun list(dir: File): List<FsEntry> {
         if (!dir.exists()) throw FileNotFoundException(dir.path)
         if (!dir.isDirectory) throw IOException("不是文件夹：${dir.path}")
-        val files = dir.listFiles() ?: throw IOException("无法读取文件夹内容：${dir.path}")
+        val files = dir.listFiles() ?: throw IOException("没有权限读取这个文件夹（系统限制或未授权）")
         return files.map { file ->
             FsEntry(
                 name = file.name,
