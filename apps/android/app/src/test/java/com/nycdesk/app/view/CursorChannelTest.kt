@@ -76,6 +76,139 @@ class CursorChannelTest {
         assertTrue("y 应在 300 附近：${placement.top}", abs(placement.top - 300f) <= 1f)
     }
 
+    // ---------- 50ms 兜底（NYCD-507 后续 P3）与裁剪帧位图缩放（NYCD-509 low） ----------
+
+    @Test
+    fun `等上屏帧超过 50ms 就把最新 cursor 画在当前画面`() {
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        channel.onFramePresented(33_000L)
+
+        // 帧只到 33ms，cursor 属于 66ms：严格口径先压住。
+        assertFalse(channel.onCursor(cursor(1L, 2000, 5000, pts = 66_000L), 33_000L))
+        assertNull(channel.placement())
+        // 49ms 还没到期：不许提前画。
+        now += 49
+        assertFalse(channel.onFramePresented())
+        assertNull(channel.placement())
+        // 等待期间来了新 cursor 覆盖 pending：计时不能被重置（否则 60Hz 永远等不到 50ms）。
+        assertFalse(channel.onCursor(cursor(2L, 6000, 5000, pts = 66_000L), 33_000L))
+        assertEquals(1L, channel.ptsWaitRemainingMs)
+        now += 1
+        assertEquals(0L, channel.ptsWaitRemainingMs)
+        assertTrue("满 50ms 必须落地", channel.onFramePresented())
+        val placement = channel.placement()!!
+        // 落地的是最新一条（x=6000 → 控件 480），不是被覆盖的旧位置。
+        assertTrue("应画最新 cursor：${placement.left}", abs(placement.left - 480f) <= 1f)
+        val stats = channel.stats(rollWindow = false)
+        assertEquals(1L, stats.ptsTimeouts)
+        assertEquals(66_000L, stats.lastPtsUs)
+        assertEquals(33_000L, stats.presentedPtsUs)
+        // 落地之后重复回调不再动作。
+        assertFalse(channel.onFramePresented())
+        assertEquals(1L, channel.stats(rollWindow = false).ptsTimeouts)
+    }
+
+    @Test
+    fun `50ms 内等到上屏帧就按原口径落地且不计超时`() {
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        channel.onFramePresented(33_000L)
+        assertFalse(channel.onCursor(cursor(1L, 5000, 5000, pts = 66_000L), 33_000L))
+        now += 20
+        assertTrue("帧追上立即落地", channel.onFramePresented(66_000L))
+        assertNotNull(channel.placement())
+        now += 30
+        assertFalse("已落地后超时回调不再动作", channel.onFramePresented())
+        assertEquals(0L, channel.stats(rollWindow = false).ptsTimeouts)
+    }
+
+    @Test
+    fun `还没有任何帧上屏时 50ms 兜底不画`() {
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        assertFalse(channel.onCursor(cursor(1L, 5000, 5000, pts = 10L), -1L))
+        assertNull("没有帧就不排兜底", channel.ptsWaitRemainingMs)
+        now += 100
+        assertFalse(channel.onFramePresented())
+        assertNull(channel.placement())
+        assertEquals(0L, channel.stats(rollWindow = false).ptsTimeouts)
+    }
+
+    @Test
+    fun `超时落地后下一条 cursor 重新起算 50ms`() {
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        channel.onFramePresented(33_000L)
+        assertFalse(channel.onCursor(cursor(1L, 2000, 5000, pts = 66_000L), 33_000L))
+        now += 50
+        assertTrue(channel.onFramePresented())
+        assertEquals(160f, channel.placement()!!.left, 1f)
+
+        // 下一条仍属于未上屏的 66ms：从它自己到达的时刻重新等 50ms。
+        now += 10
+        assertFalse(channel.onCursor(cursor(2L, 6000, 5000, pts = 66_000L), 33_000L))
+        assertEquals(50L, channel.ptsWaitRemainingMs)
+        now += 49
+        assertFalse(channel.onFramePresented())
+        assertEquals(160f, channel.placement()!!.left, 1f)
+        now += 1
+        assertTrue(channel.onFramePresented())
+        assertEquals(480f, channel.placement()!!.left, 1f)
+        assertEquals(2L, channel.stats(rollWindow = false).ptsTimeouts)
+    }
+
+    @Test
+    fun `reset 清掉等待计时与超时计数`() {
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        channel.onFramePresented(33_000L)
+        assertFalse(channel.onCursor(cursor(1L, 5000, 5000, pts = 66_000L), 33_000L))
+        now += 50
+        channel.reset()
+        assertNull("reset 后没有待落地光标", channel.ptsWaitRemainingMs)
+        assertFalse(channel.onFramePresented())
+        assertEquals(0L, channel.stats(rollWindow = false).ptsTimeouts)
+    }
+
+    @Test
+    fun `裁剪帧下光标位图按整块桌面显示宽缩放`() {
+        // NYCD-509 low：桌面 1920、这一帧只覆盖左半（帧 960×1080、source.width=0.5），
+        // 显示在 1216×684 的输入面里：fit.contentWidth=608 是帧槽宽，不是桌面显示宽。
+        val viewport = RemoteViewport().apply {
+            setRemoteSize(1920, 1080)
+            setFrameSize(960, 1080)
+            setSource(SourceRect(0.0, 0.0, 0.5, 1.0))
+        }
+        val fit = viewport.fit(1216.0, 684.0)
+        assertEquals("前置：帧槽宽 = 桌面显示宽 × source.width", 608.0, fit.contentWidth, 1e-6)
+        assertEquals(0.5, fit.source.width, 1e-9)
+        assertEquals("前置：桌面物理宽仍是 1920", 1920, viewport.remoteWidth)
+
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L, width = 32, height = 32))
+        channel.onGeometry(fit, 0, 0L, viewport.remoteWidth!!.toDouble())
+        channel.onFramePresented(100L)
+        // 指针落在这一帧覆盖的左半桌面里（桌面 u=0.25）。
+        assertTrue(channel.onCursor(cursor(1L, 2500, 5000, pts = 10L), 100L))
+        val placement = channel.placement()!!
+        // 缩放 = 整块桌面显示宽 ÷ 桌面物理宽 = 1216/1920 = 0.6333；旧口径 608/1920 会小一半。
+        val expected = (32.0 * 1216.0 / 1920.0).toFloat()
+        assertEquals("裁剪帧位图宽度必须按整块桌面宽算", expected, placement.width, 0.01f)
+        assertEquals("位图高度同比例", expected, placement.height, 0.01f)
+    }
+
     @Test
     fun `旧的 seq 直接丢弃，不覆盖新位置`() {
         val channel = channel()

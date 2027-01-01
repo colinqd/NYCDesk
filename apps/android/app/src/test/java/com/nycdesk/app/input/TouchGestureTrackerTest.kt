@@ -111,6 +111,75 @@ class TouchGestureTrackerTest {
         )
     }
 
+    // ---------- 起手阈值 8dp（NYCD-507 后续 P4）：轻点/长按语义不变 ----------
+
+    @Test
+    fun moveStart_emitsRelativeBeforeTapSlop_andLiftWithinTapSlopStillTaps() {
+        // 生产口径：tapSlop=50px、起手阈值=默认 8px（本夹具 1dp=1px 的同比例）。
+        tracker.down(100f, 100f, 0L)
+        tracker.move(110f, 100f) // 10px ≥ 8px 起手阈值，但仍 < 50px tapSlop
+        tracker.move(120f, 100f) // 20px：只发增量
+        tracker.up(120f, 100f, 90L)
+
+        // 相对位移从落点补发整段、之后只发增量：10 + 10 = 20（不再等满 12dp）。
+        assertEquals(
+            listOf("move(10.0,0.0)", "move(10.0,0.0)"),
+            events.filter { it.startsWith("move(") },
+        )
+        // 轻点语义不变：在 tapSlop 内抬手仍是左键点击（落在按下点）。
+        assertTrue(events.contains("Left:down@(100.0,100.0)"))
+        assertTrue(events.contains("Left:up@(100.0,100.0)"))
+    }
+
+    @Test
+    fun moveStart_fullDisplacementEmittedOnceAcrossDragThreshold() {
+        tracker.down(0f, 0f, 0L)
+        tracker.move(20f, 0f)   // 20 ≥ 8：补发落点→当前点
+        tracker.move(40f, 0f)   // 增量 20
+        tracker.move(60f, 0f)   // 60 ≥ 50 tapSlop：进入拖动，只补 40→60 的增量
+        tracker.move(70f, 0f)   // 拖动增量 10
+        tracker.up(70f, 0f, 90L)
+
+        assertEquals(
+            listOf("move(20.0,0.0)", "move(20.0,0.0)", "move(20.0,0.0)", "move(10.0,0.0)"),
+            events.filter { it.startsWith("move(") },
+        )
+        assertFalse("越过拖动阈值后是拖动，不该再发左键点击", events.any { it.startsWith("Left") })
+    }
+
+    @Test
+    fun moveStart_doubleTapSecondTapJitterDoesNotMoveCursor() {
+        tracker.down(200f, 200f, 0L)
+        tracker.up(200f, 200f, 50L)
+        events.clear()
+
+        tracker.down(200f, 200f, 150L) // 双击第二下
+        tracker.move(220f, 200f)       // 20px ≥ 8px 起手阈值，但仍是第二下的手抖
+        tracker.up(220f, 200f, 200L)
+
+        assertEquals(
+            "第二下手抖不发相对位移（保住双击）",
+            emptyList<String>(),
+            events.filter { it.startsWith("move(") },
+        )
+        assertTrue("仍是带双击标记的点击", events.contains("Left:down@(200.0,200.0)+dbl"))
+    }
+
+    @Test
+    fun moveStart_longPressDragStillWaitsForTapSlop() {
+        tracker.down(0f, 0f, 0L)
+        assertTrue(tracker.longPressFired())
+        tracker.move(10f, 0f) // 10px ≥ 起手阈值，但长按后拖动仍按 tapSlop 判定
+        assertTrue("长按成立后阈值内不按左键、不发位移，实际 $events", events.isEmpty())
+        tracker.move(60f, 0f) // 越过 tapSlop → 左键拖动，整段位移只补发一次
+        tracker.up(60f, 0f, 600L)
+
+        assertEquals(
+            listOf("Left:down@(0.0,0.0)", "move(60.0,0.0)", "Left:up@(60.0,0.0)"),
+            events,
+        )
+    }
+
     // ---------- 长按：抬手 = 右键 ----------
 
     @Test

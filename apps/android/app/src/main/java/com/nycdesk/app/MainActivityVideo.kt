@@ -97,6 +97,19 @@ internal fun MainActivity.watchFirstFrame() {
 }
 
 /**
+ * 光标被上屏帧 pts 压住时，按剩余等待时间（≤ [CursorChannel.PTS_WAIT_TIMEOUT_MS]）排一次
+ * 兜底复查（[cursorTimeoutRunnable] 到期调 [CursorChannel.onFramePresented] 无参）；没有在
+ * 等帧时什么都不做。只保留一个待执行回调（removeCallbacks 后再 post），后续 cursor 到来
+ * 只会把同一个截止时刻重新排上，不会把 50ms 起点往后推。
+ */
+internal fun MainActivity.scheduleCursorWaitTimeout() {
+    val remaining = cursorChannel.ptsWaitRemainingMs ?: return
+    viewportHandler.removeCallbacks(cursorTimeoutRunnable)
+    // +1ms 余量：Handler 与 nanoTime 的毫秒取整可能差 1，保证到期判定不会提前落空。
+    viewportHandler.postDelayed(cursorTimeoutRunnable, remaining + 1L)
+}
+
+/**
  * 光标通道的每秒读数（验收口径）：`cursor_rx rows/s=… total=… shapes=… cached=… delta=… baked=…`。
  *
  * 为什么要这一行：验收要证明的是「视频 3 fps 时光标仍按 60 Hz 量级在动」。它给两个数：
@@ -122,12 +135,12 @@ internal fun MainActivity.logCursorRate() {
         // pts/presented 一并打：光标要落在 `pts <= 已上屏帧的 pts` 之后，这两个数对不上就会
         // 一直不落地（画面静止时尤其明显）。
         ("cursor_rx rows/s=%.1f rows=%d total=%d.%d cached=%d req=%d delta=%d at=%d,%d " +
-            "stale=%d baked=%d video_fps=%.1f pts=%d presented=%d").format(
+            "stale=%d baked=%d video_fps=%.1f pts=%d presented=%d timeout=%d").format(
                 stats.rowsPerSecond, stats.rows, sess?.cursorRows ?: 0L, sess?.cursorShapes ?: 0L,
                 stats.shapesCached, stats.shapeRequests, stats.lastDeltaNorm,
                 stats.lastXNorm, stats.lastYNorm, stats.droppedStale,
                 if (stats.cursorBaked) 1 else 0, infoRate.fps(),
-                stats.lastPtsUs, stats.presentedPtsUs,
+                stats.lastPtsUs, stats.presentedPtsUs, stats.ptsTimeouts,
             ),
     )
 }
@@ -188,6 +201,7 @@ internal fun MainActivity.attachSessionStreams() {
         } else {
             cursorChannel.takeShapeRequest().takeIf { it != 0L }?.let { sess.requestCursorShape(it) }
         }
+        scheduleCursorWaitTimeout()
         logCursorRate()
     }
     sess.onCursorShape = { shape ->
