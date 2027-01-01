@@ -368,6 +368,9 @@ internal fun MainActivity.newVideoDecoder(
             if (cursorChannel.onFramePresented(ptsUs)) {
                 runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
             }
+            // 首帧前到达的 cursor 到这一刻才起算 waitSinceMs（presented 从 -1 变有效）：
+            // 这里不补排期的话，静止鼠标要等宿主 1Hz 心跳才触发 50ms 兜底（NYCD-510 M3）。
+            scheduleCursorWaitTimeout()
         },
         // 参数集在 configure 前交给解码器：新解码器不许依赖对端重发 CSD（COL-264）。
     ).withParameterSets(sets).also { it.start() }

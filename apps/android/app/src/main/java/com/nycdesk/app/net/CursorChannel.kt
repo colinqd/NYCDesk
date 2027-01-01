@@ -15,9 +15,10 @@ import kotlin.math.abs
  * 它回答四个问题，每一个都对应一条**肉眼可见**的错误：
  *   1. **什么时候画哪一条 cursor**：按 `pts_us` 对齐到正在显示的那一帧（§3.5）。画早了 =
  *      指针先于画面跳到新位置；宁可慢一帧，也不把指针画到错误的位置上。但等待有上限
- *      （[PTS_WAIT_TIMEOUT_MS] = 50ms）：低帧率下帧间隔可达数百毫秒，无限等会把期间每一条
- *      cursor 都覆盖掉、光标跟着视频一起冻住；等满 50ms 还没等到 pts 足够的帧，就把最新
- *      pending 直接画在当前画面上（指针最多领先画面 50ms），用 [Stats.ptsTimeouts] 记账。
+ *      （[PTS_WAIT_TIMEOUT_MS] = 50ms）：上屏间隔一长（低帧率或解码/渲染积压），无限等会把
+ *      期间每一条 cursor 都覆盖掉、光标跟着视频一起冻住；等满 50ms 墙钟还没等到 pts 足够的
+ *      帧，就把最新 pending 直接画在当前画面上（指针最多领先画面 50ms），用
+ *      [Stats.ptsTimeouts] 记账。
  *   2. **形状从哪来**：按 `shape_id` 缓存 32 张位图（LRU），被淘汰后再遇到就发
  *      `cursor_shape_request` 要回来（§3.7）。没有形状时不画，绝不把热点当 (0,0) 硬画。
  *   3. **画在哪**：归一坐标（0..10000，相对被控端**目标屏**）经 [LetterboxFit] 换算成
@@ -113,13 +114,17 @@ class CursorChannel(
     /**
      * 一帧上屏（解码器报告的 pts）。返回 `true` = 光标落地了。
      *
-     * 不带参数 = 用当前 presented 水位重新评估一次：50ms 兜底到期时由 UI 线程调用，
-     * 此时没有新帧上屏，但等待已满 [PTS_WAIT_TIMEOUT_MS]，[commitLocked] 会把最新
-     * pending 直接落地（见 [ptsWaitRemainingMs]）。
+     * `ptsUs == null` = 不改写 presented，只用当前水位重新评估一次：50ms 兜底到期时由
+     * UI 线程调用，此时没有新帧上屏，但等待已满 [PTS_WAIT_TIMEOUT_MS]，[commitLocked]
+     * 会把最新 pending 直接落地（见 [ptsWaitRemainingMs]）。
+     *
+     * 为什么是 `Long?` 而不是 `Long = presented`：默认实参在**进锁前**求值，会与解码
+     * 线程的 [onFramePresented] 并发读到旧水位再写回去，把 presented 倒退（32 位还有
+     * long 撕裂）；可空参数保证 presented 只在锁内读写（NYCD-510 M2）。
      */
-    fun onFramePresented(ptsUs: Long = presented): Boolean {
+    fun onFramePresented(ptsUs: Long? = null): Boolean {
         synchronized(lock) {
-            presented = ptsUs
+            if (ptsUs != null) presented = ptsUs
             return commitLocked(nowMs())
         }
     }
@@ -380,8 +385,12 @@ class CursorChannel(
 
         /**
          * 光标等上屏帧 pts 的最长时间（毫秒）：50ms ≈ 20Hz 的兜底节拍，也是指针允许
-         * 领先当前画面的上限。取 50 而不是更短：常见 30fps 帧间隔 33ms 内仍按 §3.5 严格
-         * 对齐；超过 50ms 说明视频已经掉到 20fps 以下，再死等就会跟着视频一起冻住。
+         * 领先当前画面的上限。
+         *
+         * 口径按**墙钟**：从第一条被压住的 cursor 到达起算，若它对应的 pts 帧（或更晚的
+         * 帧）50ms 内还没上屏就触发。名义 30fps 正常 33ms 内不会触发，但解码/渲染积压、
+         * 丢帧让该帧上屏超过 50ms 时同样会触发；它不是「帧率 <20fps」的档位判断，作用是
+         * 让光标不跟着视频的实际上屏间隔一起冻结（NYCD-510 L5）。
          */
         const val PTS_WAIT_TIMEOUT_MS: Long = 50L
         private const val EPS = 1.0 / NORM_MAX

@@ -166,6 +166,60 @@ class TouchGestureTrackerTest {
     }
 
     @Test
+    fun moveStart_returnIntoDeadZoneStillEmitsDelta_noDrift() {
+        // NYCD-510 M1：生产阈值 12dp=42px / 8dp=28px。越过 28px 后回到死区（10px）
+        // 必须发回摆增量，否则 lastX 走了但位移被吞，再越线按增量补会重复计入。
+        val ev = mutableListOf<String>()
+        val t = TouchGestureTracker(tapSlopPx = 42f, moveStartSlopPx = 28f, pinchSlopPx = 84f)
+        t.onMove = { dx, dy -> ev += "move($dx,$dy)" }
+        t.onButton = { b, x, y, down, _ -> ev += "$b:${if (down) "down" else "up"}@($x,$y)" }
+        t.down(0f, 0f, 0L)
+        t.move(30f, 0f)  // 30 ≥ 28：补发落点→30 = +30
+        t.move(10f, 0f)  // 回摆到死区 10 < 28：仍必须发 -20
+        t.move(30f, 0f)  // 再越线：发 +20
+        t.up(30f, 0f, 90L)
+
+        assertEquals(
+            listOf("move(30.0,0.0)", "move(-20.0,0.0)", "move(20.0,0.0)"),
+            ev.filter { it.startsWith("move(") },
+        )
+        // 累计位移 = 30 - 20 + 20 = 30 = 手指净位移（旧实现会多发成 50）。
+        val total = ev.filter { it.startsWith("move(") }
+            .sumOf { it.removePrefix("move(").substringBefore(",").toDouble() }
+        assertEquals("累计发出必须等于手指净位移 30", 30.0, total, 1e-4)
+        assertTrue("30px < 42px 仍按轻点", ev.contains("Left:down@(0.0,0.0)"))
+    }
+
+    @Test
+    fun moveStart_longPress_returnIntoDeadZoneNoDrift() {
+        val ev = mutableListOf<String>()
+        val t = TouchGestureTracker(tapSlopPx = 42f, moveStartSlopPx = 28f, pinchSlopPx = 84f)
+        t.onMove = { dx, dy -> ev += "move($dx,$dy)" }
+        t.onButton = { b, x, y, down, _ -> ev += "$b:${if (down) "down" else "up"}@($x,$y)" }
+        t.down(0f, 0f, 0L)
+        t.move(30f, 0f)        // 越过起手阈值：+30（仍在 42px 内，长按还能成立）
+        assertTrue("30px < 42px 长按仍成立", t.longPressFired())
+        t.move(10f, 0f)        // 长按后回摆到死区：必须发 -20
+        t.move(50f, 0f)        // 越过 42px → 左键拖动，补 10→50 = +40
+        t.up(50f, 0f, 700L)
+
+        assertEquals(
+            listOf(
+                "move(30.0,0.0)",
+                "move(-20.0,0.0)",
+                "Left:down@(0.0,0.0)",
+                "move(40.0,0.0)",
+                "Left:up@(50.0,0.0)",
+            ),
+            ev,
+        )
+        // 累计 30 - 20 + 40 = 50 = 手指净位移（旧实现会多发成 70）。
+        val total = ev.filter { it.startsWith("move(") }
+            .sumOf { it.removePrefix("move(").substringBefore(",").toDouble() }
+        assertEquals("累计发出必须等于手指净位移 50", 50.0, total, 1e-4)
+    }
+
+    @Test
     fun moveStart_longPressDragStillWaitsForTapSlop() {
         tracker.down(0f, 0f, 0L)
         assertTrue(tracker.longPressFired())

@@ -100,6 +100,12 @@ scope: 一条 TLS 会话上的发送档位、媒体流与光标通道；协议�
   或 `display_id` 与当前帧不一致时不画，等下一帧对齐。
 - `pts_us` 对齐：只有当正在显示的帧的 `pts_us >= cursor.pts_us` 时才落地；帧比光标旧时保持
   上一个位置（宁可慢一帧，不画错位置）。
+  **Android 例外（50ms 兜底，NYCD-507）**：从第一条被压住的 cursor 到达起算墙钟，等满
+  50ms（`CursorChannel.PTS_WAIT_TIMEOUT_MS`，后来者覆盖 pending 不重置计时）仍未等到
+  pts 足够的帧时，把最新 pending 直接画在当前画面上（指针最多领先画面 50ms）；
+  `presented < 0`（还没有任何帧上屏）仍不画，形状未到仍等形状。超时落地时 `cursor_rx`
+  日志的 `pts` 可大于 `presented`，并用 `timeout=<累计次数>` 记录。桌面/C++ 实现没有
+  这条兜底，仍严格按 `presented >= cursor.pts` 对齐。
 - 协商：主控端在 `session.start` 之后发一条 `shape_id=0` 的 `cursor_shape_request`；
   被控端只有在 `SetCursorBaking(false)` 成功后才启用通道，并在回发的 `session.start` 里把
   `cursor_baked` 改成 `false`。老客户端一条都不发，被控端保持烘焙，指针不会消失。

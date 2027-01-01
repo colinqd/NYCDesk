@@ -136,12 +136,23 @@ class DirectModeWiringTest {
             video.contains("cursorChannel.ptsWaitRemainingMs") &&
                 video.contains("viewportHandler.postDelayed(cursorTimeoutRunnable, remaining + 1L)"),
         )
+        val onPresented = MainActivitySource.sectionIn(video, "onPresented = {", "withParameterSets(sets)")
+        assertTrue(
+            "首帧上屏起算等待后必须补排 50ms 兜底（NYCD-510 M3）",
+            onPresented.contains("scheduleCursorWaitTimeout()"),
+        )
         val main = MainActivitySource.textOf("MainActivity.kt")
         assertTrue(
             "兜底 runnable 必须用同一 presented 水位复查（onFramePresented 无参）并重绘光标层",
             main.contains("cursorChannel.ptsWaitRemainingMs") &&
                 main.contains("cursorChannel.onFramePresented()") &&
                 main.contains("cursorOverlay.show(cursorChannel.placement())"),
+        )
+        val channel = MainActivitySource.textOf("net/CursorChannel.kt")
+        assertTrue(
+            "onFramePresented 必须用可空参数并在锁内赋值（默认实参在锁外读 presented 会被并发写回旧水位，NYCD-510 M2）",
+            channel.contains("fun onFramePresented(ptsUs: Long? = null)") &&
+                channel.contains("if (ptsUs != null) presented = ptsUs"),
         )
     }
 }

@@ -361,42 +361,7 @@ class TouchGestureTracker(
         lastX = x
         lastY = y
         when (state) {
-            State.Pending -> {
-                if (longPressArmed) {
-                    // 长按已成立、手指开始移动 = 按住拖（拖窗口/拖选/拖文件）。
-                    // 左键在越过 slop 的那一帧补按下：阈值之内仍可能是「长按后手抖一下」，
-                    // 那时按死左键会把随后的右键单击变成「左键点一下」。
-                    if (distanceFromDown(x, y) < tapSlopPx) return
-                    state = State.Dragging
-                    longPressArmed = false
-                    leftButtonHeld = true
-                    doubleTapArmed = false
-                    onButton?.invoke(BUTTON_LEFT, downX, downY, true, false)
-                    // 位置帧先补到当前点再发位移：绝对语义下拖动就是「位置流 + 左键按着」，
-                    // 少了这一帧，从按下到越过阈值的那一段位移在绝对语义里就丢了。
-                    onTrack?.invoke(x, y)
-                    emitPendingMove(beforeX, beforeY, x, y)
-                    return
-                }
-                // 位置先于定性上报：绝对语义下光标从第一像素起就要跟手。
-                onTrack?.invoke(x, y)
-                val moved = distanceFromDown(x, y)
-                if (moved >= tapSlopPx) {
-                    // 越过阈值：定性为拖动，并把「从落点到当前点」这一整段位移补发一次，
-                    // 避免第一段位移丢失（否则起步会少走十几像素，手感发钝）。
-                    state = State.Dragging
-                    doubleTapArmed = false
-                    emitPendingMove(beforeX, beforeY, x, y)
-                } else if (moved >= moveStartSlopPx && !doubleTapArmed) {
-                    // 起手阈值（8dp 量级）就发相对位移，触摸板不用等满 12dp 才动；
-                    // 判定阈值没变：这段里抬手仍是轻点/长按（光标最多先挪这一小段）。
-                    // 双击第二下例外：手抖若先把光标挪了，Windows 的双击空间阈值会失效
-                    // （DESK-05），所以第二下仍等越过 tapSlop 才发位移。
-                    emitPendingMove(beforeX, beforeY, x, y)
-                }
-                // 未到起手阈值时故意不发相对位移：否则轻点时远端光标会先抖一下。
-                // （绝对定位不受影响 —— 那是 onTrack 的事，位置本来就该跟着手指走。）
-            }
+            State.Pending -> movePending(beforeX, beforeY, x, y)
             State.Dragging -> {
                 onTrack?.invoke(x, y)
                 emitMove(beforeX, beforeY, x, y)
@@ -404,6 +369,56 @@ class TouchGestureTracker(
             // 双指平移/缩放期间剩下一根手指的移动忽略：双指手势还没结束。
             else -> Unit
         }
+    }
+
+    /**
+     * 单指 Pending 阶段的位移路由：长按拖动启动、12dp 拖动阈值、8dp 起手阈值。
+     *
+     * 抽出来是因为 [move] 已顶到 detekt 的复杂度/嵌套阈值；本函数只有 Pending 一条路径。
+     */
+    private fun movePending(beforeX: Float, beforeY: Float, x: Float, y: Float) {
+        if (longPressArmed) {
+            // 长按已成立、手指开始移动 = 按住拖（拖窗口/拖选/拖文件）。
+            // 左键在越过 slop 的那一帧补按下：阈值之内仍可能是「长按后手抖一下」，
+            // 那时按死左键会把随后的右键单击变成「左键点一下」。
+            if (distanceFromDown(x, y) < tapSlopPx) {
+                // 长按成立前若已越过起手阈值发过位移（movedWhilePending），阈值内的
+                // 回摆也必须发增量：lastX 每帧都在走，漏发一帧再越线按增量补就会
+                // 把吞掉的位移重复计入（NYCD-510 M1 往返漂移）。
+                if (movedWhilePending) emitPendingMove(beforeX, beforeY, x, y)
+                return
+            }
+            state = State.Dragging
+            longPressArmed = false
+            leftButtonHeld = true
+            doubleTapArmed = false
+            onButton?.invoke(BUTTON_LEFT, downX, downY, true, false)
+            // 位置帧先补到当前点再发位移：绝对语义下拖动就是「位置流 + 左键按着」，
+            // 少了这一帧，从按下到越过阈值的那一段位移在绝对语义里就丢了。
+            onTrack?.invoke(x, y)
+            emitPendingMove(beforeX, beforeY, x, y)
+            return
+        }
+        // 位置先于定性上报：绝对语义下光标从第一像素起就要跟手。
+        onTrack?.invoke(x, y)
+        val moved = distanceFromDown(x, y)
+        if (moved >= tapSlopPx) {
+            // 越过阈值：定性为拖动，并把「从落点到当前点」这一整段位移补发一次，
+            // 避免第一段位移丢失（否则起步会少走十几像素，手感发钝）。
+            state = State.Dragging
+            doubleTapArmed = false
+            emitPendingMove(beforeX, beforeY, x, y)
+        } else if (!doubleTapArmed && (moved >= moveStartSlopPx || movedWhilePending)) {
+            // 起手阈值（8dp 量级）就发相对位移，触摸板不用等满 12dp 才动；
+            // 判定阈值没变：这段里抬手仍是轻点/长按（光标最多先挪这一小段）。
+            // 一旦开始发增量，Pending 内后续每帧都要发（含回到 8dp 死区里的回摆）：
+            // 否则 lastX 在走而位移被吞，再越线按增量补会重复计入（NYCD-510 M1）。
+            // 双击第二下例外：手抖若先把光标挪了，Windows 的双击空间阈值会失效
+            // （DESK-05），所以第二下仍等越过 tapSlop 才发位移。
+            emitPendingMove(beforeX, beforeY, x, y)
+        }
+        // 还没起手（未到 8dp、且没开始发过增量）时故意不发相对位移：否则轻点时
+        // 远端光标会先抖一下。（绝对定位不受影响 —— 那是 onTrack 的事。）
     }
 
     /**

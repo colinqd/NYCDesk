@@ -167,6 +167,45 @@ class CursorChannelTest {
     }
 
     @Test
+    fun `首帧上屏起算 50ms 等待并在到期后落地`() {
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        // 首帧前到达的 cursor：presented=-1，不排兜底、不画。
+        assertFalse(channel.onCursor(cursor(1L, 2000, 5000, pts = 66_000L), -1L))
+        assertNull("没有帧不排兜底", channel.ptsWaitRemainingMs)
+        assertNull(channel.placement())
+        // 第一帧上屏但 pts 还追不上 cursor：等待从这一刻起算，UI 据此补排 50ms 兜底。
+        assertFalse(channel.onFramePresented(33_000L))
+        assertEquals(50L, channel.ptsWaitRemainingMs)
+        now += 49
+        assertFalse(channel.onFramePresented())
+        now += 1
+        assertTrue(channel.onFramePresented())
+        assertEquals(160f, channel.placement()!!.left, 1f)
+        assertEquals(1L, channel.stats(rollWindow = false).ptsTimeouts)
+    }
+
+    @Test
+    fun `无参 onFramePresented 不改写 presented 水位`() {
+        val channel = channel()
+        channel.setCursorBaked(false)
+        channel.onShape(shape(1L))
+        channel.onGeometry(fullFrameFit(), 0, 0L, 1920.0)
+        channel.onFramePresented(66_000L)
+        // 新 cursor 属于更晚的 99ms：被压住，等待从到达起算。
+        assertFalse(channel.onCursor(cursor(1L, 2000, 5000, pts = 99_000L), 66_000L))
+        now += 50
+        // 无参复查只重新评估，绝不把 presented 写回旧值/其它值（NYCD-510 M2）。
+        assertTrue(channel.onFramePresented())
+        val stats = channel.stats(rollWindow = false)
+        assertEquals("presented 必须保持 66_000", 66_000L, stats.presentedPtsUs)
+        assertEquals(99_000L, stats.lastPtsUs)
+        assertEquals(1L, stats.ptsTimeouts)
+    }
+
+    @Test
     fun `reset 清掉等待计时与超时计数`() {
         val channel = channel()
         channel.setCursorBaked(false)
