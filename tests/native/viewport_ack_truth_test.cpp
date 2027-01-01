@@ -385,11 +385,12 @@ class RecordingEncoder final : public VideoEncoder {
   std::uint32_t next_frame_id_{0};
 };
 
-// 真的裁切：**只实现 1:1**（输出 == 裁剪窗口时逐像素拷贝）。
+// 真的裁切：**默认只实现 1:1**（输出 == 裁剪窗口时逐像素拷贝）。
 //
 // 本用例要证明的是"裁剪真的发生了、ack 报的就是这一块"，不是"重采样质量如何"；
-// 非 1:1 的请求如实返回 NotSupported —— 宿主于是退化成整帧并如实回 Geometry，
-// 那条路径正是第一个用例覆盖的形状。少写一条重采样路径，也少一份与平台实现重复的代码。
+// 非 1:1 的请求默认如实返回 NotSupported —— 宿主于是退化成整帧并如实回 Geometry，
+// 那条路径正是第一个用例覆盖的形状。`resample_` 打开后走最近邻，只用于 NYCD-506 的
+// 「放大态整帧 + 自适应带宽上限」：验证帧真的被缩到目标尺寸再送编码器。
 class RecordingScaler final : public FrameScalerBase {
  protected:
   Status Render(const ScaleJob& job) override {
@@ -408,17 +409,34 @@ class RecordingScaler final : public FrameScalerBase {
       job.out->format = PixelFmt::BGRA8;
       return Status::Ok;
     }
-    if (job.out_width != job.region.width || job.out_height != job.region.height) {
+    const bool same_size =
+        job.out_width == job.region.width && job.out_height == job.region.height;
+    if (!same_size && !resample_) {
       return Status::NotSupported;
     }
     const std::uint32_t out_stride = job.out_width * 4u;
     const std::size_t bytes = static_cast<std::size_t>(out_stride) * job.out_height;
     buffer_.resize(bytes);
-    for (std::uint32_t y = 0; y < job.out_height; ++y) {
-      std::memcpy(buffer_.data() + static_cast<std::size_t>(y) * out_stride,
-                  job.src + static_cast<std::size_t>(job.region.y + y) * job.src_stride +
-                      static_cast<std::size_t>(job.region.x) * 4u,
-                  out_stride);
+    if (same_size) {
+      for (std::uint32_t y = 0; y < job.out_height; ++y) {
+        std::memcpy(buffer_.data() + static_cast<std::size_t>(y) * out_stride,
+                    job.src + static_cast<std::size_t>(job.region.y + y) * job.src_stride +
+                        static_cast<std::size_t>(job.region.x) * 4u,
+                    out_stride);
+      }
+    } else {
+      for (std::uint32_t y = 0; y < job.out_height; ++y) {
+        const std::uint32_t src_y =
+            job.region.y + (y * job.region.height) / job.out_height;
+        for (std::uint32_t x = 0; x < job.out_width; ++x) {
+          const std::uint32_t src_x = job.region.x + (x * job.region.width) / job.out_width;
+          std::memcpy(buffer_.data() + static_cast<std::size_t>(y) * out_stride +
+                          static_cast<std::size_t>(x) * 4u,
+                      job.src + static_cast<std::size_t>(src_y) * job.src_stride +
+                          static_cast<std::size_t>(src_x) * 4u,
+                      4u);
+        }
+      }
     }
     nycdesk::test::RecordScaledRegion(job.region.x, job.region.y, job.region.width,
                                       job.region.height, job.out_width, job.out_height);
@@ -438,10 +456,13 @@ class RecordingScaler final : public FrameScalerBase {
  public:
   // NYCD-150：让这个替身交出"尺寸对、内容全 0"的帧（故障注入，默认关）。
   void SetEmitsBlack(bool on) { emit_black_ = on; }
+  // NYCD-506：允许非 1:1 最近邻重采样（默认关，保持既有「非 1:1 = NotSupported」语义）。
+  void SetResamples(bool on) { resample_ = on; }
 
  private:
   std::vector<std::uint8_t> buffer_;
   bool emit_black_{false};
+  bool resample_{false};
 };
 
 }  // namespace
@@ -495,6 +516,11 @@ media::FrameScaler* RecordingFrameScaler() {
 void SetRecordingScalerEmitsBlack(bool on) {
   auto* scaler = static_cast<media::RecordingScaler*>(RecordingFrameScaler());
   scaler->SetEmitsBlack(on);
+}
+
+void SetRecordingScalerResamples(bool on) {
+  auto* scaler = static_cast<media::RecordingScaler*>(RecordingFrameScaler());
+  scaler->SetResamples(on);
 }
 }  // namespace test
 }  // namespace nycdesk
@@ -588,6 +614,21 @@ std::string EncodeCenterViewportBody() {
   return nycdesk::protocol::EncodeViewport(viewport);
 }
 
+/** 主控端实际发的那种上报（NYCD-312 起）：永远是整块桌面，只带缩放倍数与设备像素目标。 */
+std::string EncodeFullFrameViewportBody(std::uint16_t device_width, std::uint16_t device_height,
+                                        float scale) {
+  nycdesk::protocol::Viewport viewport{};
+  viewport.seq = 2;
+  viewport.left = 0;
+  viewport.top = 0;
+  viewport.width = 65535;
+  viewport.height = 65535;
+  viewport.device_px_width = device_width;
+  viewport.device_px_height = device_height;
+  viewport.scale = scale;
+  return nycdesk::protocol::EncodeViewport(viewport);
+}
+
 /** 上报一次可视区，然后等宿主的 ack；成功时写入 *ack。 */
 bool ReportAndAwaitAck(nycdesk::test::InProcessHost& host, nycdesk::protocol::ViewportAck* ack,
                        std::uint32_t timeout_ms) {
@@ -604,7 +645,15 @@ bool ReportAndAwaitAck(nycdesk::test::InProcessHost& host, nycdesk::protocol::Vi
   }
   bool got_ack = false;
   nycdesk::test::PumpUntil(
-      *channel, host.clock(), timeout_ms, [&got_ack]() { return got_ack; },
+      *channel, host.clock(), timeout_ms,
+      [&got_ack, ack]() {
+        if (!got_ack) {
+          return false;
+        }
+        const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
+        return encoded.encodes > 0 && encoded.width == ack->out_width &&
+               encoded.height == ack->out_height;
+      },
       [&got_ack, ack](std::string_view text) {
         if (got_ack || !nycdesk::protocol::LooksLikeViewportAck(text)) {
           return;
@@ -622,6 +671,21 @@ void CheckAckMatches(const nycdesk::protocol::ViewportAck& ack,
   CHECK_EQ(static_cast<int>(ack.out_width), static_cast<int>(encoded.width));
   CHECK_EQ(static_cast<int>(ack.out_height), static_cast<int>(encoded.height));
   CHECK_EQ(static_cast<int>(encoded.stride), static_cast<int>(encoded.width) * 4);
+}
+
+std::size_t CountMarkerInFile(const std::string& path, const std::string& marker) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return 0;
+  }
+  const std::string content((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+  std::size_t count = 0;
+  for (std::size_t at = content.find(marker); at != std::string::npos;
+       at = content.find(marker, at + marker.size())) {
+    ++count;
+  }
+  return count;
 }
 
 }  // namespace
@@ -688,6 +752,66 @@ TEST(viewport_ack_truth_crops_for_real_with_scaler) {
   CHECK_EQ(static_cast<int>(ack.reason),
            static_cast<int>(nycdesk::protocol::ViewportReason::Normal));
   host.Stop();
+}
+
+// ---------------------------------------------------------------------------
+// 放大态整帧同样跟随自适应带宽上限（NYCD-506）
+// ---------------------------------------------------------------------------
+// 现场（NYCD-488 14:37:30）：主控端上报整块桌面（rect=0,0,1,1、scale=1.26、
+// device_px=1580），宿主打出 `adaptive step=resolution 1920→1580`，但随后没有任何
+// `video_scale`/`encoder_rebuild`，编码器仍按 1920×1080 出 200–300 KB 大帧。根因：
+// ComputeViewportCrop 的整帧分支在 client_scale > 1 时把 out_width_cap 清零，自适应
+// 目标宽度被丢掉。本用例在真 RunHost 里把「放大态整帧 + 带宽上限」走完一整跳：
+// 编码器输入、缩放器输出与 ack 三处都必须是 480×270（源 640×360，scale=2.0）。
+TEST(viewport_ack_truth_zoomed_full_frame_applies_bandwidth_cap) {
+  nycdesk::test::SetRecordingScalerResamples(true);
+  nycdesk::session::HostConfig config = MakeConfig(/*with_scaler=*/true);
+  nycdesk::test::InProcessHost host;
+  CHECK(host.Start(config));
+  CHECK(host.Handshake(kPairCode));
+  nycdesk::transport::Channel* channel = host.channel();
+  CHECK(channel != nullptr);
+  if (channel == nullptr) {
+    nycdesk::test::SetRecordingScalerResamples(false);
+    return;
+  }
+  CHECK(nycdesk::test::PumpUntil(*channel, host.clock(), 3000,
+                                 []() { return nycdesk::test::ReadEncodedInput().encodes > 0; }));
+  nycdesk::test::ResetEncodedInput();
+  nycdesk::test::ResetScaledRegion();
+
+  const std::string body = EncodeFullFrameViewportBody(/*device_width=*/480, /*device_height=*/270,
+                                                       /*scale=*/2.0f);
+  CHECK(IsOk(channel->SendMessage(nycdesk::MakeSpan(
+      reinterpret_cast<const std::uint8_t*>(body.data()), body.size()))));
+  bool got_ack = false;
+  nycdesk::protocol::ViewportAck ack{};
+  (void)nycdesk::test::PumpUntil(
+      *channel, host.clock(), 5000,
+      [&got_ack]() {
+        const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
+        return got_ack && encoded.encodes > 0 && encoded.width == 480u && encoded.height == 270u;
+      },
+      [&got_ack, &ack](std::string_view text) {
+        if (got_ack || !nycdesk::protocol::LooksLikeViewportAck(text)) {
+          return;
+        }
+        got_ack = nycdesk::protocol::DecodeViewportAck(text, &ack);
+      });
+  const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
+  const nycdesk::test::ScaledRegion scaled = nycdesk::test::ReadScaledRegion();
+  CHECK(got_ack);
+  CHECK_EQ(static_cast<int>(encoded.width), 480);
+  CHECK_EQ(static_cast<int>(encoded.height), 270);
+  CHECK(scaled.calls > 0);
+  CHECK_EQ(static_cast<int>(scaled.out_w), 480);
+  CHECK_EQ(static_cast<int>(scaled.out_h), 270);
+  CHECK_EQ(static_cast<int>(ack.out_width), 480);
+  CHECK_EQ(static_cast<int>(ack.out_height), 270);
+  CHECK_EQ(static_cast<int>(ack.reason),
+           static_cast<int>(nycdesk::protocol::ViewportReason::Bandwidth));
+  host.Stop();
+  nycdesk::test::SetRecordingScalerResamples(false);
 }
 
 
@@ -783,7 +907,9 @@ TEST(viewport_clear_budget_report_to_full_frame) {
   std::uint64_t landed_us = 0;
   (void)nycdesk::test::PumpUntil(*channel, host.clock(), 3000, [&landed_us, &host]() {
     const nycdesk::test::ScaledRegion scaled = nycdesk::test::ReadScaledRegion();
-    if (scaled.calls > 0 && scaled.out_w == kDevicePxWidth && scaled.out_h == kDevicePxHeight) {
+    const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
+    if (scaled.calls > 0 && scaled.out_w == kDevicePxWidth && scaled.out_h == kDevicePxHeight &&
+        encoded.width == kDevicePxWidth && encoded.height == kDevicePxHeight) {
       landed_us = host.clock().NowUs();
       return true;
     }
@@ -847,11 +973,15 @@ TEST(viewport_resize_rebuilds_encoder_and_frame_lands) {
   const std::string body = EncodeCenterViewportBody();
   CHECK(IsOk(channel->SendMessage(nycdesk::MakeSpan(
       reinterpret_cast<const std::uint8_t*>(body.data()), body.size()))));
+  // 编码在独立线程：编码器记录到新几何只说明 worker 开始编了，帧还没被会话循环取走发出去。
+  // 本用例的命题是"新几何的帧真的落到了线上"，所以等到第二颗 video_keyframe 日志出现
+  // （第一颗会话开头，第二颗重建后）再收工；只等编码记录会在 host 取包前 Stop，偶发漏掉第二颗。
   std::uint64_t landed_us = 0;
-  (void)nycdesk::test::PumpUntil(*channel, host.clock(), 2000, [&landed_us, &host]() {
+  (void)nycdesk::test::PumpUntil(*channel, host.clock(), 2000, [&landed_us, &host, &log_path]() {
     const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
     if (encoded.encodes > 0 && encoded.width == kDevicePxWidth &&
-        encoded.height == kDevicePxHeight) {
+        encoded.height == kDevicePxHeight &&
+        CountMarkerInFile(log_path, "video_keyframe frame_id=") >= 2) {
       landed_us = host.clock().NowUs();
       return true;
     }
@@ -1100,8 +1230,9 @@ TEST(session_video_idr_accounting_follows_the_real_idr) {
     // 等这一颗真的被编码器交出来：不收工太快，否则"请求挂着还没兑现"会被算成未兑现，
     // 而本用例要断言的正是"兑现了的那一颗不算未兑现"。
     if (second_request_seen) {
-      honored_seen = nycdesk::test::PumpUntil(*channel, host.clock(), 3000, []() {
-        return nycdesk::test::ReadEncoderPacketRecord().keyframes >= 2;
+      honored_seen = nycdesk::test::PumpUntil(*channel, host.clock(), 3000, [&log_path]() {
+        return nycdesk::test::ReadEncoderPacketRecord().keyframes >= 2 &&
+               CountMarkerInFile(log_path, "video_keyframe frame_id=") >= 2;
       });
     }
   }
@@ -1146,7 +1277,7 @@ TEST(session_video_send_failure_is_counted) {
   nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitEmptyPackets);
 
   const std::string log_path = nycdesk::test::TempLogPath("sendfail");
-  StdoutCapture capture(log_path);
+  StdoutCapture capture(log_path, /*capture_stderr=*/true);
   CHECK(capture.active());
 
   nycdesk::test::InProcessHost host;
@@ -1157,8 +1288,9 @@ TEST(session_video_send_failure_is_counted) {
     handshaken = host.Handshake(kPairCode);
   }
   if (handshaken) {
-    attempted = nycdesk::test::PumpUntil(*host.channel(), host.clock(), 6000, []() {
-      return nycdesk::test::ReadEncoderPacketRecord().packets >= 5;
+    attempted = nycdesk::test::PumpUntil(*host.channel(), host.clock(), 6000, [&log_path]() {
+      return nycdesk::test::ReadEncoderPacketRecord().packets >= 5 &&
+             CountMarkerInFile(log_path, "丢弃 frame_id=") >= 5;
     });
   }
   host.Stop();

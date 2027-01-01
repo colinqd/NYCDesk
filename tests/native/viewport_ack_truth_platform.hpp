@@ -112,6 +112,14 @@ media::FrameScaler* RecordingFrameScaler();
  */
 void SetRecordingScalerEmitsBlack(bool on);
 
+/**
+ * 允许记录型缩放器做非 1:1 的最近邻重采样（NYCD-506，默认关）。
+ *
+ * 默认关时非 1:1 仍如实返回 NotSupported（既有用例靠它区分「裁剪落地」与「整帧」）；
+ * 打开后用于验证「放大态整帧 + 自适应带宽上限」这条路径真的把帧缩到目标尺寸再送编码器。
+ */
+void SetRecordingScalerResamples(bool on);
+
 }  // namespace test
 }  // namespace nycdesk
 

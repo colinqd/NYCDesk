@@ -150,10 +150,25 @@ void SendQueue::UpdateRateEstimate(std::uint64_t now_us) {
   if (!rate_samples_.empty() && now_us - rate_samples_.back().first < sample_us) {
     return;
   }
-  rate_samples_.emplace_back(now_us, channel_.stats().bytes_sent);
+  const ChannelStats channel_stats = channel_.stats();
+  // 通道缓冲里还有没写出去的字节，或这一拍写 socket 阻塞了超过 1/8 采样窗口 = 链路在
+  // 背压；只有这种"有数据想发却发不出去"的样本才能证明链路容量，静止桌面内容码率低时
+  // 不能。只认缓冲非空不够：Tick 里同步把缓冲写完时，采样点看到的 send_queue_bytes 是 0，
+  // 24 KB/s 限速链路会永远停在探测预算（实测 rate_bps=0、P95 回合周期 2.5s）。
+  const std::uint64_t tx_blocked_us = channel_stats.tx_blocked_us;
+  const std::uint64_t blocked_delta_us =
+      tx_blocked_us >= last_tx_blocked_us_ ? tx_blocked_us - last_tx_blocked_us_ : 0;
+  last_tx_blocked_us_ = tx_blocked_us;
+  const bool blocked =
+      channel_stats.send_queue_bytes > 0 || blocked_delta_us * 8u >= sample_us;
+  rate_samples_.emplace_back(now_us, channel_stats.bytes_sent);
+  backlog_samples_.push_back(blocked);
   const std::size_t keep = config_.rate_window_samples < 2u ? 2u : config_.rate_window_samples;
   while (rate_samples_.size() > keep) {
     rate_samples_.pop_front();
+  }
+  while (backlog_samples_.size() > keep) {
+    backlog_samples_.pop_front();
   }
   if (rate_samples_.size() < keep) {
     return;  // 窗口还没攒满：继续用探测值，别拿两个样本当结论
@@ -163,7 +178,34 @@ void SendQueue::UpdateRateEstimate(std::uint64_t now_us) {
   if (span_us == 0) {
     return;
   }
-  rate_bytes_per_second_ = bytes * 1000000ull / span_us;
+  const std::uint64_t candidate = bytes * 1000000ull / span_us;
+  const std::uint64_t budget_ms =
+      config_.channel_queue_budget_ms == 0 ? 1u : config_.channel_queue_budget_ms;
+  const std::uint64_t probe_rate =
+      static_cast<std::uint64_t>(config_.channel_queue_min_bytes) * 1000ull / budget_ms;
+  const std::uint64_t effective =
+      rate_bytes_per_second_ != 0 ? rate_bytes_per_second_ : probe_rate;
+  std::size_t blocked_samples = 0;
+  for (const bool sample : backlog_samples_) {
+    if (sample) {
+      ++blocked_samples;
+    }
+  }
+  // 窗口里过半样本在背压 = 链路真的窄：窗口字节数就是链路吞吐，按实测值更新（可升可降）。
+  // 24 KB/s 限速链路上窗口里混进内核缓冲的一次性突发时，单窗口 candidate 会偏高；
+  // 下一个仍背压的窗口会把它拉回真实速率。
+  if (blocked_samples * 2u >= backlog_samples_.size()) {
+    if (candidate > 0) {
+      rate_bytes_per_second_ = candidate;
+    }
+    return;
+  }
+  // 没有背压时才允许向上收敛（静止桌面内容码率低不会触发；大帧在快链路上瞬间发完
+  // 时 candidate 会高于探测值，直接采纳，否则大帧被 1KB 预算钉成每拍一片 1200B，
+  // 303KB 的瞬变 P 帧要 2.5s 才发完 → 反馈门判 400ms 积压）。
+  if (blocked_samples == 0 && candidate > effective) {
+    rate_bytes_per_second_ = candidate;
+  }
 }
 
 bool SendQueue::ChannelBackedUp() const {

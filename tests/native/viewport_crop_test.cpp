@@ -152,15 +152,36 @@ TEST(viewport_crop_is_deterministic) {
   CHECK(reason_a == reason_b);
 }
 
-// 放大态落进整帧分支（几何退化）时**不许**按可视区像素数压低整帧：用户正盯着细节看，
-// 压成可视区像素数等于把 2x 上采样变成 4.8x —— 比改之前还糊。
-TEST(viewport_crop_zoomed_in_degenerate_keeps_source_width) {
+// 放大态整帧同样受带宽上限约束（NYCD-506）：主控端从 NYCD-312 起永远上报整块桌面
+// （rect=0,0,1,1），放大看细节在宿主这里走的就是整帧分支；此时 out_width_cap 是自适应
+// 目标宽度（整块桌面在该密度下的上限），不是可视区像素数。旧实现在 client_scale > 1
+// 时把上限清零，导致自适应降分辨率（1920→1580/1280/960）永远不落地，编码器停在
+// 1920×1080、码率地板按 1580 档算成 1700 kbps → 大帧被预算拒发 1 秒（video_stall）。
+TEST(viewport_crop_zoomed_in_full_frame_respects_bandwidth_cap) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(CropRequest{3840, 2160, Rect(0.0, 0.0, 0.0, 0.0), 800, 2.4, 800}, &plan, &reason));
+  // 现场那一组：1920×1080、放大 1.26x、整帧上报、自适应目标宽度 1580。
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 1580, 1.26, 1580},
+                            &plan, &reason));
   CHECK(!plan.cropped);
-  CHECK_EQ(plan.out_width, 3840u);
+  CHECK_EQ(plan.source_width, 1920u);
+  CHECK_EQ(plan.out_width, 1580u);
+  CHECK_EQ(plan.out_height, 888u);  // round(1080 * 1580 / 1920) = 888.75 → 偶数对齐 888
+  CHECK(reason == ViewportReason::Bandwidth);
+
+  // 几何退化（rect 为 0）仍报 Geometry，但带宽上限照样生效（不再因放大而无视）。
+  CHECK(ComputeViewportCrop(CropRequest{3840, 2160, Rect(0.0, 0.0, 0.0, 0.0), 1920, 2.4, 1920},
+                            &plan, &reason));
+  CHECK(!plan.cropped);
+  CHECK_EQ(plan.out_width, 1920u);
   CHECK(reason == ViewportReason::Geometry);
+
+  // 上限不小于源宽：不缩放、reason=Normal（不许放大）。
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 1920, 2.4, 1920},
+                            &plan, &reason));
+  CHECK_EQ(plan.out_width, 1920u);
+  CHECK_EQ(plan.out_height, 1080u);
+  CHECK(reason == ViewportReason::Normal);
 
   // 缩小态（<=1）仍然按上限压：那时整块桌面都在可视区里，多发是纯浪费。
   CHECK(ComputeViewportCrop(CropRequest{3840, 2160, Rect(0.0, 0.0, 1.0, 1.0), 800, 0.5, 800}, &plan, &reason));

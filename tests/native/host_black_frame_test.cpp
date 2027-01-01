@@ -294,3 +294,23 @@ TEST(host_black_frame_scaler_output_is_judged_before_encode) {
   CHECK(HasLine(run.log, "video_scale disabled=1"));
   CHECK(Field(LastLine(run.log, "video_tx "), "frames") >= static_cast<std::uint64_t>(1));
 }
+
+// 源帧本身就是全黑时，缩放器没有把画面变黑（NYCD-506）：GDI 实测桌面瞬黑 0.5s 触发
+// capture_scale_black 并永久停用缩放（编码器退回 1920×1080，自适应宽度上限失效）。
+// 判据：缩放确实在跑（video_scale 行），源黑照旧进 capture_black 账，但不得归罪缩放器。
+TEST(host_black_frame_black_source_does_not_disable_scaler) {
+  constexpr std::uint32_t kRunMs = 1200;
+  nycdesk::test::SetRecordingScalerResamples(true);
+  const Run run = RunHostFrames(/*black_frames=*/0xFFFFFFFFu, kRunMs,
+                                nycdesk::test::UniformFrameKind::kBlack, {}, /*max_width=*/32);
+  nycdesk::test::SetRecordingScalerResamples(false);
+  PrintEvidence(run);
+  CHECK(SessionWasReal(run));
+  if (!SessionWasReal(run)) {
+    return;
+  }
+  CHECK(HasLine(run.log, "video_scale src=64x64"));
+  CHECK(Field(LastLine(run.log, "capture_black frames="), "frames") > 0);
+  CHECK(!HasLine(run.log, "capture_scale_black"));
+  CHECK(!HasLine(run.log, "video_scale disabled=1"));
+}

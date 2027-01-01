@@ -29,6 +29,7 @@
 #include <mmsystem.h>
 
 #include "d3d_scale.hpp"
+#include "precise_sleep.hpp"
 #include "win_probe_hooks.hpp"
 
 namespace nycdesk {
@@ -605,7 +606,7 @@ Status WgcCapture::Acquire(FrameBuffer* out) {
         TraceCaptureFrame(backend_name(), "timeout", NowMicros() - entered_us, 0);
         return Status::Timeout;
       }
-      ::Sleep(1);
+      PreciseSleepMs(1);
     }
 
     // 池里还有更新的帧就换上来：TryGetNextFrame 给的是**池里最旧**的那一帧。上层按 max_fps

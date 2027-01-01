@@ -174,6 +174,9 @@ class SendQueue final : public MessageSink {
   std::uint64_t rate_bytes_per_second_{0};
   // (采样时刻, 通道已交出字节数) 的滑动窗口，见 UpdateRateEstimate。
   std::deque<std::pair<std::uint64_t, std::uint64_t>> rate_samples_;
+  // 每个速率样本是否处于背压（缓冲非空或写 socket 被阻塞）；窗口里过半背压才向下修正。
+  std::deque<bool> backlog_samples_;
+  std::uint64_t last_tx_blocked_us_{0};
   mutable SendQueueStats stats_;
 };
 

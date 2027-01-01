@@ -175,6 +175,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/audio_session.cpp
   ${NYCDESK_COMMON_DIR}/src/media/audio_synthetic.cpp
   ${NYCDESK_COMMON_DIR}/src/media/audio_pcm_ring.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/async_encoder.cpp
   ${NYCDESK_COMMON_DIR}/src/media/audio_encoder.cpp
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
@@ -307,6 +308,7 @@ add_library(nycdesk_win_media STATIC
   # media/frame_scale.cpp。分离的理由见 interfaces.hpp 的 FrameScaler 头注释。
   frame_scaler_gdi.cpp
   capture_gdi.cpp
+  precise_sleep.cpp
   # 系统光标读取：GDI/DXGI 两条路径共用的「把光标读成 CursorShape」（合成在 common）。
   capture_cursor.cpp
   input_win.cpp

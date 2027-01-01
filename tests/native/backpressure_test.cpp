@@ -15,6 +15,8 @@
 namespace {
 
 using nycdesk::media::kVideoBacklogBudgetMs;
+using nycdesk::session::BacklogRateKbps;
+using nycdesk::session::InflightFrameTracker;
 using nycdesk::session::InflightKeyframeTracker;
 using nycdesk::session::VideoBacklogBytes;
 using nycdesk::session::VideoBacklogLimit;
@@ -36,6 +38,15 @@ TEST(backpressure_backlog_limit_and_ms_share_one_unit) {
   CHECK_EQ(VideoBacklogMs(1000000u, 0u), 0u);
 }
 
+TEST(backpressure_backlog_rate_is_target_floor) {
+  // 内容码率低（静止桌面 323 kbps）时不能拿它当积压折算速率：250ms 预算会小于一帧。
+  // 目标码率是下限；实收高于目标（链路真的更快）时才采用实收。
+  CHECK_EQ(BacklogRateKbps(0u, 4000u), 4000u);
+  CHECK_EQ(BacklogRateKbps(323u, 4000u), 4000u);
+  CHECK_EQ(BacklogRateKbps(323u, 1700u), 1700u);
+  CHECK_EQ(BacklogRateKbps(6000u, 4000u), 6000u);
+}
+
 TEST(backpressure_inflight_keyframe_subtracts_only_unsent_bytes) {
   InflightKeyframeTracker tracker;
   CHECK_EQ(tracker.InflightBytes(1000u), static_cast<std::size_t>(0u));
@@ -52,6 +63,25 @@ TEST(backpressure_inflight_keyframe_subtracts_only_unsent_bytes) {
   CHECK_EQ(tracker.InflightBytes(50000u), static_cast<std::size_t>(200000u));
   tracker.Reset();
   CHECK_EQ(tracker.InflightBytes(50000u), static_cast<std::size_t>(0u));
+}
+
+TEST(backpressure_inflight_frame_tracks_head_not_newest) {
+  InflightFrameTracker tracker;
+  tracker.Enqueue(3000u);  // 队头大帧（瞬变 P 帧）
+  tracker.Enqueue(1200u);  // 后面压着小帧
+  CHECK_EQ(tracker.InflightBytes(0u), static_cast<std::size_t>(3000u));
+  // 队头发了 1000B：还在途 2000B；积压只算后面那 1200B，不是把大帧算成积压。
+  CHECK_EQ(tracker.InflightBytes(1000u), static_cast<std::size_t>(2000u));
+  // 队头发完：队头换成第二颗，积压归零。
+  CHECK_EQ(tracker.InflightBytes(3000u), static_cast<std::size_t>(1200u));
+  CHECK_EQ(tracker.InflightBytes(4200u), static_cast<std::size_t>(0u));
+  // 连续两颗大帧：第一颗发完前第二颗不算队头；全发完归零。
+  tracker.Enqueue(2000u);
+  tracker.Enqueue(1000u);
+  CHECK_EQ(tracker.InflightBytes(4200u), static_cast<std::size_t>(2000u));
+  CHECK_EQ(tracker.InflightBytes(5200u), static_cast<std::size_t>(1000u));
+  tracker.Reset();
+  CHECK_EQ(tracker.InflightBytes(9000u), static_cast<std::size_t>(0u));
 }
 
 TEST(backpressure_backlog_bytes_excludes_inflight_keyframe) {

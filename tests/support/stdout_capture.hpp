@@ -44,6 +44,7 @@ inline int OpenTruncated(const char* path) {
 }
 inline int CloseFd(int fd) { return ::_close(fd); }
 inline int StdoutFd() { return ::_fileno(stdout); }
+inline int StderrFd() { return ::_fileno(stderr); }
 inline long ProcessId() { return static_cast<long>(::_getpid()); }
 #else
 inline int DuplicateFd(int fd) { return ::dup(fd); }
@@ -53,6 +54,7 @@ inline int OpenTruncated(const char* path) {
 }
 inline int CloseFd(int fd) { return ::close(fd); }
 inline int StdoutFd() { return ::fileno(stdout); }
+inline int StderrFd() { return ::fileno(stderr); }
 inline long ProcessId() { return static_cast<long>(::getpid()); }
 #endif
 
@@ -60,14 +62,22 @@ inline long ProcessId() { return static_cast<long>(::getpid()); }
 
 class StdoutCapture {
  public:
-  explicit StdoutCapture(std::string path) : path_(std::move(path)) {
+  explicit StdoutCapture(std::string path, bool capture_stderr = false)
+      : path_(std::move(path)) {
     std::fflush(stdout);
     saved_ = detail::DuplicateFd(detail::StdoutFd());
+    if (capture_stderr) {
+      std::fflush(stderr);
+      saved_err_ = detail::DuplicateFd(detail::StderrFd());
+    }
     const int fd = detail::OpenTruncated(path_.c_str());
-    if (saved_ < 0 || fd < 0) {
+    if (saved_ < 0 || fd < 0 || (capture_stderr && saved_err_ < 0)) {
       return;
     }
     (void)detail::DuplicateTo(fd, detail::StdoutFd());
+    if (capture_stderr) {
+      (void)detail::DuplicateTo(fd, detail::StderrFd());
+    }
     detail::CloseFd(fd);
     active_ = true;
   }
@@ -80,9 +90,15 @@ class StdoutCapture {
       return;
     }
     std::fflush(stdout);
+    std::fflush(stderr);
     (void)detail::DuplicateTo(saved_, detail::StdoutFd());
     detail::CloseFd(saved_);
     saved_ = -1;
+    if (saved_err_ >= 0) {
+      (void)detail::DuplicateTo(saved_err_, detail::StderrFd());
+      detail::CloseFd(saved_err_);
+      saved_err_ = -1;
+    }
     active_ = false;
   }
 
@@ -98,6 +114,7 @@ class StdoutCapture {
  private:
   std::string path_;
   int saved_{-1};
+  int saved_err_{-1};
   bool active_{false};
 };
 
