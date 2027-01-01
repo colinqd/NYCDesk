@@ -822,6 +822,26 @@ class MainActivity : Activity() {
     internal var lastPresentedPtsUs: Long = -1L
 
     /**
+     * 光标等上屏帧 pts 的 50ms 兜底（见 [CursorChannel.ptsWaitRemainingMs]）。
+     * 由 [scheduleCursorWaitTimeout] 在主线程 postDelayed；到期用同一 presented 水位复查
+     * （[CursorChannel.onFramePresented] 无参）把最新 pending 画出来，低帧率下光标不再被
+     * 整段帧间隔压住（取舍：指针最多领先当前画面 50ms）。
+     */
+    internal val cursorTimeoutRunnable: Runnable = object : Runnable {
+        override fun run() {
+            val remaining = cursorChannel.ptsWaitRemainingMs
+            if (remaining != null && remaining > 0L) {
+                // Handler 与 nanoTime 毫秒取整可能差 1ms：没到期就按剩余时间再排一次。
+                viewportHandler.postDelayed(this, remaining + 1L)
+                return
+            }
+            if (cursorChannel.onFramePresented() && isCursorOverlayInitialized()) {
+                cursorOverlay.show(cursorChannel.placement())
+            }
+        }
+    }
+
+    /**
      * 被控端的「视频几何版本」（最近一条 cursor 的 transform_version）。
      *
      * 它由被控端在解码尺寸/缩放/换屏/DPI 变化时 +1，客户端用它丢弃旧几何下算出来的坐标。

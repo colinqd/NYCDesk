@@ -1,6 +1,8 @@
 package com.nycdesk.app
 
+import com.nycdesk.app.input.TouchGestureTracker
 import com.nycdesk.app.support.MainActivitySource
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,5 +117,42 @@ class DirectModeWiringTest {
             direct.contains("onKey = { key -> if (key.toggle) toggleModifierKey(key) else sendSpecialKey(key) }"),
         )
         assertTrue("切回缓冲的入口必须保留", direct.contains("onSwitchBack = {"))
+    }
+
+    @Test
+    fun `触摸板起手阈值按8dp传入且光标50ms兜底已接线`() {
+        val pad = MainActivitySource.textOf("view/InputPadView.kt")
+        assertTrue(
+            "InputPadView 必须按 density 传入 8dp 起手阈值（42px→28px @560dpi）",
+            pad.contains("moveStartSlopPx = TouchGestureTracker.DEFAULT_MOVE_START_SLOP_DP * density"),
+        )
+        assertEquals("起手阈值常量固定 8dp", 8f, TouchGestureTracker.DEFAULT_MOVE_START_SLOP_DP, 0f)
+
+        val video = MainActivitySource.textOf("MainActivityVideo.kt")
+        val onCursor = MainActivitySource.sectionIn(video, "sess.onCursor = {", "sess.onCursorShape = {")
+        assertTrue("每条 cursor 之后都要排 50ms 兜底", onCursor.contains("scheduleCursorWaitTimeout()"))
+        assertTrue(
+            "兜底必须按剩余等待时间 postDelayed 同一个 runnable（不重置 50ms 起点）",
+            video.contains("cursorChannel.ptsWaitRemainingMs") &&
+                video.contains("viewportHandler.postDelayed(cursorTimeoutRunnable, remaining + 1L)"),
+        )
+        val onPresented = MainActivitySource.sectionIn(video, "onPresented = {", "withParameterSets(sets)")
+        assertTrue(
+            "首帧上屏起算等待后必须补排 50ms 兜底（NYCD-510 M3）",
+            onPresented.contains("scheduleCursorWaitTimeout()"),
+        )
+        val main = MainActivitySource.textOf("MainActivity.kt")
+        assertTrue(
+            "兜底 runnable 必须用同一 presented 水位复查（onFramePresented 无参）并重绘光标层",
+            main.contains("cursorChannel.ptsWaitRemainingMs") &&
+                main.contains("cursorChannel.onFramePresented()") &&
+                main.contains("cursorOverlay.show(cursorChannel.placement())"),
+        )
+        val channel = MainActivitySource.textOf("net/CursorChannel.kt")
+        assertTrue(
+            "onFramePresented 必须用可空参数并在锁内赋值（默认实参在锁外读 presented 会被并发写回旧水位，NYCD-510 M2）",
+            channel.contains("fun onFramePresented(ptsUs: Long? = null)") &&
+                channel.contains("if (ptsUs != null) presented = ptsUs"),
+        )
     }
 }
