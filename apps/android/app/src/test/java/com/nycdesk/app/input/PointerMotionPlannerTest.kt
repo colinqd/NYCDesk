@@ -120,6 +120,75 @@ class PointerMotionPlannerTest {
         }
     }
 
+    // ---------- 触摸板增益：按桌面物理宽换算，不随宿主降分辨率/裁剪漂移 ----------
+
+    @Test
+    fun `触摸板增益_1920桌面显示在1216内容宽_半屏比例换算`() {
+        val gain = PointerMotionPlanner.gainFor(desktopWidthPx = 1920.0, visibleDesktopWidthPx = 1216.0)
+        // 1920 / 1216 × 0.5 = 0.78947…：手指扫过 1216px 画面，光标走过 960 桌面像素（半屏）。
+        assertEquals(1920.0 / 1216.0 * 0.5, gain, 1e-9)
+    }
+
+    @Test
+    fun `触摸板增益_宿主降分辨率到1216帧时仍按1920桌面宽算`() {
+        // 旧实现拿帧宽算：帧 1216 / 内容 1216 × 0.5 = 0.5。桌面宽恒 1920，增益必须仍是 0.789。
+        val oldFrameWidthGain = PointerMotionPlanner.gainFor(1216.0, 1216.0)
+        val gain = PointerMotionPlanner.gainFor(1920.0, 1216.0)
+        assertEquals("按帧宽算会掉到 0.5（复现旧口径）", 0.5, oldFrameWidthGain, 1e-9)
+        assertEquals("按桌面宽算保持 0.789", 1920.0 / 1216.0 * 0.5, gain, 1e-9)
+        assertTrue("降档不能把灵敏度压低", gain > oldFrameWidthGain + 0.2)
+    }
+
+    @Test
+    fun `触摸板增益_裁剪帧按整块桌面在输入面里的宽换算`() {
+        // 桌面 1920、这一帧只覆盖 50% 桌面（960 桌面像素）并显示在 608px 宽的内容里：
+        // 整块桌面在输入面里占 608 / 0.5 = 1216px → 增益与整帧完全一致。
+        val visibleDesktopWidth = 608.0 / 0.5
+        val gain = PointerMotionPlanner.gainFor(1920.0, visibleDesktopWidth)
+        assertEquals(1920.0 / 1216.0 * 0.5, gain, 1e-9)
+    }
+
+    @Test
+    fun `触摸板增益_放大后同距离手指走更少远端像素`() {
+        val base = PointerMotionPlanner.gainFor(1920.0, 1216.0)
+        val zoomed = PointerMotionPlanner.gainFor(1920.0, 1216.0 * 2.0)
+        assertEquals("2x 放大后增益必须减半（放大即减速）", base / 2.0, zoomed, 1e-9)
+    }
+
+    @Test
+    fun `触摸板增益_几何未知或非法时退回默认增益`() {
+        for ((desktop, visible) in listOf(
+            0.0 to 1216.0,
+            1920.0 to 0.0,
+            -1.0 to 1216.0,
+            Double.NaN to 1216.0,
+            1920.0 to Double.POSITIVE_INFINITY,
+        )) {
+            assertEquals(
+                "desktop=$desktop visible=$visible 必须退回 DEFAULT_GAIN",
+                PointerMotionPlanner.DEFAULT_GAIN,
+                PointerMotionPlanner.gainFor(desktop, visible),
+                0.0,
+            )
+        }
+    }
+
+    @Test
+    fun `触摸板增益_夹在上下限内`() {
+        assertEquals(
+            "极小可见宽不能把增益抬过上限",
+            PointerMotionPlanner.MAX_GAIN,
+            PointerMotionPlanner.gainFor(100000.0, 1.0),
+            0.0,
+        )
+        assertEquals(
+            "极大可见宽不能把增益压到下限以下",
+            PointerMotionPlanner.MIN_GAIN,
+            PointerMotionPlanner.gainFor(10.0, 100000.0),
+            0.0,
+        )
+    }
+
     // 单指该驱动光标还是平移视口，不再是一个独立的策略对象：**单指永远是光标**，
     // 平移视口并入双指手势，判定表在 TouchGestureTrackerTest 里按手指数 × 缩放态钉住
     // （`singleFinger_whenZoomed_stillDrivesCursor` / `twoFingerDrag_whenZoomed_pansViewport…`）。

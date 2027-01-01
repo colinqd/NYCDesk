@@ -1,7 +1,7 @@
 // MP4 / H.264 录像测试夹具：真实 x264 参数集、Annex-B 造帧、独立的小盒子解析器。
 //
-// 为什么放 tests/support：mp4_muxer_test 与 h264_recorder_test 都要同一组 SPS/PPS 与回读
-// 盒子链的解析器；各贴一份会吃 dup 额度，也会让两处口径慢慢漂移。
+// 为什么放 tests/support：mp4_muxer_test / h264_recorder_test / client_recording_test 都要同一组
+// SPS/PPS、回读盒子链的解析器与标准帧组；各贴一份会吃 dup 额度，也会让几处口径慢慢漂移。
 
 #ifndef NYCDESK_TESTS_SUPPORT_MP4_FIXTURE_HPP_
 #define NYCDESK_TESTS_SUPPORT_MP4_FIXTURE_HPP_
@@ -13,8 +13,15 @@
 #include <string>
 #include <vector>
 
+#include "nycdesk/common/endian.hpp"
+#include "nycdesk/media/h264_recorder.hpp"
+#include "poll_until.hpp"
+
 namespace nycdesk_test {
 namespace mp4 {
+
+using nycdesk::ReadBe32;
+using nycdesk::ReadBe64;
 
 // 真实 x264 baseline 参数集（ffmpeg 8.1.1 生成）：320x240、640x480、1920x1080（带裁剪）。
 inline constexpr char kSps320Hex[] = "6742c00dd90141fb0110000003001000000303c0f142a480";
@@ -81,14 +88,34 @@ inline std::vector<std::uint8_t> MakeDeltaAu(std::uint8_t seed,
   return au;
 }
 
-inline std::uint32_t Be32(const std::uint8_t* data) {
-  return (static_cast<std::uint32_t>(data[0]) << 24) |
-         (static_cast<std::uint32_t>(data[1]) << 16) |
-         (static_cast<std::uint32_t>(data[2]) << 8) | static_cast<std::uint32_t>(data[3]);
+// 320x240 的 IDR 访问单元（带 SPS/PPS）；只验关键帧的用例不必再各自声明 sps/pps。
+inline std::vector<std::uint8_t> Keyframe320(std::uint8_t seed,
+                                             bool three_byte_start_code = false) {
+  return MakeKeyframeAu(Sps320(), Pps(), seed, three_byte_start_code);
 }
 
-inline std::uint64_t Be64(const std::uint8_t* data) {
-  return (static_cast<std::uint64_t>(Be32(data)) << 32) | Be32(data + 4);
+// 标准三段录像帧组：IDR + 两帧 P 片。
+struct RecordingFrames {
+  std::vector<std::uint8_t> key;
+  std::vector<std::uint8_t> delta1;
+  std::vector<std::uint8_t> delta2;
+};
+
+inline RecordingFrames MakeRecordingFrames(std::uint8_t key_seed, std::uint8_t delta1_seed,
+                                           std::uint8_t delta2_seed) {
+  RecordingFrames frames;
+  frames.key = Keyframe320(key_seed);
+  frames.delta1 = MakeDeltaAu(delta1_seed);
+  frames.delta2 = MakeDeltaAu(delta2_seed);
+  return frames;
+}
+
+// 等录像器状态到位（h264_recorder_test / client_recording_test 共用的轮询口径）。
+inline bool WaitRecorderState(const nycdesk::media::H264Recorder& recorder,
+                              nycdesk::media::RecordingState wanted,
+                              std::uint32_t timeout_ms = 3000) {
+  return nycdesk::test::WaitUntil(
+      [&recorder, wanted]() { return recorder.Snapshot().state == wanted; }, timeout_ms);
 }
 
 struct Box {
@@ -103,13 +130,13 @@ inline std::vector<Box> ReadBoxes(const std::vector<std::uint8_t>& data, std::si
   std::vector<Box> boxes;
   std::size_t cursor = begin;
   while (cursor + 8 <= end) {
-    std::uint64_t size = Be32(data.data() + cursor);
+    std::uint64_t size = ReadBe32(data.data() + cursor);
     std::size_t header = 8;
     if (size == 1) {
       if (cursor + 16 > end) {
         break;
       }
-      size = Be64(data.data() + cursor + 8);
+      size = ReadBe64(data.data() + cursor + 8);
       header = 16;
     } else if (size == 0) {
       size = end - cursor;

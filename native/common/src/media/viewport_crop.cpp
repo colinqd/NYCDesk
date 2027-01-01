@@ -29,12 +29,14 @@ std::uint32_t ClampDimension(std::uint32_t value, std::uint32_t limit) {
 
 // 整帧（不裁剪）的输出尺寸：只按带宽上限等比缩小，不放大。
 //
-// 上限只在**缩小态**（client_scale <= 1）生效：那时整块桌面都塞在可视区里，按可视区的
-// 像素数发就够了，多发纯属浪费带宽。放大态（>1）落进整帧分支只可能是几何退化 —— 用户
-// 正盯着细节看，这时把整帧压到可视区像素数等于让文字从 2x 上采样变成 4.8x 上采样，
-// 比改之前还糊。宁可多发像素（带宽由自适应管），也不要在放大时替用户降清晰度。
+// 上限在所有缩放态都生效（NYCD-506）：主控端从 NYCD-312 起永远上报整块桌面
+// （rect=0,0,1,1），所以「放大看细节」走的也是这个整帧分支；此时 out_width_cap 是
+// 自适应目标宽度（整块桌面在该像素密度下的上限），不是可视区像素数。旧实现在
+// client_scale > 1 时把上限清零，结果自适应 step=resolution 全部不落地 —— 现场
+// 编码器停在 1920×1080，码率地板却按 1580 档算成 1700 kbps，200–300 KB 的大帧
+// 被预算拒发 1 秒（video_stall silent_ms≈1000、fps 掉到 0.6–10）。
 void FillFullFrame(std::uint32_t src_width, std::uint32_t src_height, std::uint32_t out_width_cap,
-                   double client_scale, CropPlan* plan, protocol::ViewportReason* reason) {
+                   CropPlan* plan, protocol::ViewportReason* reason) {
   plan->source_x = 0;
   plan->source_y = 0;
   plan->source_width = src_width;
@@ -42,9 +44,6 @@ void FillFullFrame(std::uint32_t src_width, std::uint32_t src_height, std::uint3
   plan->cropped = false;
   std::uint32_t out_width = EvenFloor(src_width);
   *reason = protocol::ViewportReason::Normal;
-  if (client_scale > 1.0) {
-    out_width_cap = 0;
-  }
   if (out_width_cap > 0 && EvenFloor(out_width_cap) < out_width) {
     out_width = EvenFloor(out_width_cap);
     *reason = protocol::ViewportReason::Bandwidth;
@@ -83,7 +82,7 @@ bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
   // 缩放倍数 < 1（或没报）= 用户在看全局：整帧降分辨率，不裁剪。这是改之前的行为，
   // 必须逐字节保留 —— 缩小状态下裁剪只会把画面裁掉一块，用户看不到自己点的东西。
   if (!(client_scale >= 1.0)) {
-    FillFullFrame(src_width, src_height, out_width_cap, client_scale, plan, reason);
+    FillFullFrame(src_width, src_height, out_width_cap, plan, reason);
     return true;
   }
 
@@ -94,7 +93,7 @@ bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
 
   // 退化：宽度或高度为 0（协议里 0 不是合法的可视区，只是"没量到"）、或起点已经越界。
   if (want_w == 0 || want_h == 0 || want_x >= src_width || want_y >= src_height) {
-    FillFullFrame(src_width, src_height, out_width_cap, client_scale, plan, reason);
+    FillFullFrame(src_width, src_height, out_width_cap, plan, reason);
     *reason = protocol::ViewportReason::Geometry;
     return true;
   }
@@ -102,7 +101,7 @@ bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
   std::uint32_t width = EvenFloor(want_w);
   std::uint32_t height = EvenFloor(want_h);
   if (width < kMinScaleDimension || height < kMinScaleDimension) {
-    FillFullFrame(src_width, src_height, out_width_cap, client_scale, plan, reason);
+    FillFullFrame(src_width, src_height, out_width_cap, plan, reason);
     *reason = protocol::ViewportReason::Geometry;
     return true;
   }
@@ -119,7 +118,7 @@ bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
   // 可视区几乎就是整帧（允许 1 像素的偶数对齐误差）：裁与不裁是同一块，按不裁处理，
   // 免得 1:1 判定在"整帧"与"整帧少一列"之间来回抖。
   if (x == 0 && y == 0 && width + 1 >= src_width && height + 1 >= src_height) {
-    FillFullFrame(src_width, src_height, out_width_cap, client_scale, plan, reason);
+    FillFullFrame(src_width, src_height, out_width_cap, plan, reason);
     return true;
   }
 

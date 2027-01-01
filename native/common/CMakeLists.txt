@@ -126,6 +126,8 @@ add_library(nycdesk_common STATIC
   src/media/audio_synthetic.cpp
   # 采集侧的 PCM 环形缓冲（引擎线程 push、主循环 take）与 AAC 攒帧/ASC 解析：
   # 这两件与操作系统无关，所以在 common 而不在平台层（平台层只调 OS API）。
+  # 异步视频编码包装（NYCD-506 P1）：编码线程与宿主会话循环解耦。
+  src/media/async_encoder.cpp
   src/media/audio_pcm_ring.cpp
   src/media/audio_encoder.cpp
   # 合成摄像头：没有镜头的机器也能跑第二路流的端到端验证（宿主 --camera-synthetic 显式选择）。

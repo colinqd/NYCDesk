@@ -11,8 +11,10 @@
 //   3. **TCP_NODELAY 必开**：交互类流量（键鼠事件）默认会被 Nagle 攒包 40ms，
 //      体感就是"鼠标一顿一顿"。实时远控里这条不是优化项，是功能项。
 //   4. **非阻塞 + select 超时**：Recv 的 "Timeout 是正常空轮询" 语义要求不能阻塞；
-//      Accept 也必须能在超时后返回 Timeout（否则薄壳无法响应 Ctrl+C）。除建连那一段
-//      （必须非阻塞才能带超时）之外，Winsock 套接字保持阻塞模式，由 select 先等后调。
+//      Accept 也必须能在超时后返回 Timeout（否则薄壳无法响应 Ctrl+C）；SendSome 的
+//      「只写这一拍能写的部分、写不下立刻返回」同样要求 socket 非阻塞（NYCD-511 L1：
+//      阻塞 socket 会把 SendSome 变成整段阻塞写，tx_buf 恒空、慢链路背压判据失效）。
+//      因此 TCP 套接字（含 accept 出来的连接）全程保持 FIONBIO=1，由 select 先等后调。
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -127,9 +129,7 @@ Status ConnectTcp(const char* host, std::uint16_t port, std::uint32_t timeout_ms
       return Status::IoError;
     }
   }
-  // 建连结束回到阻塞模式：Send/Recv 都由 select 先等到就绪，见文件头第 4 点。
-  u_long blocking = 0;
-  ::ioctlsocket(handle, FIONBIO, &blocking);
+  // 保持非阻塞：Send/Recv/SendSome 的等待都由 select 先做，见文件头第 4 点。
   *out = static_cast<NetHandle>(handle);
   return Status::Ok;
 }
@@ -142,6 +142,10 @@ NetHandle AcceptRaw(NetHandle listener) {
 
 Status PrepareAccepted(NetHandle client) {
   SetOption(static_cast<SOCKET>(client), IPPROTO_TCP, TCP_NODELAY, 1);
+  u_long nonblocking = 1;
+  if (::ioctlsocket(static_cast<SOCKET>(client), FIONBIO, &nonblocking) != 0) {
+    return Status::IoError;
+  }
   return Status::Ok;
 }
 

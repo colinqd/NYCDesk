@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 
 namespace nycdesk {
 namespace session {
@@ -61,10 +62,90 @@ class InflightKeyframeTracker {
   bool active_{false};
 };
 
+/**
+ * 在途**队头**帧的字节数（NYCD-506）：关键帧与 P 帧都按 FIFO 精确跟踪。
+ *
+ * 为什么不能只看「最新一帧」或只扣关键帧：GDI 回退下，桌面瞬变会让编码器吐出一颗 200-300 KB
+ * 的 P 帧（软件 MFT 在不可压内容上不执行码控）。它排在队头慢慢发时，后面新入队的小 P 帧会
+ * 让 last_frame_bytes 变小，旧公式改扣小帧、把队头大帧算成 200+ ms 积压 → 反馈门判拥塞 →
+ * 自适应把码率按到 1700 → 预算 cap 1955 kbps 装不下后续大帧 → 连续拒发 → fps 0.6-10。
+ *
+ * 口径：每次成功入队记录这颗帧在线性字节流里的总大小（含分片头，必须与 SendQueue 的
+ * video.bytes_sent 同单位）；用累计 bytes_sent 的增量依次扣掉队头，返回队头还剩多少。
+ * 队头之后压着的帧才是积压；队头本身是「必须整颗送达的突发」，由调用方用
+ * VideoBacklogBytes(queued, InflightBytes(...)) 扣掉。
+ */
+class InflightFrameTracker {
+ public:
+  void Enqueue(std::size_t wire_bytes) noexcept {
+    if (wire_bytes > 0) {
+      frames_.push_back(wire_bytes);
+    }
+  }
+  std::size_t InflightBytes(std::uint64_t bytes_sent_now) noexcept {
+    if (!primed_) {
+      primed_ = true;
+      last_sent_ = bytes_sent_now;
+    }
+    std::uint64_t delta = bytes_sent_now >= last_sent_ ? bytes_sent_now - last_sent_ : 0;
+    last_sent_ = bytes_sent_now;
+    while (delta > 0 && !frames_.empty()) {
+      const std::size_t head = frames_.front();
+      if (delta >= head) {
+        delta -= head;
+        frames_.pop_front();
+      } else {
+        frames_.front() = head - static_cast<std::size_t>(delta);
+        delta = 0;
+      }
+    }
+    return frames_.empty() ? 0 : frames_.front();
+  }
+  void Reset() noexcept {
+    frames_.clear();
+    last_sent_ = 0;
+    primed_ = false;
+  }
+
+ private:
+  std::deque<std::size_t> frames_;
+  std::uint64_t last_sent_{0};
+  bool primed_{false};
+};
+
 /** 扣掉在途关键帧之后的积压字节数（下溢夹到 0）。 */
 inline std::size_t VideoBacklogBytes(std::size_t queued_bytes,
                                      std::size_t inflight_keyframe_bytes) noexcept {
   return queued_bytes > inflight_keyframe_bytes ? queued_bytes - inflight_keyframe_bytes : 0;
+}
+
+/**
+ * 积压折算用的速率：无发送侧背压时以目标码率为下限；有背压时用实测链路速率（NYCD-506）。
+ *
+ * 为什么不能只用实收速率：它是**内容码率**。桌面静止/内容便宜时内容码率会塌到几百 kbps
+ * （现场 323 kbps），250ms 预算因此只剩 10 KB —— 小于一颗关键帧/一帧 P 帧，于是积压判据
+ * 把「一帧在飞」当成拥塞证据，自适应一路降档并逼出新的 IDR，形成「降档 → IDR → 积压 →
+ * 再降档」的螺旋；同时 stale 丢帧把内容码率压得更低。内容便宜、发送侧没有背压时，目标
+ * 码率才是我们打算发出去的速率：目标 4000 时 250ms 是 125 KB，目标 1700 时是 53 KB。
+ *
+ * 但发送侧已经背压（Channel 缓冲顶满 / SendQueue deferred_for_backpressure 增长）时，
+ * 内容便宜不再是原因：链路容量就是实测值。继续拿目标 4000 当下限会把 24 KB/s（192 kbps）
+ * 链路上的 250ms 预算从 6 KB 放大到 125 KB（5.2 秒），VideoBacklogMs 少报 9-21 倍
+ * （NYCD-511 M2）。此时优先用主控端实收速率，没有反馈时退回 SendQueue 自己的实测速率；
+ * 两者都没有才回落到目标下限（未知速率宁可不丢帧）。
+ */
+inline std::uint32_t BacklogRateKbps(std::uint32_t feedback_link_kbps,
+                                     std::uint32_t target_kbps,
+                                     bool send_backpressured,
+                                     std::uint32_t send_link_kbps) noexcept {
+  if (send_backpressured) {
+    const std::uint32_t measured =
+        feedback_link_kbps != 0 ? feedback_link_kbps : send_link_kbps;
+    if (measured != 0) {
+      return measured;
+    }
+  }
+  return feedback_link_kbps > target_kbps ? feedback_link_kbps : target_kbps;
 }
 
 /** 摄像头那一路当前允许的积压字节数（只看摄像头自己的速率，与桌面无关）。 */

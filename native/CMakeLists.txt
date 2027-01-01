@@ -122,6 +122,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/feedback_gate_test.cpp
   # 视频积压预算与在途关键帧折算（NYCD-414）：单位错会让 250ms 判据静默失效。
   ${NYCDESK_TEST_DIR}/backpressure_test.cpp
+  # 异步编码包装（NYCD-506 P1）：Encode 不阻塞会话循环，包晚一拍仍能取到。
+  ${NYCDESK_TEST_DIR}/async_encoder_test.cpp
   # 「对端到底有没有画面」（NYCD-148）：主机侧的指标全在量自己，而对端屏幕是黑的这件事
   # 只有接收侧的自报（video_feedback.recv_frames）说得清。判据是纯状态机，假时钟钉住。
   ${NYCDESK_TEST_DIR}/peer_picture_test.cpp
@@ -418,6 +420,7 @@ set(NYCDESK_TEST_SUITES
     bitrate_budget
     # 视频积压预算与在途关键帧折算（NYCD-414）：前缀即过滤词，拼错 = 一条都没跑。
     backpressure
+    async_encoder
     srp6a
     srp_handshake
     crypto_sha2
@@ -677,7 +680,8 @@ if(NYCDESK_BUILD_PEER)
     ${CMAKE_CURRENT_SOURCE_DIR}/peer/main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/peer/args.cpp
   )
-  target_include_directories(nycdesk_peer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer)
+  target_include_directories(nycdesk_peer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer
+    ${CMAKE_CURRENT_SOURCE_DIR}/win_media)
   target_link_libraries(nycdesk_peer PRIVATE nycdesk_common nycdesk_mingw_static_runtime)
   target_compile_options(nycdesk_peer PRIVATE -Wall -Wextra -Wpedantic)
   if(NYCDESK_WERROR)

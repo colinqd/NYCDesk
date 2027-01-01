@@ -97,6 +97,19 @@ internal fun MainActivity.watchFirstFrame() {
 }
 
 /**
+ * 光标被上屏帧 pts 压住时，按剩余等待时间（≤ [CursorChannel.PTS_WAIT_TIMEOUT_MS]）排一次
+ * 兜底复查（[cursorTimeoutRunnable] 到期调 [CursorChannel.onFramePresented] 无参）；没有在
+ * 等帧时什么都不做。只保留一个待执行回调（removeCallbacks 后再 post），后续 cursor 到来
+ * 只会把同一个截止时刻重新排上，不会把 50ms 起点往后推。
+ */
+internal fun MainActivity.scheduleCursorWaitTimeout() {
+    val remaining = cursorChannel.ptsWaitRemainingMs ?: return
+    viewportHandler.removeCallbacks(cursorTimeoutRunnable)
+    // +1ms 余量：Handler 与 nanoTime 的毫秒取整可能差 1，保证到期判定不会提前落空。
+    viewportHandler.postDelayed(cursorTimeoutRunnable, remaining + 1L)
+}
+
+/**
  * 光标通道的每秒读数（验收口径）：`cursor_rx rows/s=… total=… shapes=… cached=… delta=… baked=…`。
  *
  * 为什么要这一行：验收要证明的是「视频 3 fps 时光标仍按 60 Hz 量级在动」。它给两个数：
@@ -122,12 +135,12 @@ internal fun MainActivity.logCursorRate() {
         // pts/presented 一并打：光标要落在 `pts <= 已上屏帧的 pts` 之后，这两个数对不上就会
         // 一直不落地（画面静止时尤其明显）。
         ("cursor_rx rows/s=%.1f rows=%d total=%d.%d cached=%d req=%d delta=%d at=%d,%d " +
-            "stale=%d baked=%d video_fps=%.1f pts=%d presented=%d").format(
+            "stale=%d baked=%d video_fps=%.1f pts=%d presented=%d timeout=%d").format(
                 stats.rowsPerSecond, stats.rows, sess?.cursorRows ?: 0L, sess?.cursorShapes ?: 0L,
                 stats.shapesCached, stats.shapeRequests, stats.lastDeltaNorm,
                 stats.lastXNorm, stats.lastYNorm, stats.droppedStale,
                 if (stats.cursorBaked) 1 else 0, infoRate.fps(),
-                stats.lastPtsUs, stats.presentedPtsUs,
+                stats.lastPtsUs, stats.presentedPtsUs, stats.ptsTimeouts,
             ),
     )
 }
@@ -188,6 +201,7 @@ internal fun MainActivity.attachSessionStreams() {
         } else {
             cursorChannel.takeShapeRequest().takeIf { it != 0L }?.let { sess.requestCursorShape(it) }
         }
+        scheduleCursorWaitTimeout()
         logCursorRate()
     }
     sess.onCursorShape = { shape ->
@@ -354,6 +368,9 @@ internal fun MainActivity.newVideoDecoder(
             if (cursorChannel.onFramePresented(ptsUs)) {
                 runOnUiThread { cursorOverlay.show(cursorChannel.placement()) }
             }
+            // 首帧前到达的 cursor 到这一刻才起算 waitSinceMs（presented 从 -1 变有效）：
+            // 这里不补排期的话，静止鼠标要等宿主 1Hz 心跳才触发 50ms 兜底（NYCD-510 M3）。
+            scheduleCursorWaitTimeout()
         },
         // 参数集在 configure 前交给解码器：新解码器不许依赖对端重发 CSD（COL-264）。
     ).withParameterSets(sets).also { it.start() }
@@ -428,14 +445,15 @@ internal fun MainActivity.applyVideoGeometry() {
     if (boxWidth <= 0 || boxHeight <= 0) return
     val fit = viewport.fit(boxWidth.toDouble(), boxHeight.toDouble())
     // 光标层与视频面用**同一个** fit：两边各算一次就迟早对不上（而"指针偏一点"这种事
-    // 只能靠肉眼发现）。桌面物理宽度 = 帧像素宽 ÷ 这一帧覆盖桌面的比例，用来把位图
-    // （桌面像素口径）换算到控件像素。
+    // 只能靠肉眼发现）。桌面物理宽度取 ack/帧反推的 remoteWidth（宿主降分辨率时帧宽变小，
+    // 但位图仍是桌面物理像素口径）；还没有 remoteWidth 时退回帧像素宽 ÷ 覆盖比例。
     val framePx = remoteVideoSize
-    val desktopPx = if (framePx != null && viewport.source.width > 0.0) {
-        framePx.width / viewport.source.width
-    } else {
-        0.0
-    }
+    val desktopPx = viewport.remoteWidth?.takeIf { it > 0 }?.toDouble()
+        ?: if (framePx != null && viewport.source.width > 0.0) {
+            framePx.width / viewport.source.width
+        } else {
+            0.0
+        }
     if (isCursorOverlayInitialized()) {
         cursorChannel.onGeometry(fit, selectedDisplayId, cursorTransformVersion, desktopPx)
         cursorOverlay.show(cursorChannel.placement())

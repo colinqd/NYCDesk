@@ -175,6 +175,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/audio_session.cpp
   ${NYCDESK_COMMON_DIR}/src/media/audio_synthetic.cpp
   ${NYCDESK_COMMON_DIR}/src/media/audio_pcm_ring.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/async_encoder.cpp
   ${NYCDESK_COMMON_DIR}/src/media/audio_encoder.cpp
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
@@ -307,6 +308,7 @@ add_library(nycdesk_win_media STATIC
   # media/frame_scale.cpp。分离的理由见 interfaces.hpp 的 FrameScaler 头注释。
   frame_scaler_gdi.cpp
   capture_gdi.cpp
+  precise_sleep.cpp
   # 系统光标读取：GDI/DXGI 两条路径共用的「把光标读成 CursorShape」（合成在 common）。
   capture_cursor.cpp
   input_win.cpp
@@ -848,6 +850,10 @@ add_test(NAME viewport_resize_rebuild
   COMMAND viewport_rebuild_tests --filter=viewport_resize_rebuild)
 add_test(NAME camera_encoder_failure
   COMMAND viewport_rebuild_tests --filter=camera_encoder_failure)
+# 持续异步编码失败 2 帧内必须重建编码器（NYCD-511 M1）：发布构建同样跑一遍。
+add_test(NAME async_encoder_rebuild
+  COMMAND viewport_rebuild_tests
+          --filter=viewport_ack_truth_async_encoder_failure_rebuilds_within_two_frames)
 
 # ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）
@@ -1018,7 +1024,8 @@ set_tests_properties(d3d_scale PROPERTIES SKIP_RETURN_CODE 77)
 # 参数解析单独成 TU（native/peer/args.cpp），因此单测只编它，不需要链平台库。
 set(NYCDESK_PEER_DIR "${NYCDESK_ROOT}/native/peer")
 add_executable(nycdesk_peer ${NYCDESK_PEER_DIR}/main.cpp ${NYCDESK_PEER_DIR}/args.cpp)
-target_include_directories(nycdesk_peer PRIVATE ${NYCDESK_PEER_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_include_directories(nycdesk_peer PRIVATE ${NYCDESK_PEER_DIR} ${NYCDESK_COMMON_INCLUDE}
+  ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nycdesk_peer PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(nycdesk_peer PRIVATE nycdesk_win_media nycdesk_common ws2_32)
 

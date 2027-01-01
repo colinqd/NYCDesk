@@ -254,33 +254,36 @@ internal fun MainActivity.refreshModeLabel() {
 }
 
 /**
- * 按输入面尺寸与远端画面尺寸反算相对位移的增益。
+ * 按输入面尺寸与远端桌面尺寸反算相对位移的增益。
  *
- * 口径：手指扫过整块输入面（= 整幅画面），远端光标走过远端画面宽度的 [TOUCHPAD_HALF_SCREEN]
- * ——半幅而不是整幅，是为了留出两倍余量：想点最右边的东西时不必把手指顶到屏幕边缘。
+ * 口径：手指扫过整块输入面（= 整幅可见画面），远端光标走过远端桌面宽度的
+ * [PointerMotionPlanner.TOUCHPAD_SCREEN_RATIO] —— 半幅而不是整幅，是为了留出两倍余量：
+ * 想点最右边的东西时不必把手指顶到屏幕边缘。
  *
- * 输入面与画面已经合成一块，所以「输入面宽」与「内容宽」在 scale = 1 时相等；
- * 放大之后内容宽变大，同样的手指位移对应更少的远端像素（放大即减速），这也是对的。
+ * 桌面物理宽优先取 [RemoteViewport.remoteWidth]（ack/帧反推的桌面宽），没有时退回
+ * 「帧宽 ÷ source.width」：宿主自适应降分辨率时帧会变小，但相对位移注入的是桌面像素，
+ * 用帧宽算会让灵敏度跟着宿主的输出档位漂移。
  *
  * 无远端尺寸时退回 [PointerMotionPlanner.DEFAULT_GAIN]，至少不会突然要么太飘要么推不动。
  */
 internal fun MainActivity.updatePointerGain() {
     val pad = inputPad ?: return
-    val remote = remoteVideoSize
     val padWidth = pad.width
-    if (remote == null || padWidth <= 0 || pad.height <= 0) {
+    if (padWidth <= 0 || pad.height <= 0) {
         planner.gain = PointerMotionPlanner.DEFAULT_GAIN
         return
     }
     val fit = viewport.fit(padWidth.toDouble(), pad.height.toDouble())
-    if (fit.isEmpty) {
+    if (fit.isEmpty || fit.source.width <= 0.0) {
         planner.gain = PointerMotionPlanner.DEFAULT_GAIN
         return
     }
-    // 内容矩形 1px 对应远端 (contentWidth / remoteWidth) 的倒数个物理像素。
-    val remotePerScreenPx = remote.width.toDouble() / fit.contentWidth
-    planner.gain = (remotePerScreenPx * TOUCHPAD_HALF_SCREEN)
-        .coerceIn(MIN_POINTER_GAIN, MAX_POINTER_GAIN)
+    val frame = remoteVideoSize
+    val desktopWidth = viewport.remoteWidth?.takeIf { it > 0 }?.toDouble()
+        ?: (frame?.width?.toDouble() ?: 0.0) / fit.source.width
+    // 这一帧只覆盖 source.width 比例的桌面：整块桌面在输入面里占的像素宽要除回去。
+    val visibleDesktopWidth = fit.contentWidth / fit.source.width
+    planner.gain = PointerMotionPlanner.gainFor(desktopWidth, visibleDesktopWidth)
 }
 
 /**

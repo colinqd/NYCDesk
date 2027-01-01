@@ -17,6 +17,7 @@
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/percentile.hpp"
 #include "nycdesk/common/redact.hpp"
+#include "nycdesk/media/async_encoder.hpp"
 #include "nycdesk/media/audio_level.hpp"
 #include "nycdesk/media/config_trace.hpp"
 #include "nycdesk/media/feedback_gate.hpp"
@@ -119,6 +120,13 @@ std::size_t HostVideoPipeline::InflightKeyframeBytes() const {
   return keyframe_inflight_.InflightBytes(send_queue.stats().video.bytes_sent);
 }
 
+std::size_t HostVideoPipeline::InflightFrameBytes() {
+  // 不按 send_queue.stats().queued_bytes==0 清空：SendQueue 的 stats 快照在 Pump 末尾
+  // 才刷新，而本帧可能刚在 DrainEncoded 入队、下一拍 Pump 才看得到；清空会把刚入队的
+  // 大帧丢掉，下一拍又按"整条队列都是积压"把自适应按到地板。
+  return frame_inflight_.InflightBytes(send_queue.stats().video.bytes_sent);
+}
+
 void HostVideoPipeline::ReleaseEncoder() {
   if (video_encoder.encoder != nullptr) {
     video_encoder.encoder->Shutdown();
@@ -147,11 +155,12 @@ bool HostVideoPipeline::RebuildEncoder(std::uint32_t width, std::uint32_t height
     std::fflush(stdout);
     return false;
   }
-  video_encoder.encoder = raw;
+  video_encoder.encoder = new media::AsyncVideoEncoder(raw);
   encoder_config = adjusted;
   encoder_width = width;
   encoder_height = height;
   encoder_streamed = false;
+  encoder_has_input = false;
   if (!planned) {
     ++encoder_recoveries;
   }
@@ -358,12 +367,22 @@ void HostVideoPipeline::DrainEncoded() {
       // 取包失败 = 编码器这一路坏了，不是「这条会话不该再有画面」：交给重建逻辑，
       // 由 FaultBackoff 决定什么时候动手（与 Encode 失败同一条通道）。
       std::fprintf(stderr, "host: 取编码包失败（%s）\n", StatusName(taken));
+      encode_submit_us_ = 0;
       if (encoder_backoff.NoteFault()) {
         RebuildEncoder(encoder_width, encoder_height, "takepacket");
       }
       break;
     }
     ++video_packets_out;
+    // 成功记账必须等到真正取到包（NYCD-511 M1）：Encode 只是入队并返回 Ok，worker 的
+    // 失败会在 TakePacket 上暴露；若在 Encode 入队成功时就 NoteHealthy/Commit/推进帧号，
+    // 持续异步失败每帧都会把故障计数清零，FaultBackoff 的阈值 2 永远到不了，编码器坏掉
+    // 后永不重建。这里取到包才说明这一帧真的编出来了。
+    encoder_backoff.NoteHealthy();
+    encoder_streamed = true;
+    change_detector.Commit();
+    viewport_refresh_pending = false;
+    ++video_frame_index;
     if (video_done) {
       continue;
     }
@@ -396,6 +415,7 @@ void HostVideoPipeline::DrainEncoded() {
         static_cast<std::uint16_t>(capture_display_id), 0);
     tx_blocked_us += clock.NowUs() - tx_before_us;
     if (!IsOk(sent)) {
+      frame_inflight_.Reset();
       // 半帧发出去了，对端要等组帧静默超时才会看出"这一帧没了"；面板上必须能数到这条。
       // 不并进 stats.dropped_frames：那一项只记"本端主动丢的最新帧"（五类分账是刻意的，
       // 见 DOC/plan/review-transport-session-security.md §8），链路把帧吃了是另一件事。
@@ -403,6 +423,13 @@ void HostVideoPipeline::DrainEncoded() {
       std::fprintf(stderr, "host: 视频发送失败（%s），丢弃 frame_id=%u\n", StatusName(sent),
                    packet.frame_id);
       continue;
+    }
+    {
+      // 队头帧的在途字节：必须与 SendQueue 的 video.bytes_sent 同单位（含每个分片的
+      // 媒体头）。SendMediaPacket 按 kMaxFragmentPayload 切片，一颗帧的总字节可精确算出。
+      const std::size_t fragments =
+          (packet.size + protocol::kMaxFragmentPayload - 1u) / protocol::kMaxFragmentPayload;
+      frame_inflight_.Enqueue(packet.size + fragments * protocol::kMediaHeaderSize);
     }
     if (gap_pending) {
       // 画面回来了：把这段静默的长度写下来 —— 用户报「画面丢了」时唯一能对上时间轴的东西。
@@ -423,7 +450,28 @@ void HostVideoPipeline::DrainEncoded() {
     cursor_last_pts_us = packet.pts_us;
     ++video_tx_frames;
     video_tx_bytes += packet.size;
-    frame_wire_bytes += packet.size;
+    // 异步编码（NYCD-506 P1）：包晚一拍才出来，预算/下一帧估计按**真正发出的这一包**
+    // 记账，而不是按 Pump 提交那一刻的帧（提交时可能还没包）。
+    const std::uint32_t packet_bytes = static_cast<std::uint32_t>(
+        packet.size > 0xFFFFFFFFull ? 0xFFFFFFFFull : packet.size);
+    bitrate_budget.Commit(clock.NowUs() / 1000ull, packet_bytes);
+    last_frame_bytes = packet_bytes;
+    if (packet.keyframe) {
+      next_frame_estimate_ = last_p_frame_bytes_ > 0 ? last_p_frame_bytes_ : 4096u;
+    } else {
+      last_p_frame_bytes_ = packet_bytes;
+      next_frame_estimate_ = packet_bytes;
+    }
+    if (encode_submit_us_ != 0) {
+      const std::uint64_t encode_us = clock.NowUs() - encode_submit_us_;
+      const std::uint32_t encode_us32 =
+          static_cast<std::uint32_t>(encode_us > 0xFFFFFFFFull ? 0xFFFFFFFFull : encode_us);
+      encode_latency_us_ring.push_back(encode_us32);
+      if (encode_latency_us_ring.size() > 120) {
+        encode_latency_us_ring.erase(encode_latency_us_ring.begin());
+      }
+      encode_submit_us_ = 0;
+    }
     // 心跳：首帧建立基线，之后每满 1 秒打一行。数值是「这一秒内」的量，
     // 不是累计值——累计值的差分要 GUI 自己做，而 GUI 断线重连后就对不上了。
     const std::uint64_t live_now_us = last_tx_us;
@@ -455,7 +503,6 @@ void HostVideoPipeline::DrainEncoded() {
       // 字节都属于它（FIFO），所以「已发增量」就是它已经送出去的部分。
       keyframe_inflight_.Record(static_cast<std::uint32_t>(packet.size),
                                 send_queue.stats().video.bytes_sent);
-      drained_keyframe_ = true;
       ++video_tx_keyframes;
       last_idr_us = last_tx_us;
       // 关键帧字节数单独打一行：弱网下"关键帧多大"是判断这条链路能不能出画的第一手数字
@@ -617,7 +664,15 @@ void HostVideoPipeline::Pump() {
     print_stats_();
     return;
   }
+  // 异步编码的包可能在任意一拍就绪：每拍先 drain，别等下一帧节拍才发。
+  DrainEncoded();
   if (now_us < next_frame_us) {
+    NoteStall(now_us);
+    return;
+  }
+  // 上一帧还在后台编：不推进帧节拍，也不拿新帧去撞 Busy（那会白等 5×1ms 并拖慢
+  // 会话循环）；这一拍让给输入/光标，worker 完成后的下一拍立刻补上。
+  if (video_encoder.encoder != nullptr && video_encoder.encoder->busy()) {
     NoteStall(now_us);
     return;
   }
@@ -1174,7 +1229,13 @@ void HostVideoPipeline::Pump() {
     const float sent_luma = black_detector.stats().last_luma_mean;
     const bool sent_unreadable = sent_verdict != FrameVerdict::Content ||
                                  sent_luma <= kUnreadableLumaMean;
-    if (sent_unreadable) {
+    // 只有「源帧本身可读、缩放输出不可读」才是缩放器把好画面变黑（NYCD-150）。
+    // 源帧本来就是全黑/过暗时由上面的 capture_black 账处理；不能据此永久停用缩放 ——
+    // NYCD-506 GDI 实测桌面瞬黑 0.5s 就触发 `video_scale disabled=1`，编码器退回 1920×1080，
+    // 分辨率上限（1580）从此失效。
+    const bool source_readable =
+        frame_verdict == FrameVerdict::Content && frame_luma_mean > kUnreadableLumaMean;
+    if (source_readable && sent_unreadable) {
       ++capture_scale_black;
       capture_degraded = true;
       const std::uint64_t scale_black_us = clock.NowUs();
@@ -1551,7 +1612,7 @@ void HostVideoPipeline::Pump() {
   if (width != encoder_width || height != encoder_height) {
     // 首帧几何：编码器是按估计尺寸建的（见上面的 initial_width），还没出过任何一帧，
     // 此时 Configure 是初始化而不是「改一个活动对象」，不需要换新也不需要重新要 IDR。
-    if (!encoder_streamed) {
+    if (!encoder_has_input) {
       media::EncoderConfig adjusted = encoder_config;
       adjusted.width = static_cast<std::uint16_t>(width);
       adjusted.height = static_cast<std::uint16_t>(height);
@@ -1601,7 +1662,15 @@ void HostVideoPipeline::Pump() {
   // 对应的时间差三个数量级）。速率未知（会话刚开始）时给一个大预算：宁可短暂多压一点，
   // 也不要在还不知道带宽的时候把画面全丢光。
   const std::size_t video_queued_bytes = send_queue.stats().video.queued_bytes;
-  if (video_queued_bytes >= VideoBacklogLimit(feedback_link_kbps)) {
+  // 在途那一帧（NYCD-414 关键帧 / NYCD-506 扩到 P 帧）先扣掉：单帧在飞是必须整颗送达的
+  // 突发，不是积压；不扣会让「250ms 预算小于一帧」时每帧都判 stale（NYCD-506 GDI 实测：
+  // 内容率 500kbps → limit 16KB < 单帧 20KB → fps 3）。
+  const std::size_t video_backlog_bytes =
+      VideoBacklogBytes(video_queued_bytes, InflightFrameBytes());
+  const std::uint32_t backlog_kbps =
+      BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps, send_queue.backpressured(),
+                      send_queue.link_kbps());
+  if (video_backlog_bytes >= VideoBacklogLimit(backlog_kbps)) {
     ++frames_dropped_stale;
     if (from_capture) {
       (void)capture->Release(&frame);
@@ -1638,6 +1707,7 @@ void HostVideoPipeline::Pump() {
   cursor_frame_height = height;
   ++video_submitted;
   const std::uint64_t encode_start_us = clock.NowUs();
+  encode_submit_us_ = encode_start_us;
   Status encoded = video_encoder.encoder->Encode(MakeSpan(pixels, bytes), stride, pts_us);
   for (int retry = 0; encoded == Status::Busy && retry < 5; ++retry) {
     DrainEncoded();
@@ -1654,18 +1724,8 @@ void HostVideoPipeline::Pump() {
   if (from_capture) {
     (void)capture->Release(&frame);
   }
-  {
-    // 编码耗时按「提交到返回」记（不含后续 drain）：用户看到的延迟大头是编码+发送队列，
-    // 这一项是唯一能判断"是不是编码器跟不上"的数。
-    const std::uint64_t encode_us = clock.NowUs() - encode_start_us;
-    const std::uint32_t encode_us32 =
-        static_cast<std::uint32_t>(encode_us > 0xFFFFFFFFull ? 0xFFFFFFFFull : encode_us);
-    encode_latency_us_ring.push_back(encode_us32);
-    if (encode_latency_us_ring.size() > 120) {
-      encode_latency_us_ring.erase(encode_latency_us_ring.begin());
-    }
-  }
   if (!IsOk(encoded)) {
+    encode_submit_us_ = 0;
     std::fprintf(stderr, "host: 编码失败（%s）\n", StatusName(encoded));
     // 同上：Encode 失败是「编码器这一路坏了」，不是「这条会话不该再有画面」。
     if (encoder_backoff.NoteFault()) {
@@ -1674,35 +1734,11 @@ void HostVideoPipeline::Pump() {
     NoteStall(clock.NowUs());
     return;
   }
-  encoder_backoff.NoteHealthy();
-  encoder_streamed = true;
-  // 这一帧真的编码了（并且马上要发出去）：把它的亮度格记为基线。
-  // 注意顺序 —— 必须在 Encode 成功之后，否则「编码失败被跳过」的那些帧会污染基线，
-  // 下次明明该发的变化会被判成没变。--no-static-skip 下也要 Commit：Analyze 每帧都跑，
-  // 基线不跟着走的话脏区会一直相对第一帧，content_static 再也回不到静止。
-  change_detector.Commit();
-  // 这一帧已经带上了新计划的内容：清掉「必须发一帧」的标记。放在 Encode 成功之后，
-  // 编码失败/被丢帧时它仍然挂着，下一拍会重试。
-  viewport_refresh_pending = false;
-  ++video_frame_index;
-  drained_keyframe_ = false;
+  // Encode 已被异步 worker 接收：编码器从此是活动对象，几何变更必须新建而不是
+  // Configure。健康/成功记账仍然只在 DrainEncoded 真正 TakePacket 取到包时做
+  // （NYCD-511 M1）：Encode 返回 Ok 不代表编码成功。
+  encoder_has_input = true;
   DrainEncoded();
-  // 按**真实**字节数记账：估计值只用来判'放不放行'，账只记一次。
-  const std::uint32_t frame_bytes = static_cast<std::uint32_t>(
-      frame_wire_bytes > 0xFFFFFFFFull ? 0xFFFFFFFFull : frame_wire_bytes);
-  bitrate_budget.Commit(clock.NowUs() / 1000ull, frame_bytes);
-  last_frame_bytes = frame_bytes;
-  // 下一帧的字节估计（NYCD-414）：关键帧之后下一帧几乎必然是 P 帧，拿关键帧大小估下一帧
-  // 会让低目标下的预算拒发整整一秒（2300 kbps 窗口 330 KB，228 KB 关键帧之后
-  // 228+228 > 330 → 30 帧全拒 → video_stall）。用上一颗 P 帧的大小估；估小了最多超一帧，
-  // 下一帧立刻被窗口挡住（BitrateBudget 头注释的既有口径）。
-  if (drained_keyframe_) {
-    next_frame_estimate_ = last_p_frame_bytes_ > 0 ? last_p_frame_bytes_ : 4096u;
-  } else {
-    last_p_frame_bytes_ = frame_bytes;
-    next_frame_estimate_ = frame_bytes;
-  }
-  frame_wire_bytes = 0;
 }
 
 }  // namespace session

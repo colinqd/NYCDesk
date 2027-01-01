@@ -186,14 +186,5 @@ internal const val MODE_ABSOLUTE_LABEL = "绝对定位"
 /// 相对位移语义的按钮文案（精修档）：手指走多少，光标走多少。
 internal const val MODE_RELATIVE_LABEL = "触摸板"
 
-/// 相对位移意图：手指扫过整幅画面 ≈ 光标扫过远端画面的这一比例。
-internal const val TOUCHPAD_HALF_SCREEN = 0.5
-
 /// 通知权限请求码（API 33+）。结果不影响会话：拒绝也能开会话，只是保活差一档。
 internal const val REQUEST_NOTIFICATIONS = 0x4E59
-
-/// 增益下限：再低就"推不动"，手要拖出屏幕才到屏幕边。
-internal const val MIN_POINTER_GAIN = 0.25
-
-/// 增益上限：再高就"太飘"，1px 手抖光标跳十几个像素，点不中。
-internal const val MAX_POINTER_GAIN = 8.0

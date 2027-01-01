@@ -153,6 +153,7 @@ class InputPadView(context: Context) : View(context) {
     private val tracker = TouchGestureTracker(
         longPressTimeoutMs = TouchGestureTracker.DEFAULT_LONG_PRESS_TIMEOUT_MS,
         tapSlopPx = TouchGestureTracker.DEFAULT_TAP_SLOP_DP * density,
+        moveStartSlopPx = TouchGestureTracker.DEFAULT_MOVE_START_SLOP_DP * density,
         pinchSlopPx = TouchGestureTracker.DEFAULT_PINCH_SLOP_DP * density,
         pinchDeadZonePx = TouchGestureTracker.DEFAULT_PINCH_DEAD_ZONE_DP * density,
     )

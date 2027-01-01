@@ -198,6 +198,10 @@ class VideoEncoder {
 
   // 幂等释放。调用后实例仍可析构。
   virtual void Shutdown() = 0;
+
+  // 后台是否还有一帧在编（异步包装用；同步实现恒 false）。宿主泵据此跳过本拍采集，
+  // 而不是把第二帧塞进 Busy 的编码器再等 5×1ms —— 那 5ms 正是会话循环被拖慢的来源。
+  virtual bool busy() const { return false; }
 };
 
 // 平台实现入口（P1：native/win_media/encoder_mf.cpp）。失败时 *out 保持 nullptr。

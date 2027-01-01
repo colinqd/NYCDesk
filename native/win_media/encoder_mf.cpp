@@ -43,6 +43,24 @@ namespace {
 
 std::atomic<bool> g_hardware_mft_rejected{false};
 
+// 异步包装的 worker 线程第一次调用 Encode 时进入 MTA（NYCD-506 P1）：MFT 在主线程以
+// MTA 创建（mf_detail::EnsureMfStarted），同一公寓的线程可直接调用；不初始化 COM 的线程
+// 调 MFT 会拿到 RPC_E_WRONG_THREAD。每个线程只做一次，线程退出由系统回收。
+// 同时把编码线程抬到 ABOVE_NORMAL：会话循环现在以 ~400Hz 轮询（高分辨率睡眠），普通
+// 优先级下会被主循环抢占，1080p 60fps 的 Encode 延迟从 ~14ms 漂到 ~17ms、错过 16.7ms
+// 帧预算；抬一档后实测 p50 13.9ms / p95 17.7ms，video_live 46→56.5fps。
+void EnsureThreadCom() {
+  thread_local const bool initialized = []() {
+    const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(hr) &&
+        ::GetThreadPriority(::GetCurrentThread()) < THREAD_PRIORITY_ABOVE_NORMAL) {
+      ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+    return SUCCEEDED(hr);
+  }();
+  (void)initialized;
+}
+
 using Microsoft::WRL::ComPtr;
 
 // 进程级一次判定：这台机器上的硬件编码 MFT 是异步的，而本层不实现异步事件模型
@@ -704,6 +722,7 @@ Status MfH264Encoder::Configure(const EncoderConfig& config) {
 }
 
 Status MfH264Encoder::Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t pts_us) {
+  EnsureThreadCom();
   if (shutdown_) {
     return Status::Internal;
   }

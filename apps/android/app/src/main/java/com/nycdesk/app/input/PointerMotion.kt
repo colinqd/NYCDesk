@@ -101,6 +101,30 @@ class PointerMotionPlanner {
         /** 无远端尺寸时的手感兜底值（1080p 手机上约等于「手指走一屏、光标走半屏」）。 */
         const val DEFAULT_GAIN: Double = 1.5
 
+        /** 相对位移意图：手指扫过整幅可见画面 ≈ 光标走过远端桌面宽度的这一比例。 */
+        const val TOUCHPAD_SCREEN_RATIO: Double = 0.5
+
+        /** 增益下限：再低就「推不动」，手要拖出屏幕才到屏幕边。 */
+        const val MIN_GAIN: Double = 0.25
+
+        /** 增益上限：再高就「太飘」，1px 手抖光标跳十几个像素，点不中。 */
+        const val MAX_GAIN: Double = 8.0
+
+        /**
+         * 触摸板增益：本端 1px 手指位移 → 远端桌面物理像素。
+         *
+         * [desktopWidthPx] 是**远端桌面物理宽度**，不是编码帧宽：宿主自适应降分辨率/裁剪时
+         * 帧像素会变，而相对位移注入的是桌面像素。拿帧宽算会让灵敏度随宿主缩放漂移
+         * （1920 帧 0.79、1216 帧掉到 0.50）。[visibleDesktopWidthPx] 是整块桌面当前显示在
+         * 输入面里的像素宽（裁剪帧时 = 帧内容宽 ÷ source.width；放大后随倍数变大 = 放大即减速）。
+         */
+        fun gainFor(desktopWidthPx: Double, visibleDesktopWidthPx: Double): Double {
+            if (!desktopWidthPx.isFinite() || !visibleDesktopWidthPx.isFinite()) return DEFAULT_GAIN
+            if (!(desktopWidthPx > 0.0) || !(visibleDesktopWidthPx > 0.0)) return DEFAULT_GAIN
+            val raw = desktopWidthPx / visibleDesktopWidthPx * TOUCHPAD_SCREEN_RATIO
+            return if (raw.isFinite()) raw.coerceIn(MIN_GAIN, MAX_GAIN) else DEFAULT_GAIN
+        }
+
         /** 单个分量的量级上限，只为挡住 NaN/溢出转 Int 的未定义行为，不是业务阈值。 */
         private const val DELTA_LIMIT: Double = 1_000_000.0
 

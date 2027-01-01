@@ -1,6 +1,8 @@
 package com.nycdesk.app
 
+import com.nycdesk.app.input.TouchGestureTracker
 import com.nycdesk.app.support.MainActivitySource
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,6 +69,35 @@ class DirectModeWiringTest {
     }
 
     @Test
+    fun `触摸板增益按桌面物理宽换算且光标位图缩放同源`() {
+        val input = MainActivitySource.textOf("MainActivityInput.kt")
+        val gain = MainActivitySource.sectionIn(
+            input,
+            "internal fun MainActivity.updatePointerGain(",
+            "internal fun MainActivity.sendAbsolute(",
+        )
+        assertTrue(
+            "桌面物理宽必须取 viewport.remoteWidth（不能拿编码帧宽顶替：宿主降档会让灵敏度漂移）",
+            gain.contains("viewport.remoteWidth"),
+        )
+        assertTrue(
+            "裁剪帧按整块桌面在输入面里的宽换算（内容宽 ÷ source.width）",
+            gain.contains("fit.contentWidth / fit.source.width"),
+        )
+        assertTrue("换算统一走 PointerMotionPlanner.gainFor", gain.contains("PointerMotionPlanner.gainFor("))
+        val video = MainActivitySource.textOf("MainActivityVideo.kt")
+        val geom = MainActivitySource.sectionIn(
+            video,
+            "internal fun MainActivity.applyVideoGeometry()",
+            "val current = videoSurface.layoutParams",
+        )
+        assertTrue(
+            "光标位图缩放（desktopPx）必须与增益同源取 remoteWidth，降档时指针大小不跟着变",
+            geom.contains("viewport.remoteWidth"),
+        )
+    }
+
+    @Test
     fun `键盘动画期间布局回调不再重复刷新几何`() {
         val ime = MainActivitySource.textOf("MainActivityIme.kt")
         val section = MainActivitySource.sectionIn(
@@ -86,5 +117,42 @@ class DirectModeWiringTest {
             direct.contains("onKey = { key -> if (key.toggle) toggleModifierKey(key) else sendSpecialKey(key) }"),
         )
         assertTrue("切回缓冲的入口必须保留", direct.contains("onSwitchBack = {"))
+    }
+
+    @Test
+    fun `触摸板起手阈值按8dp传入且光标50ms兜底已接线`() {
+        val pad = MainActivitySource.textOf("view/InputPadView.kt")
+        assertTrue(
+            "InputPadView 必须按 density 传入 8dp 起手阈值（42px→28px @560dpi）",
+            pad.contains("moveStartSlopPx = TouchGestureTracker.DEFAULT_MOVE_START_SLOP_DP * density"),
+        )
+        assertEquals("起手阈值常量固定 8dp", 8f, TouchGestureTracker.DEFAULT_MOVE_START_SLOP_DP, 0f)
+
+        val video = MainActivitySource.textOf("MainActivityVideo.kt")
+        val onCursor = MainActivitySource.sectionIn(video, "sess.onCursor = {", "sess.onCursorShape = {")
+        assertTrue("每条 cursor 之后都要排 50ms 兜底", onCursor.contains("scheduleCursorWaitTimeout()"))
+        assertTrue(
+            "兜底必须按剩余等待时间 postDelayed 同一个 runnable（不重置 50ms 起点）",
+            video.contains("cursorChannel.ptsWaitRemainingMs") &&
+                video.contains("viewportHandler.postDelayed(cursorTimeoutRunnable, remaining + 1L)"),
+        )
+        val onPresented = MainActivitySource.sectionIn(video, "onPresented = {", "withParameterSets(sets)")
+        assertTrue(
+            "首帧上屏起算等待后必须补排 50ms 兜底（NYCD-510 M3）",
+            onPresented.contains("scheduleCursorWaitTimeout()"),
+        )
+        val main = MainActivitySource.textOf("MainActivity.kt")
+        assertTrue(
+            "兜底 runnable 必须用同一 presented 水位复查（onFramePresented 无参）并重绘光标层",
+            main.contains("cursorChannel.ptsWaitRemainingMs") &&
+                main.contains("cursorChannel.onFramePresented()") &&
+                main.contains("cursorOverlay.show(cursorChannel.placement())"),
+        )
+        val channel = MainActivitySource.textOf("net/CursorChannel.kt")
+        assertTrue(
+            "onFramePresented 必须用可空参数并在锁内赋值（默认实参在锁外读 presented 会被并发写回旧水位，NYCD-510 M2）",
+            channel.contains("fun onFramePresented(ptsUs: Long? = null)") &&
+                channel.contains("if (ptsUs != null) presented = ptsUs"),
+        )
     }
 }

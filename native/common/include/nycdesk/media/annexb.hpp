@@ -33,6 +33,39 @@ inline bool StartsWithStartCode(const std::uint8_t* data, std::size_t size) noex
   return size >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1;
 }
 
+// 逐个 NAL 回调 (payload 起点、长度、NAL 类型)；返回是否至少看到一个 NAL。
+// 4 字节起始码的前导 0 与 trailing_zero_8bits 都不属于 NAL 载荷。
+template <typename Fn>
+bool ForEachAnnexBNal(const std::uint8_t* data, std::size_t size, Fn&& fn) {
+  if (data == nullptr || size < 3) {
+    return false;
+  }
+  bool found = false;
+  std::size_t index = 0;
+  while (index + 3 <= size) {
+    if (data[index] == 0 && data[index + 1] == 0 && data[index + 2] == 1) {
+      const std::size_t start = index + 3;
+      std::size_t next = start;
+      while (next + 3 <= size &&
+             !(data[next] == 0 && data[next + 1] == 0 && data[next + 2] == 1)) {
+        ++next;
+      }
+      std::size_t end = (next + 3 <= size) ? next : size;
+      while (end > start && data[end - 1] == 0) {
+        --end;
+      }
+      if (end > start) {
+        fn(start, end - start, static_cast<std::uint8_t>(data[start] & 0x1Fu));
+        found = true;
+      }
+      index = (next + 3 <= size) ? next : size;
+    } else {
+      ++index;
+    }
+  }
+  return found;
+}
+
 // 统计起始码与 NAL 类型。4 字节起始码（00 00 00 01）只计一次：
 // 在 i 处看到 00 00 00 不算，i+1 处的 00 00 01 才算，指针随之前进。
 inline AnnexBNalStats ScanAnnexB(const std::uint8_t* data, std::size_t size) noexcept {

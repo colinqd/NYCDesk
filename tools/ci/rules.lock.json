@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "915797bea5504ddb",
-          "value": 33348,
-          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
+          "digest": "7ae445dfd3954889",
+          "value": 33471,
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "abs_headroom": {
-          "digest": "e6d3cee8c029277d",
-          "value": 959,
-          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
+          "digest": "c63efd61a70d0f6b",
+          "value": 875,
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,14 +32,14 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "bb91daa5678900bb",
-          "value": 32389,
-          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
+          "digest": "b3432f472f1e9ddc",
+          "value": 32596,
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "files": {
-          "digest": "8f08fb89c225a58e",
-          "value": 1520,
-          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
+          "digest": "bce35ce6291ba5b8",
+          "value": 1524,
+          "why": "NYCD-506 dup baseline refresh + async encoder/send queue changes"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "3faf44a19210fe9e",
-          "value": "e6b536652b9a5560478f2b4179cb7d2e2875bbc6bf797aee4c327c30c2945289",
-          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
+          "digest": "35b75d779b0de44a",
+          "value": "39b5201d2c1445d6c84c0d4997d58708a8038b2ed9c0a7c5841d625354d56168",
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "57506679bb694d19",
-          "value": 2223203,
-          "why": "NYCD-503: 合入 #272/#273/#275/#276/#277/#278/#279（桌面录像 native/UI、Android 文件单入口/滚轮条/录像按钮/被控端文案、启动失败原因）后刷新 integration dup 基线（dup=29878→32389，total 2177944→2223203，cap 32669→33348，files 1500→1520，input_digest 173064338c5f→e6b536652b9a）"
+          "digest": "c4b28824926d3bc5",
+          "value": 2231371,
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

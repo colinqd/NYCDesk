@@ -41,6 +41,7 @@
 #include "nycdesk/media/audio_timing.hpp"
 #include "nycdesk/media/feedback_gate.hpp"
 #include "nycdesk/media/bmp.hpp"
+#include "nycdesk/media/async_encoder.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_change.hpp"
 #include "nycdesk/media/idr_gate.hpp"
@@ -294,8 +295,7 @@ Status RunHost(const HostConfig& config) {
   bool video_done = false;
   std::uint64_t video_tx_frames = 0;
   std::uint64_t video_tx_bytes = 0;
-  // 本帧发出去的字节数（drain_encoded 里累加）与上一帧的大小（作为下一帧的预算估计）。
-  std::uint64_t frame_wire_bytes = 0;
+  // 上一帧实际发出的字节数（日志用）与下一帧的预算估计。
   std::uint32_t last_frame_bytes = 4096;
   // 被控端 GUI 的「帧率 / 码率」心跳（每秒一行）。为什么要在这里发而不是让 GUI 猜：
   // 这两个量只有宿主自己知道（编码器产出多少帧、多少字节），界面拿不到就不该编一个出来。
@@ -321,6 +321,10 @@ Status RunHost(const HostConfig& config) {
   // 这颗编码器有没有真的交出过一帧。没有的时候改媒体类型是安全的初始化（首帧几何），
   // 有过之后就只能换新对象 —— 活动 MFT 上的 Configure 会和它自己的工作线程抢状态。
   bool encoder_streamed = false;
+  // 编码器是否已经接收过至少一次 Encode（异步 worker 可能还没把包交出来）。几何变更时
+  // 用它判断「活动编码器不能 Configure」：encoder_streamed 现在只在真正 TakePacket 成功
+  // 后置位（NYCD-511 M1），不能拿来判断编码器是否已被喂过帧。
+  bool encoder_has_input = false;
   // 线上 frame_id 的基数（2026-12-12 CI）：编码器重建会把它自己的序号从 0 数起，而
   // 对端组帧器用「已交付的最大 frame_id」判 TooOld —— 序号一回退，新几何的每一帧都被当成
   // 过期丢掉（session_recovery 就是 last=1280x720、181 帧只解出 118）。所以发出去的号由
@@ -399,8 +403,8 @@ Status RunHost(const HostConfig& config) {
   // 上一次反馈窗口结束时的跳过计数（判「这一秒有没有被我们主动跳过帧」）与一次性的抑制日志开关。
   std::uint64_t feedback_skipped_mark = 0;
   std::uint64_t feedback_tx_mark = 0;
-  // 主控端回报的实收速率（kbps）。0 = 还没收到过反馈。视频积压预算与"积压折成毫秒"都用它
-  // 折算（理由见 kVideoBacklogBudgetMs 上面那段）。
+  // 主控端回报的实收速率（kbps）。0 = 还没收到过反馈。视频积压预算与"积压折成毫秒"用它
+  // 与当前目标码率取大后的值折算（NYCD-506：内容码率低时不能拿它当链路速率）。
   std::uint32_t feedback_link_kbps = 0;
   // 本窗口累计被阻塞的发送时长（微秒）与上一窗口末的值：差分进 feedback_gate。
   // 同步阻塞的发送路径上，这是真拥塞唯一看得见的事实。
@@ -651,7 +655,8 @@ Status RunHost(const HostConfig& config) {
     media::VideoEncoder* raw_encoder = nullptr;
     const Status created = media::CreateVideoEncoder(encoder_config, &raw_encoder);
     if (IsOk(created) && raw_encoder != nullptr) {
-      video_encoder.encoder = raw_encoder;
+      // NYCD-506 P1：编码在独立线程，会话循环只拷贝入队；1080p 软编不再堵住光标采样。
+      video_encoder.encoder = new media::AsyncVideoEncoder(raw_encoder);
       encoder_width = static_cast<std::uint32_t>(initial_width);
       encoder_height = static_cast<std::uint32_t>(initial_height);
     } else {
@@ -1006,6 +1011,7 @@ Status RunHost(const HostConfig& config) {
       encoder_width,
       encoder_height,
       encoder_streamed,
+      encoder_has_input,
       adaptive,
       adaptive_width_known,
       active_scale,
@@ -1044,7 +1050,6 @@ Status RunHost(const HostConfig& config) {
       frame_id_base,
       frame_id_high_water,
       frame_interval_us,
-      frame_wire_bytes,
       frames_dropped_stale,
       frames_skipped_budget,
       gap_pending,
@@ -1874,13 +1879,16 @@ Status RunHost(const HostConfig& config) {
     // 发送侧的证据：本拍**在途视频**折成链路时间是多少毫秒（视频道积压字节 / 实测速率）。
     // 用状态量而不是"这一秒丢了几帧"：丢帧速率会被链路拖住的抓帧能力压下去（见
     // feedback_gate.hpp 头注释 2026-12-04 那段）。
-    // 在途关键帧先扣掉（NYCD-414）：一颗 IDR 是必须整颗送达的突发，按内容码率折算会变成
-    // 800+ ms 的假积压；扣掉之后剩下的 P 帧积压才是「我们产出的比链路送得出去的多」。
+    // 在途的那一帧先扣掉（NYCD-414 关键帧，NYCD-506 扩到 P 帧）：单帧在飞是必须整颗送达的
+    // 突发，按内容码率折算会变成几百毫秒的假积压；扣掉之后剩下的排队帧才是真积压。
     const std::size_t video_queued_bytes = send_queue.stats().video.queued_bytes;
-    const std::size_t inflight_keyframe_bytes = video.InflightKeyframeBytes();
+    const std::size_t inflight_frame_bytes = video.InflightFrameBytes();
+    const std::uint32_t backlog_kbps =
+        BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps, send_queue.backpressured(),
+                        send_queue.link_kbps());
     gate_input.video_backlog_ms =
-        VideoBacklogMs(VideoBacklogBytes(video_queued_bytes, inflight_keyframe_bytes),
-                       feedback_link_kbps);
+        VideoBacklogMs(VideoBacklogBytes(video_queued_bytes, inflight_frame_bytes),
+                       backlog_kbps);
     // 本窗口里发送被阻塞的累计毫秒。**不进 feedback_gate**：2026-12-04 实测限速到
     // 400 kbps 时它为 12.7 s/30 s（阻塞是真的，但它是"一帧写多久"，不是"我们有没有把
     // 东西丢掉"）。它留在这里是诊断：报告里「哪一段被堵」那条结论就是它给的。
@@ -2483,6 +2491,9 @@ Status RunHost(const HostConfig& config) {
       const std::uint64_t blocked_us = tick_after.tx_blocked_us > tick_before.tx_blocked_us
                                            ? tick_after.tx_blocked_us - tick_before.tx_blocked_us
                                            : 0;
+      const std::uint32_t slow_backlog_kbps =
+          BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps,
+                          send_queue.backpressured(), send_queue.link_kbps());
       std::printf("host_slow_tick dur_us=%llu blocked_us=%llu txbuf_before=%llu txbuf_after=%llu "
                   "backlog_ms=%llu limit=%llu\n",
                   static_cast<unsigned long long>(tick_us),
@@ -2491,10 +2502,9 @@ Status RunHost(const HostConfig& config) {
                   static_cast<unsigned long long>(tick_after.send_queue_bytes),
                   static_cast<unsigned long long>(VideoBacklogMs(
                       VideoBacklogBytes(send_queue.stats().video.queued_bytes,
-                                        video.InflightKeyframeBytes()),
-                      feedback_link_kbps)),
-                  static_cast<unsigned long long>(
-                      VideoBacklogLimit(feedback_link_kbps)));
+                                        video.InflightFrameBytes()),
+                      slow_backlog_kbps)),
+                  static_cast<unsigned long long>(VideoBacklogLimit(slow_backlog_kbps)));
       std::fflush(stdout);
     }
     video.Pump();
@@ -2593,6 +2603,17 @@ Status RunHost(const HostConfig& config) {
     }
     files.Pump(session, *channel);
     (void)send_queue.Pump();
+    // NYCD-506：GDI 缩放后的采集拍可以长到 ~60ms，超过 SendQueue 的 50ms 通道预算窗口；
+    // 一拍只给一次 Pump 时速率估计会锁死在「每拍一条分片」并衰减到地板（实测 500kbps →
+    // limit 16KB < 单帧 20KB → stale 丢帧 → fps 3）。慢拍里多给一次「通道刷出 → 再 Pump」
+    // 的机会，通道缓冲仍受同一个 allowance 约束；快拍（<50ms）不受影响。
+    if (clock.NowUs() - tick_begin_us >= 50000ull &&
+        send_queue.stats().video.queued_messages > 0) {
+      (void)channel->Tick(clock.NowUs() / 1000ull);
+      if (channel->stats().send_queue_bytes == 0) {
+        (void)send_queue.Pump();
+      }
+    }
     if (files.ShouldBreak()) {
       break;
     }
@@ -2694,10 +2715,14 @@ Status RunHost(const HostConfig& config) {
             tick_max_us = value;
           }
         }
+        const std::uint32_t tick_backlog_kbps =
+            BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps,
+                            send_queue.backpressured(), send_queue.link_kbps());
         std::printf(
             "host_tick iters=%llu flush_us=%llu rx_msgs=%llu video_calls=%llu capture=%llu "
             "submit=%llu tx=%llu stale=%llu budget=%llu skip=%llu lane=%llu kf=%llu rate=%llu "
-            "limit=%llu txbuf=%llu tick_p50_us=%u tick_p90_us=%u tick_max_us=%u stall_ms=%llu"
+            "backlog_kbps=%llu limit=%llu txbuf=%llu tick_p50_us=%u tick_p90_us=%u "
+            "tick_max_us=%u stall_ms=%llu"
             " txerr=%llu dropped=%llu wall_us=%llu\n",
             static_cast<unsigned long long>(loop_iters - tick_loop_iters),
             static_cast<unsigned long long>(tick_channel.tx_blocked_us - tick_flush_mark_us),
@@ -2712,7 +2737,8 @@ Status RunHost(const HostConfig& config) {
             static_cast<unsigned long long>(tick_lane_bytes),
             static_cast<unsigned long long>(tick_inflight_keyframe),
             static_cast<unsigned long long>(feedback_link_kbps),
-            static_cast<unsigned long long>(VideoBacklogLimit(feedback_link_kbps)),
+            static_cast<unsigned long long>(tick_backlog_kbps),
+            static_cast<unsigned long long>(VideoBacklogLimit(tick_backlog_kbps)),
             static_cast<unsigned long long>(tick_channel.send_queue_bytes),
             static_cast<unsigned>(tick_p50_us),
             static_cast<unsigned>(tick_p90_us),
@@ -2913,18 +2939,24 @@ Status RunHost(const HostConfig& config) {
     // 空闲睡眠（NYCD-433 PR-2，2026-12-27 拍板）：会话循环原本没有任何 sleep，实测
     // 空转 5.7-12.5 万拍/秒、常年烧掉约 1 个核——视频关掉（video_enable off）后用户
     // 以为省电了，循环照样满转。名义 1ms 一拍；本机实测（2026-12-27）：
-    // 未开采集时 Windows 定时器粒度 ~15.6ms → 实际 ~64 拍/秒（省电超过 ~1000/秒的目标，
-    // 真 WGC 采集在跑时 capture_wgc 会 timeBeginPeriod(1)，粒度回到 ~1ms 量级）。
-    // 代价：输入/回声链路最多多等一拍（空闲 ~15.6ms、采集态 ~1-2ms）。实测空闲态
-    // 键鼠回声 p99 ~55-60ms（超过 NYCD-132 的 50ms 采集态预算）；采集态（WGC
-    // timeBeginPeriod(1)）仍在 50ms 内。若空闲态也要 ≤50ms，需另开批改事件驱动/更细粒度
-    // 睡眠；30fps 视频节拍（33ms）不受影响。
+    // 未开采集时 Windows 定时器粒度 ~15.6ms → 实际 ~64 拍/秒（省电超过 ~1000/秒的目标）。
+    // NYCD-506 P1：Win11 新版本（本机 26300）在启动约 3 秒后对普通 Sleep/sleep_for 做
+    // 计时器合并，即使 timeBeginPeriod(1) 成功也退回 ~15.6ms；Windows 壳通过
+    // HostConfig::sleep_ms 注入高分辨率等待定时器，采集态把循环抬到 ≥60 拍/秒。
+    // 代价：输入/回声链路最多多等一拍（空闲 ~15.6ms、注入高精度睡眠 ~1.5ms）。实测
+    // 空闲态键鼠回声 p99 ~55-60ms（超过 NYCD-132 的 50ms 采集态预算）；采集态仍在
+    // 50ms 内。若空闲态也要 ≤50ms，需另开批改事件驱动/更细粒度睡眠；30fps 视频节拍
+    // （33ms）不受影响。
     //
     // 文件复制在飞时不睡（PR-2 复核 medium 3）：PumpCopy 每拍只给 2ms 预算，空闲态
     // 15.6ms 一拍会把复制占空比压到 ~12.8%。不睡时循环满转，2ms 预算连续兑现，
     // 吞吐回到加睡眠之前的水平；复制收口后下一拍自动恢复睡眠。
     if (!files.CopyActive()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      if (config.sleep_ms != nullptr && video.WantsPreciseSleep()) {
+        config.sleep_ms(1);
+      } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
     }
   }
 

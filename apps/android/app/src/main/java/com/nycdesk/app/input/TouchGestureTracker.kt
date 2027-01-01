@@ -109,6 +109,13 @@ class TouchGestureTracker(
      * **View 必须显式把 dp 乘 density 后传进来**（见 InputPadView），别依赖这个默认。
      */
     private val tapSlopPx: Float = DEFAULT_TAP_SLOP_DP,
+    /**
+     * 相对位移开始上报的阈值（像素）：比 [tapSlopPx] 小，触摸板起手不再等满 12dp 才动
+     * （NYCD-507 后续：42px→8dp 量级）。越过它就开始发 [onMove]（从落点补发整段），
+     * 但**轻点/长按的判定阈值仍是 [tapSlopPx]**：在 [moveStartSlopPx]..[tapSlopPx] 之间
+     * 抬手仍按轻点处理，代价是轻点时远端光标最多先挪了这一小段（见类注释）。
+     */
+    private val moveStartSlopPx: Float = DEFAULT_MOVE_START_SLOP_DP,
     /** 两指间距变化多少像素才算「捏合」；同上，View 会传 dp×density。 */
     private val pinchSlopPx: Float = DEFAULT_PINCH_SLOP_DP,
     /**
@@ -183,6 +190,12 @@ class TouchGestureTracker(
     private var downTimeMs = 0L
     private var lastX = 0f
     private var lastY = 0f
+
+    /**
+     * 本次单指手势在 Pending 阶段已经发过相对位移（越过 [moveStartSlopPx] 但还没到
+     * [tapSlopPx]）。后续只发增量，越过拖动阈值时不再重发「落点→当前点」整段。
+     */
+    private var movedWhilePending = false
 
     /**
      * 长按已成立，但**还没发出任何按键**：等抬手（右键单击）或等移动（左键拖动）。
@@ -314,6 +327,7 @@ class TouchGestureTracker(
         lastY = downY
         longPressArmed = false
         leftButtonHeld = false
+        movedWhilePending = false
         span0 = NO_SPAN
         lastSpan = NO_SPAN
         // 手指一落下就把位置交出去：绝对语义下「手指落在哪，光标就该在哪」。
@@ -347,41 +361,76 @@ class TouchGestureTracker(
         lastX = x
         lastY = y
         when (state) {
-            State.Pending -> {
-                if (longPressArmed) {
-                    // 长按已成立、手指开始移动 = 按住拖（拖窗口/拖选/拖文件）。
-                    // 左键在越过 slop 的那一帧补按下：阈值之内仍可能是「长按后手抖一下」，
-                    // 那时按死左键会把随后的右键单击变成「左键点一下」。
-                    if (distanceFromDown(x, y) < tapSlopPx) return
-                    state = State.Dragging
-                    longPressArmed = false
-                    leftButtonHeld = true
-                    doubleTapArmed = false
-                    onButton?.invoke(BUTTON_LEFT, downX, downY, true, false)
-                    // 位置帧先补到当前点再发位移：绝对语义下拖动就是「位置流 + 左键按着」，
-                    // 少了这一帧，从按下到越过阈值的那一段位移在绝对语义里就丢了。
-                    onTrack?.invoke(x, y)
-                    emitMove(downX, downY, x, y)
-                    return
-                }
-                // 位置先于定性上报：绝对语义下光标从第一像素起就要跟手。
-                onTrack?.invoke(x, y)
-                if (distanceFromDown(x, y) >= tapSlopPx) {
-                    // 越过阈值：定性为拖动，并把「从落点到当前点」这一整段位移补发一次，
-                    // 避免第一段位移丢失（否则起步会少走十几像素，手感发钝）。
-                    state = State.Dragging
-                    doubleTapArmed = false
-                    emitMove(downX, downY, x, y)
-                }
-                // 未越过阈值时故意不发相对位移：否则轻点时远端光标会先抖一下。
-                // （绝对定位不受影响 —— 那是 onTrack 的事，位置本来就该跟着手指走。）
-            }
+            State.Pending -> movePending(beforeX, beforeY, x, y)
             State.Dragging -> {
                 onTrack?.invoke(x, y)
                 emitMove(beforeX, beforeY, x, y)
             }
             // 双指平移/缩放期间剩下一根手指的移动忽略：双指手势还没结束。
             else -> Unit
+        }
+    }
+
+    /**
+     * 单指 Pending 阶段的位移路由：长按拖动启动、12dp 拖动阈值、8dp 起手阈值。
+     *
+     * 抽出来是因为 [move] 已顶到 detekt 的复杂度/嵌套阈值；本函数只有 Pending 一条路径。
+     */
+    private fun movePending(beforeX: Float, beforeY: Float, x: Float, y: Float) {
+        if (longPressArmed) {
+            // 长按已成立、手指开始移动 = 按住拖（拖窗口/拖选/拖文件）。
+            // 左键在越过 slop 的那一帧补按下：阈值之内仍可能是「长按后手抖一下」，
+            // 那时按死左键会把随后的右键单击变成「左键点一下」。
+            if (distanceFromDown(x, y) < tapSlopPx) {
+                // 长按成立前若已越过起手阈值发过位移（movedWhilePending），阈值内的
+                // 回摆也必须发增量：lastX 每帧都在走，漏发一帧再越线按增量补就会
+                // 把吞掉的位移重复计入（NYCD-510 M1 往返漂移）。
+                if (movedWhilePending) emitPendingMove(beforeX, beforeY, x, y)
+                return
+            }
+            state = State.Dragging
+            longPressArmed = false
+            leftButtonHeld = true
+            doubleTapArmed = false
+            onButton?.invoke(BUTTON_LEFT, downX, downY, true, false)
+            // 位置帧先补到当前点再发位移：绝对语义下拖动就是「位置流 + 左键按着」，
+            // 少了这一帧，从按下到越过阈值的那一段位移在绝对语义里就丢了。
+            onTrack?.invoke(x, y)
+            emitPendingMove(beforeX, beforeY, x, y)
+            return
+        }
+        // 位置先于定性上报：绝对语义下光标从第一像素起就要跟手。
+        onTrack?.invoke(x, y)
+        val moved = distanceFromDown(x, y)
+        if (moved >= tapSlopPx) {
+            // 越过阈值：定性为拖动，并把「从落点到当前点」这一整段位移补发一次，
+            // 避免第一段位移丢失（否则起步会少走十几像素，手感发钝）。
+            state = State.Dragging
+            doubleTapArmed = false
+            emitPendingMove(beforeX, beforeY, x, y)
+        } else if (!doubleTapArmed && (moved >= moveStartSlopPx || movedWhilePending)) {
+            // 起手阈值（8dp 量级）就发相对位移，触摸板不用等满 12dp 才动；
+            // 判定阈值没变：这段里抬手仍是轻点/长按（光标最多先挪这一小段）。
+            // 一旦开始发增量，Pending 内后续每帧都要发（含回到 8dp 死区里的回摆）：
+            // 否则 lastX 在走而位移被吞，再越线按增量补会重复计入（NYCD-510 M1）。
+            // 双击第二下例外：手抖若先把光标挪了，Windows 的双击空间阈值会失效
+            // （DESK-05），所以第二下仍等越过 tapSlop 才发位移。
+            emitPendingMove(beforeX, beforeY, x, y)
+        }
+        // 还没起手（未到 8dp、且没开始发过增量）时故意不发相对位移：否则轻点时
+        // 远端光标会先抖一下。（绝对定位不受影响 —— 那是 onTrack 的事。）
+    }
+
+    /**
+     * Pending 阶段（含越过拖动阈值的那一帧）发相对位移：第一次越过 [moveStartSlopPx] 时
+     * 从落点补发整段并记下 [movedWhilePending]；之后只发上一帧到当前帧的增量，避免重复。
+     */
+    private fun emitPendingMove(beforeX: Float, beforeY: Float, x: Float, y: Float) {
+        if (movedWhilePending) {
+            emitMove(beforeX, beforeY, x, y)
+        } else {
+            emitMove(downX, downY, x, y)
+            movedWhilePending = true
         }
     }
 
@@ -422,6 +471,7 @@ class TouchGestureTracker(
                 leftButtonHeld = false
             }
             state = State.Idle
+            movedWhilePending = false
             return
         }
         if (state != State.Pending) return
@@ -463,6 +513,7 @@ class TouchGestureTracker(
             onButton?.invoke(BUTTON_RIGHT, downX, downY, false, false)
         }
         doubleTapArmed = false
+        movedWhilePending = false
         state = State.Idle
     }
 
@@ -511,6 +562,7 @@ class TouchGestureTracker(
         // 上一次的定性也清：切模式/取消之后诊断层还挂着「平移」，会让人以为刚才那一下判成了平移。
         lastVerdict = GestureVerdict.IDLE
         span0 = NO_SPAN
+        movedWhilePending = false
         endMultiFingerGesture()
         lastSpan = NO_SPAN
         if (hadLeftDown) onRelease?.invoke()
@@ -523,6 +575,7 @@ class TouchGestureTracker(
             leftButtonHeld = false
         }
         longPressArmed = false
+        movedWhilePending = false
         lastTapTimeMs = NO_TIME
     }
 
@@ -719,6 +772,16 @@ class TouchGestureTracker(
 
         /** 12dp：小于系统 touchSlop 的常见值（8dp）之上留一点余量，避免手抖被误判成拖动。 */
         const val DEFAULT_TAP_SLOP_DP: Float = 12f
+
+        /**
+         * 8dp：相对位移开始上报的阈值（= Android 系统 touchSlop 量级）。
+         *
+         * 旧口径要等满 [DEFAULT_TAP_SLOP_DP]（12dp，@560dpi≈42px）才发第一条相对位移，
+         * 触摸板起手「先不动再跳一格」；降到 8dp（≈28px）后起手更跟手，而轻点/长按的
+         * 判定仍用 [DEFAULT_TAP_SLOP_DP]（语义不变）。代价：8–12dp 之间抬手仍是轻点，
+         * 但这段已经发出的相对位移不会撤回，远端光标最多先挪约 8dp×增益（取舍见报告）。
+         */
+        const val DEFAULT_MOVE_START_SLOP_DP: Float = 8f
 
         /**
          * 24dp：双指平移时两指间距天然有抖动（两根手指不可能完全同步），

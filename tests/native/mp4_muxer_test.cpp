@@ -52,24 +52,21 @@ TEST(mp4_muxer_parse_sps_dimensions) {
 }
 
 TEST(mp4_muxer_scan_access_unit) {
-  const std::vector<std::uint8_t> sps = Sps320();
-  const std::vector<std::uint8_t> pps = Pps();
-  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x11);
+  const RecordingFrames frames = MakeRecordingFrames(0x11, 0x22, 0x33);
   H264AccessUnitInfo info{};
-  CHECK(nycdesk::media::ScanH264AccessUnit(key.data(), key.size(), &info));
+  CHECK(nycdesk::media::ScanH264AccessUnit(frames.key.data(), frames.key.size(), &info));
   CHECK(info.has_idr);
   CHECK(info.has_sps);
   CHECK(info.has_pps);
-  CHECK(info.sps == sps);
-  CHECK(info.pps == pps);
+  CHECK(info.sps == Sps320());
+  CHECK(info.pps == Pps());
 
   // 3 字节起始码同样识别。
-  const std::vector<std::uint8_t> key3 = MakeKeyframeAu(sps, pps, 0x22, true);
+  const std::vector<std::uint8_t> key3 = Keyframe320(0x22, true);
   CHECK(nycdesk::media::ScanH264AccessUnit(key3.data(), key3.size(), &info));
   CHECK(info.has_idr && info.has_sps && info.has_pps);
 
-  const std::vector<std::uint8_t> delta = MakeDeltaAu(0x33);
-  CHECK(nycdesk::media::ScanH264AccessUnit(delta.data(), delta.size(), &info));
+  CHECK(nycdesk::media::ScanH264AccessUnit(frames.delta2.data(), frames.delta2.size(), &info));
   CHECK(!info.has_idr);
   CHECK(!info.has_sps);
   CHECK(!info.has_pps);
@@ -88,16 +85,16 @@ TEST(mp4_muxer_writes_valid_single_track_file) {
   const std::string final_path = (scratch.root / "NYCDesk-screen-1000.mp4").u8string();
   const std::vector<std::uint8_t> sps = Sps320();
   const std::vector<std::uint8_t> pps = Pps();
-  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x11);
-  const std::vector<std::uint8_t> delta1 = MakeDeltaAu(0x22);
-  const std::vector<std::uint8_t> delta2 = MakeDeltaAu(0x33);
+  const RecordingFrames frames = MakeRecordingFrames(0x11, 0x22, 0x33);
 
   Mp4Muxer muxer;
   CHECK(nycdesk::IsOk(muxer.Open(final_path)));
   CHECK(PathExists(std::filesystem::u8path(final_path + ".part")));
-  CHECK(nycdesk::IsOk(muxer.AddSample(key.data(), key.size(), 1'000'000, true)));
-  CHECK(nycdesk::IsOk(muxer.AddSample(delta1.data(), delta1.size(), 1'033'333, false)));
-  CHECK(nycdesk::IsOk(muxer.AddSample(delta2.data(), delta2.size(), 1'066'666, false)));
+  CHECK(nycdesk::IsOk(muxer.AddSample(frames.key.data(), frames.key.size(), 1'000'000, true)));
+  CHECK(nycdesk::IsOk(
+      muxer.AddSample(frames.delta1.data(), frames.delta1.size(), 1'033'333, false)));
+  CHECK(nycdesk::IsOk(
+      muxer.AddSample(frames.delta2.data(), frames.delta2.size(), 1'066'666, false)));
   CHECK(nycdesk::IsOk(muxer.Finish(1'100'000)));
   CHECK_EQ(muxer.sample_count(), 3u);
   CHECK_EQ(muxer.width(), 320u);
@@ -109,6 +106,13 @@ TEST(mp4_muxer_writes_valid_single_track_file) {
   CHECK(Mp4Muxer::VerifyFile(final_path, nullptr));
 
   const std::vector<std::uint8_t> file = ReadWhole(std::filesystem::u8path(final_path));
+  // 字节级对照：大端读写换成公共实现后，同一输入的封装输出逐字节不变（730 字节 + FNV-1a 64）。
+  CHECK_EQ(file.size(), static_cast<std::size_t>(730));
+  std::uint64_t fnv1a = 1469598103934665603ull;
+  for (const std::uint8_t byte : file) {
+    fnv1a = (fnv1a ^ byte) * 1099511628211ull;
+  }
+  CHECK_EQ(fnv1a, 0xa2f6124b3f3b3993ull);
   const std::vector<Box> top = ReadBoxes(file, 0, file.size());
   CHECK_EQ(top.size(), static_cast<std::size_t>(3));
   if (top.size() != 3) {
@@ -128,23 +132,23 @@ TEST(mp4_muxer_writes_valid_single_track_file) {
   const Box* mvhd = FindBox(moov_children, "mvhd");
   const Box* trak = FindBox(moov_children, "trak");
   CHECK(mvhd != nullptr && trak != nullptr);
-  CHECK_EQ(Be32(file.data() + mvhd->offset + mvhd->header + 12), 1000u);  // timescale
-  CHECK_EQ(Be32(file.data() + mvhd->offset + mvhd->header + 16), 100u);   // duration
+  CHECK_EQ(ReadBe32(file.data() + mvhd->offset + mvhd->header + 12), 1000u);  // timescale
+  CHECK_EQ(ReadBe32(file.data() + mvhd->offset + mvhd->header + 16), 100u);   // duration
 
   const std::vector<Box> trak_children = ChildBoxes(file, *trak);
   const Box* tkhd = FindBox(trak_children, "tkhd");
   const Box* mdia = FindBox(trak_children, "mdia");
   CHECK(tkhd != nullptr && mdia != nullptr);
-  CHECK_EQ(Be32(file.data() + tkhd->offset + tkhd->size - 8), 320u << 16);
-  CHECK_EQ(Be32(file.data() + tkhd->offset + tkhd->size - 4), 240u << 16);
+  CHECK_EQ(ReadBe32(file.data() + tkhd->offset + tkhd->size - 8), 320u << 16);
+  CHECK_EQ(ReadBe32(file.data() + tkhd->offset + tkhd->size - 4), 240u << 16);
 
   const std::vector<Box> mdia_children = ChildBoxes(file, *mdia);
   const Box* mdhd = FindBox(mdia_children, "mdhd");
   const Box* hdlr = FindBox(mdia_children, "hdlr");
   const Box* minf = FindBox(mdia_children, "minf");
   CHECK(mdhd != nullptr && hdlr != nullptr && minf != nullptr);
-  CHECK_EQ(Be32(file.data() + mdhd->offset + mdhd->header + 12), 1000u);
-  CHECK_EQ(Be32(file.data() + mdhd->offset + mdhd->header + 16), 100u);
+  CHECK_EQ(ReadBe32(file.data() + mdhd->offset + mdhd->header + 12), 1000u);
+  CHECK_EQ(ReadBe32(file.data() + mdhd->offset + mdhd->header + 16), 100u);
   CHECK_EQ(std::memcmp(file.data() + hdlr->offset + hdlr->header + 8, "vide", 4), 0);
 
   const std::vector<Box> minf_children = ChildBoxes(file, *minf);
@@ -196,45 +200,45 @@ TEST(mp4_muxer_writes_valid_single_track_file) {
   CHECK_EQ(std::memcmp(avcc + pps_field + 3, pps.data(), pps.size()), 0);
 
   // stts：3 个样本（33ms、33ms、34ms）→ 总时长 100ms。
-  const std::uint32_t stts_entries = Be32(file.data() + stts->offset + stts->header + 4);
+  const std::uint32_t stts_entries = ReadBe32(file.data() + stts->offset + stts->header + 4);
   std::uint32_t total_delta = 0;
   std::uint32_t total_count = 0;
   for (std::uint32_t index = 0; index < stts_entries; ++index) {
     const std::size_t at = stts->offset + stts->header + 8 + index * 8;
-    total_count += Be32(file.data() + at);
-    total_delta += Be32(file.data() + at) * Be32(file.data() + at + 4);
+    total_count += ReadBe32(file.data() + at);
+    total_delta += ReadBe32(file.data() + at) * ReadBe32(file.data() + at + 4);
   }
   CHECK_EQ(total_count, 3u);
   CHECK_EQ(total_delta, 100u);
 
   // stss：只列同步样本 1。
-  CHECK_EQ(Be32(file.data() + stss->offset + stss->header + 4), 1u);
-  CHECK_EQ(Be32(file.data() + stss->offset + stss->header + 8), 1u);
+  CHECK_EQ(ReadBe32(file.data() + stss->offset + stss->header + 4), 1u);
+  CHECK_EQ(ReadBe32(file.data() + stss->offset + stss->header + 8), 1u);
 
   // stsc：单块，samples_per_chunk = 3。
-  CHECK_EQ(Be32(file.data() + stsc->offset + stsc->header + 4), 1u);
-  CHECK_EQ(Be32(file.data() + stsc->offset + stsc->header + 12), 3u);
+  CHECK_EQ(ReadBe32(file.data() + stsc->offset + stsc->header + 4), 1u);
+  CHECK_EQ(ReadBe32(file.data() + stsc->offset + stsc->header + 12), 3u);
 
   // stsz：3 个样本，大小 = 4 + NAL 长（SPS/PPS 不进样本）。
-  CHECK_EQ(Be32(file.data() + stsz->offset + stsz->header + 4), 0u);
-  CHECK_EQ(Be32(file.data() + stsz->offset + stsz->header + 8), 3u);
+  CHECK_EQ(ReadBe32(file.data() + stsz->offset + stsz->header + 4), 0u);
+  CHECK_EQ(ReadBe32(file.data() + stsz->offset + stsz->header + 8), 3u);
   const std::uint32_t expected_sizes[3] = {
       static_cast<std::uint32_t>(4 + IdrNal(0x11).size()),
       static_cast<std::uint32_t>(4 + DeltaNal(0x22).size()),
       static_cast<std::uint32_t>(4 + DeltaNal(0x33).size())};
   for (int index = 0; index < 3; ++index) {
-    CHECK_EQ(Be32(file.data() + stsz->offset + stsz->header + 12 + index * 4),
+    CHECK_EQ(ReadBe32(file.data() + stsz->offset + stsz->header + 12 + index * 4),
              expected_sizes[index]);
   }
 
   // stco 指向 mdat 载荷起点；样本是 4 字节长度前缀的 AVCC。
-  CHECK_EQ(Be32(file.data() + stco->offset + stco->header + 4), 1u);
-  const std::uint32_t chunk_offset = Be32(file.data() + stco->offset + stco->header + 8);
+  CHECK_EQ(ReadBe32(file.data() + stco->offset + stco->header + 4), 1u);
+  const std::uint32_t chunk_offset = ReadBe32(file.data() + stco->offset + stco->header + 8);
   CHECK_EQ(static_cast<std::size_t>(chunk_offset), top[1].offset + top[1].header);
-  CHECK_EQ(Be32(file.data() + chunk_offset), static_cast<std::uint32_t>(IdrNal(0x11).size()));
+  CHECK_EQ(ReadBe32(file.data() + chunk_offset), static_cast<std::uint32_t>(IdrNal(0x11).size()));
   CHECK_EQ(std::memcmp(file.data() + chunk_offset + 4, IdrNal(0x11).data(), IdrNal(0x11).size()),
            0);
-  const std::uint32_t mdat_size = Be32(file.data() + top[1].offset);
+  const std::uint32_t mdat_size = ReadBe32(file.data() + top[1].offset);
   CHECK_EQ(static_cast<std::size_t>(mdat_size),
            top[1].header + expected_sizes[0] + expected_sizes[1] + expected_sizes[2]);
 }
@@ -246,8 +250,6 @@ TEST(mp4_muxer_rejects_bad_first_samples) {
     return;
   }
   const std::string final_path = (scratch.root / "bad.mp4").u8string();
-  const std::vector<std::uint8_t> sps = Sps320();
-  const std::vector<std::uint8_t> pps = Pps();
   const std::vector<std::uint8_t> delta = MakeDeltaAu(0x44);
 
   // 首帧不是 keyframe 位。
@@ -348,13 +350,13 @@ TEST(mp4_muxer_pts_strictly_increasing_and_cropped_sps) {
   if (stts == nullptr) {
     return;
   }
-  const std::uint32_t entries = Be32(file.data() + stts->offset + stts->header + 4);
+  const std::uint32_t entries = ReadBe32(file.data() + stts->offset + stts->header + 4);
   std::uint32_t previous_end = 0;
   std::uint32_t last_delta = 0;
   for (std::uint32_t index = 0; index < entries; ++index) {
     const std::size_t at = stts->offset + stts->header + 8 + index * 8;
-    const std::uint32_t count = Be32(file.data() + at);
-    const std::uint32_t sample_delta = Be32(file.data() + at + 4);
+    const std::uint32_t count = ReadBe32(file.data() + at);
+    const std::uint32_t sample_delta = ReadBe32(file.data() + at + 4);
     CHECK(sample_delta >= 1u);
     last_delta = sample_delta;
     previous_end += count * sample_delta;
@@ -371,9 +373,7 @@ TEST(mp4_muxer_no_overwrite_and_part_exclusive) {
   }
   const std::filesystem::path final_path = scratch.root / "NYCDesk-screen-42.mp4";
   CHECK(nycdesk::test::WriteRawFile(final_path, "user-file"));
-  const std::vector<std::uint8_t> sps = Sps320();
-  const std::vector<std::uint8_t> pps = Pps();
-  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x12);
+  const std::vector<std::uint8_t> key = Keyframe320(0x12);
 
   // .part 已存在 → Open 拒绝（独占创建）。
   {
@@ -410,9 +410,7 @@ TEST(mp4_muxer_verify_rejects_truncated_file) {
     return;
   }
   const std::string final_path = (scratch.root / "ok.mp4").u8string();
-  const std::vector<std::uint8_t> sps = Sps320();
-  const std::vector<std::uint8_t> pps = Pps();
-  const std::vector<std::uint8_t> key = MakeKeyframeAu(sps, pps, 0x13);
+  const std::vector<std::uint8_t> key = Keyframe320(0x13);
   Mp4Muxer muxer;
   CHECK(nycdesk::IsOk(muxer.Open(final_path)));
   CHECK(nycdesk::IsOk(muxer.AddSample(key.data(), key.size(), 0, true)));
