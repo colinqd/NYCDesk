@@ -7,18 +7,100 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdint>
+#include <cwchar>
 #include <filesystem>
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "nycdesk/errors_gen.hpp"
 #include "nycdesk/platform/file_canonical.hpp"
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace nycdesk {
 namespace session {
 
 namespace fs = std::filesystem;
+
+namespace {
+
+// 整机根：Windows 是全部逻辑盘符（盘根），POSIX 只有 "/"。
+// 空 root 在 Windows 上走"此电脑"虚拟根；在 POSIX 上等价于 "/"。
+std::vector<std::string> FilesystemRoots() {
+#if defined(_WIN32)
+  wchar_t buffer[512] = {};
+  const DWORD length =
+      ::GetLogicalDriveStringsW(static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0]) - 1), buffer);
+  std::vector<std::string> roots;
+  if (length == 0 || length >= sizeof(buffer) / sizeof(buffer[0])) {
+    return roots;
+  }
+  for (const wchar_t* cursor = buffer; *cursor != L'\0';
+       cursor += std::wcslen(cursor) + 1) {
+    const UINT type = ::GetDriveTypeW(cursor);
+    if (type == DRIVE_UNKNOWN || type == DRIVE_NO_ROOT_DIR) {
+      continue;
+    }
+    std::string root = fs::path(cursor).u8string();
+    if (!root.empty()) {
+      roots.push_back(std::move(root));
+    }
+  }
+  return roots;
+#else
+  return {std::string("/")};
+#endif
+}
+
+bool IsDriveDesignator(std::string_view part) {
+  if (part.size() != 2 || part[1] != ':') {
+    return false;
+  }
+  const unsigned char first = static_cast<unsigned char>(part[0]);
+  return std::isalpha(first) != 0;
+}
+
+bool IsDriveRooted(const std::string& relative) {
+  return relative.size() >= 2 && IsDriveDesignator(std::string_view(relative).substr(0, 2)) &&
+         (relative.size() == 2 || relative[2] == '/');
+}
+
+#if defined(_WIN32)
+bool UsesVirtualRoot(const std::string& root) { return root.empty(); }
+#else
+bool UsesVirtualRoot(const std::string& /*root*/) { return false; }
+#endif
+
+fs::path BuildLexicalPath(const std::string& root, const std::string& relative) {
+  if (UsesVirtualRoot(root)) {
+    if (relative == ".") {
+      return fs::path();
+    }
+    const std::string drive_root = relative.substr(0, 2) + "\\";
+    fs::path path = fs::u8path(drive_root);
+    if (relative.size() > 2) {
+      path /= fs::u8path(relative.substr(3));
+    }
+    return path;
+  }
+  fs::path path = fs::u8path(root.empty() ? std::string("/") : root);
+  if (relative != ".") {
+    path /= fs::u8path(relative);
+  }
+  return path;
+}
+
+}  // namespace
 
 const char* BrowsePathStatusName(BrowsePathStatus status) noexcept {
   switch (status) {
@@ -54,7 +136,12 @@ const char* BrowseFailureName(BrowseFailure failure) noexcept {
   return "unknown";
 }
 
-BrowsePathStatus NormalizeBrowsePath(std::string_view requested, std::string* normalized) {
+bool IsBrowseRootPath(const std::string& normalized_relative) {
+  return normalized_relative == "." || IsDriveDesignator(normalized_relative);
+}
+
+BrowsePathStatus NormalizeBrowsePath(std::string_view requested, std::string* normalized,
+                                     bool allow_drive_prefix) {
   if (normalized == nullptr) {
     return BrowsePathStatus::Empty;
   }
@@ -62,7 +149,7 @@ BrowsePathStatus NormalizeBrowsePath(std::string_view requested, std::string* no
   if (requested.empty()) {
     return BrowsePathStatus::Empty;
   }
-  // 先看首字节：'/' 开头就是绝对路径。盘符（`C:`）由下面的 ':' 拒绝覆盖。
+  // 先看首字节：'/' 开头就是绝对路径。盘符（`C:`）在整机根模式下只允许作为首段。
   if (requested.front() == '/') {
     return BrowsePathStatus::Absolute;
   }
@@ -77,35 +164,45 @@ BrowsePathStatus NormalizeBrowsePath(std::string_view requested, std::string* no
       if (byte < 0x20 || byte == 0x7F) {
         return BrowsePathStatus::IllegalChar;
       }
-      // '\\' 与 ':' 在本协议里不是"另一种写法"，而是绕过 '/' 归一的入口：
+      // '\\' 在本协议里不是"另一种写法"，而是绕过 '/' 归一的入口：
       // `..\..\Windows` 按 '/' 切分是一个普通名字，而 Windows 会把它当两级上跳。
-      if (raw == '\\' || raw == ':') {
+      if (raw == '\\') {
         return BrowsePathStatus::IllegalChar;
       }
     }
-    if (part == "..") {
-      // 从根上方出去 = 逃逸。`a/../b` 走到这里时栈里只有 "a"：弹一次之后仍非空，合法。
-      if (normalized->empty()) {
-        return BrowsePathStatus::Escape;
-      }
-      const std::size_t cut = normalized->rfind('/');
-      if (cut == std::string::npos) {
-        normalized->clear();
-      } else {
-        normalized->erase(cut);
-      }
-    } else if (!part.empty() && part != ".") {
-      // 单段长度上限取 Windows 的 255：更长的名字在目标平台上根本建不出来，接受它只会
-      // 让错误从"路径非法"漂移到 OS 的怪 errno。
-      if (part.size() > 255) {
+    if (allow_drive_prefix && normalized->empty() && IsDriveDesignator(part)) {
+      char drive = static_cast<char>(std::toupper(static_cast<unsigned char>(part[0])));
+      normalized->push_back(drive);
+      normalized->push_back(':');
+    } else {
+      // 冒号只允许出现在首段盘符里；其余位置（NTFS 数据流 `file.txt:stream`）一律拒绝。
+      if (part.find(':') != std::string_view::npos) {
         return BrowsePathStatus::IllegalChar;
       }
-      if (!normalized->empty()) {
-        normalized->push_back('/');
-      }
-      normalized->append(part.data(), part.size());
-      if (normalized->size() > kBrowsePathMaxBytes) {
-        return BrowsePathStatus::IllegalChar;
+      if (part == "..") {
+        // 从根上方出去 = 逃逸。`a/../b` 走到这里时栈里只有 "a"：弹一次之后仍非空，合法。
+        if (normalized->empty()) {
+          return BrowsePathStatus::Escape;
+        }
+        const std::size_t cut = normalized->rfind('/');
+        if (cut == std::string::npos) {
+          normalized->clear();
+        } else {
+          normalized->erase(cut);
+        }
+      } else if (!part.empty() && part != ".") {
+        // 单段长度上限取 Windows 的 255：更长的名字在目标平台上根本建不出来，接受它只会
+        // 让错误从"路径非法"漂移到 OS 的怪 errno。
+        if (part.size() > 255) {
+          return BrowsePathStatus::IllegalChar;
+        }
+        if (!normalized->empty()) {
+          normalized->push_back('/');
+        }
+        normalized->append(part.data(), part.size());
+        if (normalized->size() > kBrowsePathMaxBytes) {
+          return BrowsePathStatus::IllegalChar;
+        }
       }
     }
     if (slash == std::string_view::npos) {
@@ -176,6 +273,16 @@ bool PathWithin(const fs::path& root, const fs::path& target) {
   return true;
 }
 
+bool PathWithinAny(const std::vector<std::string>& roots, const std::string& absolute) {
+  const fs::path target = fs::u8path(absolute);
+  for (const std::string& root : roots) {
+    if (PathWithin(fs::u8path(root), target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool CaseFoldLess(std::string_view left, std::string_view right) {
   const std::size_t shared = std::min(left.size(), right.size());
   for (std::size_t i = 0; i < shared; ++i) {
@@ -196,6 +303,7 @@ struct Resolved {
   BrowseFailure failure{BrowseFailure::None};
   std::string relative;
   std::string absolute;  // 符号链接已解析的绝对路径
+  std::string root_absolute;  // 显式目录根的解析后绝对路径（仅用于显示；整机根为空）
   bool is_dir{false};
   bool is_regular{false};
   std::string detail;
@@ -208,27 +316,74 @@ struct Resolved {
 // 根外的目录链接会被判成"在根内"，而列表与下载照样能进去。
 Resolved ResolveInsideRoot(const std::string& root, const std::string& requested) {
   Resolved out;
-  if (root.empty()) {
-    out.failure = BrowseFailure::NotFound;
-    out.detail = "browse root unavailable on this machine";
-    return out;
-  }
-  const BrowsePathStatus normalized = NormalizeBrowsePath(requested, &out.relative);
+  const bool virtual_root = UsesVirtualRoot(root);
+  const BrowsePathStatus normalized =
+      NormalizeBrowsePath(requested, &out.relative, virtual_root);
   if (normalized != BrowsePathStatus::Ok) {
     out.failure = BrowseFailure::AccessDenied;
     out.detail = std::string("rejected path: ") + BrowsePathStatusName(normalized);
     return out;
   }
+  if (virtual_root) {
+    // "此电脑"本身不是文件系统目录：列它走 ListBrowseDirectory 的盘符分支，
+    // 其余操作（下载/上传/写）必须明确选一个盘。
+    if (out.relative == ".") {
+      out.failure = BrowseFailure::AccessDenied;
+      out.detail = "the drive list is not a directory; choose a drive first";
+      return out;
+    }
+    if (!IsDriveRooted(out.relative)) {
+      out.failure = BrowseFailure::AccessDenied;
+      out.detail = "path must start with a drive (for example C:/)";
+      return out;
+    }
+    const std::string drive = out.relative.substr(0, 2);
+    const std::string drive_root = drive + "\\";
+    platform::FinalPath drive_final;
+    const Status drive_status = platform::FinalPathOfExisting(drive_root, &drive_final);
+    if (!IsOk(drive_status)) {
+      out.failure = drive_status == Status::NotFound ? BrowseFailure::NotFound
+                                                     : FailureFromStatus(drive_status, &out.detail);
+      if (out.failure == BrowseFailure::NotFound) {
+        out.detail = "drive is not available: " + drive;
+      }
+      return out;
+    }
+    fs::path target = fs::u8path(drive_root);
+    if (out.relative.size() > 2) {
+      target /= fs::u8path(out.relative.substr(3));
+    }
+    platform::FinalPath target_final;
+    const Status target_status = platform::FinalPathOfExisting(target.u8string(), &target_final);
+    if (!IsOk(target_status)) {
+      out.failure = FailureFromStatus(target_status, &out.detail);
+      return out;
+    }
+    std::vector<std::string> allowed_roots;
+    for (const std::string& candidate : FilesystemRoots()) {
+      platform::FinalPath candidate_final;
+      if (IsOk(platform::FinalPathOfExisting(candidate, &candidate_final))) {
+        allowed_roots.push_back(candidate_final.path);
+      }
+    }
+    if (!PathWithinAny(allowed_roots, target_final.path)) {
+      out.failure = BrowseFailure::AccessDenied;
+      out.detail = "resolved path is outside all drives";
+      return out;
+    }
+    out.absolute = target_final.path;
+    out.is_dir = target_final.is_dir;
+    out.is_regular = target_final.is_regular;
+    return out;
+  }
   platform::FinalPath root_final;
-  const Status root_status = platform::FinalPathOfExisting(root, &root_final);
+  const Status root_status = platform::FinalPathOfExisting(
+      root.empty() ? std::string("/") : root, &root_final);
   if (!IsOk(root_status)) {
     out.failure = FailureFromStatus(root_status, &out.detail);
     return out;
   }
-  fs::path target = fs::u8path(root);
-  if (out.relative != ".") {
-    target /= fs::u8path(out.relative);
-  }
+  fs::path target = BuildLexicalPath(root, out.relative);
   platform::FinalPath target_final;
   const Status target_status = platform::FinalPathOfExisting(target.u8string(), &target_final);
   if (!IsOk(target_status)) {
@@ -241,6 +396,7 @@ Resolved ResolveInsideRoot(const std::string& root, const std::string& requested
     return out;
   }
   out.absolute = target_final.path;
+  out.root_absolute = root_final.path;
   out.is_dir = target_final.is_dir;
   out.is_regular = target_final.is_regular;
   return out;
@@ -261,6 +417,44 @@ std::size_t ParsePageToken(std::string_view token, std::size_t fallback) {
     }
   }
   return value;
+}
+
+struct Row {
+  std::string name;
+  bool is_dir;
+  std::uint64_t size;
+};
+
+void FillPage(std::vector<Row>* rows, const std::string& page_token, std::size_t page_items,
+              BrowseListing* out) {
+  std::sort(rows->begin(), rows->end(), [](const Row& left, const Row& right) {
+    if (left.is_dir != right.is_dir) {
+      return left.is_dir;
+    }
+    if (CaseFoldLess(left.name, right.name)) {
+      return true;
+    }
+    if (CaseFoldLess(right.name, left.name)) {
+      return false;
+    }
+    return left.name < right.name;
+  });
+  const std::size_t start = ParsePageToken(page_token, rows->size());
+  if (start >= rows->size() || page_items == 0) {
+    return;
+  }
+  const std::size_t stop = std::min(rows->size(), start + page_items);
+  out->entries.reserve(stop - start);
+  for (std::size_t i = start; i < stop; ++i) {
+    protocol::FileEntry entry{};
+    entry.name = (*rows)[i].name;
+    entry.size = (*rows)[i].size;
+    entry.is_dir = (*rows)[i].is_dir;
+    out->entries.push_back(std::move(entry));
+  }
+  if (stop < rows->size()) {
+    out->next_page_token = std::to_string(stop);
+  }
 }
 
 }  // namespace
@@ -306,6 +500,42 @@ bool BrowsePathWithin(const std::string& parent, const std::string& target) {
   return PathWithin(fs::u8path(parent), fs::u8path(target));
 }
 
+BrowseFailure ResolveBrowseRootScope(const std::string& root, BrowseRootScope* scope,
+                                     std::string* detail) {
+  if (scope == nullptr) {
+    return BrowseFailure::AccessDenied;
+  }
+  scope->roots.clear();
+  scope->whole_machine = UsesVirtualRoot(root);
+  if (scope->whole_machine) {
+    for (const std::string& candidate : FilesystemRoots()) {
+      platform::FinalPath final;
+      if (IsOk(platform::FinalPathOfExisting(candidate, &final))) {
+        scope->roots.push_back(final.path);
+      }
+    }
+    if (scope->roots.empty()) {
+      if (detail != nullptr) {
+        *detail = "no drives available on this machine";
+      }
+      return BrowseFailure::NotFound;
+    }
+    return BrowseFailure::None;
+  }
+  platform::FinalPath final;
+  const Status status =
+      platform::FinalPathOfExisting(root.empty() ? std::string("/") : root, &final);
+  if (!IsOk(status)) {
+    return FailureFromStatus(status, detail);
+  }
+  scope->roots.push_back(final.path);
+  return BrowseFailure::None;
+}
+
+bool BrowseScopeContains(const BrowseRootScope& scope, const std::string& absolute) {
+  return PathWithinAny(scope.roots, absolute);
+}
+
 BrowseEntryTarget ResolveBrowseEntry(const std::string& root, const std::string& path) {
   BrowseEntryTarget out;
   const Resolved resolved = ResolveInsideRoot(root, path);
@@ -317,10 +547,7 @@ BrowseEntryTarget ResolveBrowseEntry(const std::string& root, const std::string&
   }
   // 词法路径（root + relative）：删除/改名/移动必须作用在**目录项**上。如果这里用
   // resolved.absolute，删一个指向目录的链接就会把那个目录删掉。
-  fs::path lexical = fs::u8path(root);
-  if (resolved.relative != ".") {
-    lexical /= fs::u8path(resolved.relative);
-  }
+  const fs::path lexical = BuildLexicalPath(root, resolved.relative);
   out.absolute = lexical.u8string();
   out.resolved = resolved.absolute;
   out.is_dir = resolved.is_dir;
@@ -335,19 +562,15 @@ BrowseEntryTarget ResolveBrowseEntry(const std::string& root, const std::string&
 BrowseNewTarget ResolveBrowseNewTarget(const std::string& root, const std::string& path,
                                         bool allow_missing_parents) {
   BrowseNewTarget out;
-  if (root.empty()) {
-    out.failure = BrowseFailure::NotFound;
-    out.detail = "browse root unavailable on this machine";
-    return out;
-  }
-  const BrowsePathStatus normalized = NormalizeBrowsePath(path, &out.relative);
+  const BrowsePathStatus normalized =
+      NormalizeBrowsePath(path, &out.relative, UsesVirtualRoot(root));
   if (normalized != BrowsePathStatus::Ok) {
     out.failure = BrowseFailure::AccessDenied;
     out.detail = std::string("rejected path: ") + BrowsePathStatusName(normalized);
     return out;
   }
-  // "a/.." 归一成 "."：那是根本身，不是"在根里建一个叫 … 的东西"。
-  if (out.relative == ".") {
+  // "a/.." 归一成 "."：那是根本身，不是"在根里建一个叫 … 的东西"。盘根（C:）同理。
+  if (IsBrowseRootPath(out.relative)) {
     out.failure = BrowseFailure::AccessDenied;
     out.detail = "refusing to operate on the browse root itself";
     return out;
@@ -375,6 +598,10 @@ BrowseNewTarget ResolveBrowseNewTarget(const std::string& root, const std::strin
     while (ancestor.failure == BrowseFailure::NotFound && probe != ".") {
       const std::size_t cut = probe.rfind('/');
       probe = cut == std::string::npos ? "." : probe.substr(0, cut);
+      // 整机根的 "." 是盘符列表，不是目录：探到这里说明盘符本身不可用，保留 NotFound。
+      if (probe == "." && UsesVirtualRoot(root)) {
+        break;
+      }
       ancestor = ResolveBrowseDirectory(root, probe);
     }
     if (ancestor.failure != BrowseFailure::None) {
@@ -384,15 +611,38 @@ BrowseNewTarget ResolveBrowseNewTarget(const std::string& root, const std::strin
     }
     parent = ancestor;
   }
-  fs::path lexical = fs::u8path(root);
-  lexical /= fs::u8path(out.relative);
-  out.absolute = lexical.u8string();
+  out.absolute = BuildLexicalPath(root, out.relative).u8string();
   return out;
 }
 
 BrowseListing ListBrowseDirectory(const std::string& root, const std::string& path,
                                   const std::string& page_token, std::size_t page_items) {
   BrowseListing out;
+#if defined(_WIN32)
+  if (UsesVirtualRoot(root)) {
+    std::string normalized;
+    const BrowsePathStatus status = NormalizeBrowsePath(path, &normalized, true);
+    if (status != BrowsePathStatus::Ok) {
+      out.path = normalized.empty() ? std::string(".") : normalized;
+      out.failure = BrowseFailure::AccessDenied;
+      out.detail = std::string("rejected path: ") + BrowsePathStatusName(status);
+      return out;
+    }
+    out.path = normalized;
+    if (normalized == ".") {
+      out.root.clear();
+      std::vector<Row> rows;
+      for (const std::string& candidate : FilesystemRoots()) {
+        const std::string name = candidate.substr(0, std::min<std::size_t>(2, candidate.size()));
+        if (name.size() == 2 && name[1] == ':') {
+          rows.push_back(Row{name, true, 0});
+        }
+      }
+      FillPage(&rows, page_token, page_items, &out);
+      return out;
+    }
+  }
+#endif
   const Resolved resolved = ResolveInsideRoot(root, path);
   out.path = resolved.relative;
   out.detail = resolved.detail;
@@ -408,7 +658,7 @@ BrowseListing ListBrowseDirectory(const std::string& root, const std::string& pa
     out.detail = "not a directory";
     return out;
   }
-  out.root = resolved.absolute;
+  out.root = resolved.root_absolute;
   // 不跳过无权限的子项：skip_permission_denied 会把"打不开这个目录"变成"这个目录是空的"，
   // 而用户看到的列表会是错的（少了一整片），日志里也没有任何痕迹。
   std::error_code ec;
@@ -420,11 +670,6 @@ BrowseListing ListBrowseDirectory(const std::string& root, const std::string& pa
     out.detail = std::string("cannot open directory: ") + ec.message();
     return out;
   }
-  struct Row {
-    std::string name;
-    bool is_dir;
-    std::uint64_t size;
-  };
   std::vector<Row> rows;
   const fs::directory_iterator end;
   for (; iterator != end; iterator.increment(ec)) {
@@ -452,36 +697,7 @@ BrowseListing ListBrowseDirectory(const std::string& root, const std::string& pa
     }
     rows.push_back(Row{name, entry_is_dir, entry_is_dir ? 0 : size});
   }
-  // 排序是分页的前提：目录在前、同组按名字（ASCII 折叠，不分 locale）。没有稳定序的话
-  // page_token（下一项下标）在两次请求之间会指向不同的项，用户会看到重复或漏项。
-  std::sort(rows.begin(), rows.end(), [](const Row& left, const Row& right) {
-    if (left.is_dir != right.is_dir) {
-      return left.is_dir;
-    }
-    if (CaseFoldLess(left.name, right.name)) {
-      return true;
-    }
-    if (CaseFoldLess(right.name, left.name)) {
-      return false;
-    }
-    return left.name < right.name;
-  });
-  const std::size_t start = ParsePageToken(page_token, rows.size());
-  if (start >= rows.size() || page_items == 0) {
-    return out;
-  }
-  const std::size_t stop = std::min(rows.size(), start + page_items);
-  out.entries.reserve(stop - start);
-  for (std::size_t i = start; i < stop; ++i) {
-    protocol::FileEntry entry{};
-    entry.name = rows[i].name;
-    entry.size = rows[i].size;
-    entry.is_dir = rows[i].is_dir;
-    out.entries.push_back(std::move(entry));
-  }
-  if (stop < rows.size()) {
-    out.next_page_token = std::to_string(stop);
-  }
+  FillPage(&rows, page_token, page_items, &out);
   return out;
 }
 
@@ -578,12 +794,46 @@ bool FileBrowser::OnGet(const protocol::FileGet& request, protocol::FileGet* res
 
 bool BrowseRelativeOf(const std::string& root, const std::string& absolute,
                       std::string* relative) {
-  if (relative == nullptr || root.empty() || absolute.empty()) {
+  if (relative == nullptr || absolute.empty()) {
     return false;
   }
   relative->clear();
+#if defined(_WIN32)
+  if (UsesVirtualRoot(root)) {
+    platform::FinalPath target_final;
+    if (!IsOk(platform::FinalPathOfExisting(absolute, &target_final))) {
+      return false;
+    }
+    const fs::path target_path = fs::u8path(target_final.path);
+    auto component = target_path.begin();
+    if (component == target_path.end()) {
+      return false;
+    }
+    std::string root_name = component->u8string();
+    if (!IsDriveDesignator(root_name)) {
+      return false;
+    }
+    root_name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(root_name[0])));
+    ++component;
+    if (component == target_path.end() || component->u8string() != "\\") {
+      return false;
+    }
+    ++component;
+    std::string result = root_name;
+    for (; component != target_path.end(); ++component) {
+      const std::string part = component->u8string();
+      if (part.empty()) {
+        continue;
+      }
+      result += "/";
+      result += part;
+    }
+    *relative = result;
+    return true;
+  }
+#endif
   platform::FinalPath root_final;
-  if (!IsOk(platform::FinalPathOfExisting(root, &root_final))) {
+  if (!IsOk(platform::FinalPathOfExisting(root.empty() ? std::string("/") : root, &root_final))) {
     return false;
   }
   platform::FinalPath target_final;

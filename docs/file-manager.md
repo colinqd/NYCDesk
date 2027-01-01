@@ -73,7 +73,7 @@ FFI `nycdesk_file_*` + `NYCDESK_EVENT_FILE_OP`），界面依赖那份契约，�
 | 码 | 界面文案（要点） |
 |---|---|
 | `FILE_DENIED` | 被控端没有开启文件通道：去被控端确认「允许文件传输」是开的 |
-| `FILE_ACCESS_DENIED` | 只允许访问被控端自己的用户目录：用「上一级」回到根目录再试 |
+| `FILE_ACCESS_DENIED` | 被控端没有权限访问这个位置（系统拒绝、路径不存在或不在允许范围）：换一个目录，或检查被控端权限 |
 | `FILE_EXISTS` | 目标已有同名项目：换名字 / 选覆盖 / 先删目标 |
 | `FILE_RECURSIVE_REQUIRED` | 目录操作要确认「含子项」 |
 | `FILE_DISK_FULL` | 被控端磁盘空间不足 |
@@ -134,12 +134,21 @@ FFI `nycdesk_file_*` + `NYCDESK_EVENT_FILE_OP`），界面依赖那份契约，�
 `RemoteFileBrowser` 能列远端目录（`file_list`）；远端写操作走 `net/FmRemoteOperations.kt`
 （`FileOpsMsg` 请求构造 → 应答按请求顺序回填）。
 
-本机侧的根不是某个目录，而是一张**位置表**（`files/LocalRoots.kt`，2026-12-18）：
-整机存储 / 下载 / 文档 / 图片 / 相机 / 电影 / 本应用目录。能列与否**现场探测**
-（`fmCanList`），读不到的那几条当场写「要「所有文件访问」授权」，点它去系统那一页
-（`MANAGE_EXTERNAL_STORAGE`，运行时给、随时可收回；收回后位置表当场退回可读的那几条）。
-为什么要那条权限：这一页的每个动作都按路径工作，和被控端那条相对路径同一套语义；
-SAF 的 tree URI 会把一半动作改写成另一套 API。
+**远端根（2027-01-02，NYCD-512）**：宿主缺省 `--browse-root` 为空 = 整机 —— Windows 上
+`file_list` 的 `.` 返回全部逻辑盘符（`C:` / `D:` …），进入盘符后路径是 `C:/Users/…`；
+盘根与显式目录根一样受保护（不能删/改名/移动/复制盘根本身），其余写操作与传输在 OS
+权限范围内可达任意盘符与目录。POSIX 上整机根就是 `/`。桌面壳不再把 `--browse-root` 写死成
+用户主目录（`controlled_host.dart` 只传接收目录）。显式 `--browse-root <dir>` 仍把范围限制到
+该目录（隔离测试/受限部署），旧客户端照常工作（schema_rev 不变，只改语义）。
+
+本机侧的根不是某个目录，而是一张**位置表**（`files/LocalRoots.kt`，2026-12-18；NYCD-512
+扩到可移动存储卷与 SAF 授权目录）：整机存储 / 可移动存储卷（SD 卡，`StorageManager` 或
+`getExternalFilesDirs` 倒推）/ 下载 / 文档 / 图片 / 相机 / 电影 / 本应用目录 /
+「授权目录」（`ACTION_OPEN_DOCUMENT_TREE` 持久化的 SAF tree，走 `files/FmSafStore.kt` 的
+`DocumentsContract` 浏览/新建/改名/删除）。能列与否**现场探测**（`fmCanList`），读不到的
+那几条当场写「要「所有文件访问」授权」并给提示；目录列不出来（权限/已删除/系统限制）
+在列表区显示原因，不再静默当成空目录。`MANAGE_EXTERNAL_STORAGE` 仍覆盖内部存储与共享
+目录的路径操作；SAF tree 授权给的是 `content://` 命名空间，单独走 document 树。
 
 为什么要这一页（2026-12-16 现场）：旧版拿应用专属目录 `Android/data/<包名>/files` 当根，
 那一层只有本应用写的东西，从它「上一级」会走进 Android 11+ 不允许列举的 `Android/data` ——

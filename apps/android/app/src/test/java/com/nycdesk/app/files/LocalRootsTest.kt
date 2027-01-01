@@ -80,6 +80,39 @@ class LocalRootsTest {
     }
 
     @Test
+    fun volumeRootDerivedFromAppExternalFilesDir() {
+        val volume = tmp.newFolder("storage", "1234-ABCD")
+        val files = File(volume, "Android/data/com.nycdesk.app/files").apply { mkdirs() }
+        assertEquals(volume, fmVolumeRootOf(files))
+        // 应用私有目录（不在 Android/data 结构里）推不出存储卷。
+        val privateDir = tmp.newFolder("data", "user", "0", "com.nycdesk.app", "files")
+        assertNull(fmVolumeRootOf(privateDir))
+    }
+
+    @Test
+    fun removableRootCandidatesExcludePrimaryAndDedupe() {
+        val primary = tmp.newFolder("primary")
+        val sd = tmp.newFolder("sd")
+        val sdFiles = File(sd, "Android/data/com.nycdesk.app/files").apply { mkdirs() }
+        val primaryFiles = File(primary, "Android/data/com.nycdesk.app/files").apply { mkdirs() }
+        val candidates = fmRemovableRootCandidates(primary, listOf<File?>(primaryFiles, sdFiles, sdFiles, null))
+        assertEquals(1, candidates.size)
+        assertEquals(sd.canonicalFile, candidates[0].dir.canonicalFile)
+        assertEquals("存储卡", candidates[0].label)
+    }
+
+    @Test
+    fun safTreeRootNoteAndDisplayName() {
+        val tree = "content://com.android.externalstorage.documents/tree/primary%3ADocuments"
+        val root = FmRoot("授权目录：primary:Documents", File(tree), readable = true, treeUri = tree)
+        val note = fmRootNote(root)
+        assertTrue("SAF 根说明要标明授权目录：$note", note.contains("SAF"))
+        assertTrue(note.contains("primary:Documents"))
+        assertEquals("primary:Documents", fmSafTreeDisplay(tree))
+        assertEquals("1234-ABCD", fmSafTreeDisplay("content://x/tree/1234-ABCD/document/foo"))
+    }
+
+    @Test
     fun rootNoteExplainsAuthorizationForUnreadableRoot() {
         val dir = tmp.newFolder("note")
         val readable = FmRoot("下载", dir, readable = true)

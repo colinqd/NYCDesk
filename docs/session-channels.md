@@ -136,7 +136,7 @@ file_transfer_result send_ok=… send_chunks=… send_bytes=… recv_ok=… recv
 「发送端慢」「通道慢」「接收端落盘慢」，不要只看总时长。
 
 桌面被控端（GUI「允许被控」）默认开启文件通道：`controlledHostArguments()` 恒定带
-`--allow-file-transfer`，浏览根是用户主目录、接收目录是 `Downloads\NYCDesk-recv`。
+`--allow-file-transfer`，浏览根缺省是整机（Windows 全部盘符 / POSIX `/`；`--browse-root <dir>` 可显式限制到目录）、接收目录是 `Downloads\NYCDesk-recv`。
 口径、实现与风险声明原在受控模式文档 §9（已随 2026-12-24 过期文档清理删除）。
 
 跨会话自动续传（`session.file_resume`，id 62）**保留未实现**：native 会话不发送也不处理，

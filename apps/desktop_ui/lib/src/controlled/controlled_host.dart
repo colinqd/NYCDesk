@@ -373,20 +373,15 @@ String? resolveControlledHostExecutable({
       isExecutable: isExecutable,
     );
 
-/// 文件通道的两个目录：浏览根（对方能看的地方）与接收目录（对方能写的地方）。
+/// 文件通道的接收目录（对方能写的地方）。
 ///
-/// 为什么由桌面壳写死、而不是留给宿主 CLI 的缺省值：宿主收到 `--allow-file-transfer`
-/// 后，缺省浏览整个用户主目录、接收目录落在 `Downloads\NYCDesk`。产品里这两个值必须
-/// 与文档、测试说的是同一份；写在一处，改口径只改这里。
+/// 浏览范围不再由壳写死成用户主目录（NYCD-512 用户 2027-01-02：权限范围内要能浏览/操作
+/// 所有盘符与目录）：壳不传 `--browse-root`，宿主默认就是整机（Windows 全部盘符 /
+/// Linux 根目录）。接收目录仍由壳写死并提前建出，与文档、测试同一份口径。
 class ControlledFileDirectories {
-  const ControlledFileDirectories({
-    required this.browseRoot,
-    required this.receiveDirectory,
-  });
+  const ControlledFileDirectories({required this.receiveDirectory});
 
-  /// null = 这台机器上拿不到主目录。此时不编一个路径，交给宿主按它自己的能力决定
-  /// （拿不到就如实拒绝），与 `native/host/main.cpp` 的缺省路径同一口径。
-  final String? browseRoot;
+  /// null = 这台机器上拿不到主目录（不编一个路径，交给宿主如实拒绝）。
   final String? receiveDirectory;
 }
 
@@ -399,14 +394,13 @@ ControlledFileDirectories controlledFileDirectories({
   final bool windows = isWindows ?? Platform.isWindows;
   final String home = (windows ? env['USERPROFILE'] : env['HOME'])?.trim() ?? '';
   if (home.isEmpty) {
-    return const ControlledFileDirectories(browseRoot: null, receiveDirectory: null);
+    return const ControlledFileDirectories(receiveDirectory: null);
   }
   final String separator = pathSeparatorFor(windows);
   final String root = home.length > 1 && home.endsWith(separator)
       ? home.substring(0, home.length - 1)
       : home;
   return ControlledFileDirectories(
-    browseRoot: root,
     receiveDirectory: '$root${separator}Downloads${separator}NYCDesk-recv',
   );
 }
@@ -496,18 +490,15 @@ List<String> controlledHostArguments({
   // `--allow-file-transfer` 是默认拒绝的唯一入口；漏传它，主控端的目录浏览与双向传输
   // 都会拿到 FILE_DENIED，而界面看不出是"壳没接这一位"。
   //
-  // 两个目录写死而不是跟随宿主 CLI 的缺省值：浏览根 = 用户主目录，接收目录 =
-  // `Downloads\NYCDesk-recv`（与用户自己的下载分开）。宿主首次接收时会建接收目录，
-  // 壳在启动前也提前建一次（见 ensureControlledFileReceiveDirectory）。
+  // 接收目录写死而不是跟随宿主 CLI 的缺省值：`Downloads\NYCDesk-recv`（与用户自己的下载
+  // 分开）。宿主首次接收时会建接收目录，壳在启动前也提前建一次（见
+  // ensureControlledFileReceiveDirectory）。浏览根**不传**：宿主缺省 = 整机（Windows 全部
+  // 盘符 / Linux 根目录），由 OS 权限把关（NYCD-512）。
   final ControlledFileDirectories fileDirectories = controlledFileDirectories(
     environment: environment,
     isWindows: isWindows,
   );
   arguments.add('--allow-file-transfer');
-  final String? browseRoot = fileDirectories.browseRoot;
-  if (browseRoot != null) {
-    arguments.addAll(<String>['--browse-root', browseRoot]);
-  }
   final String? receiveDirectory = fileDirectories.receiveDirectory;
   if (receiveDirectory != null) {
     arguments.addAll(<String>['--file-recv-dir', receiveDirectory]);

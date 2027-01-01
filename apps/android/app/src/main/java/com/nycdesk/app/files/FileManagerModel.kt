@@ -16,6 +16,8 @@ data class FsEntry(
     val size: Long,
     val isDir: Boolean,
     val modifiedMs: Long = 0L,
+    /** SAF 授权目录里的 document id（本机文件路径为空）。 */
+    val docId: String = "",
 )
 
 enum class FmSortKey { NAME, SIZE, MODIFIED, TYPE }

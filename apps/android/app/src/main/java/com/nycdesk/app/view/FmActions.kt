@@ -11,6 +11,7 @@ import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.files.FmJob
 import com.nycdesk.app.files.FmConflict
 import com.nycdesk.app.files.fmDescribeError
+import com.nycdesk.app.files.fmLocalDeleteOne
 
 import android.os.Handler
 import java.io.File
@@ -39,7 +40,7 @@ class FmActions(
 
     fun copySelection(targetDir: File) {
         val items = state.selectedEntries
-        if (items.isEmpty() || state.busy) return
+        if (items.isEmpty() || state.busy || state.inSaf) return
         if (!targetDir.isDirectory) return
         state.cancelled = false
         state.applyAll = null
@@ -101,7 +102,6 @@ class FmActions(
         state.cancelled = false
         state.job = FmJob(FmKind.DELETE, items.size)
         onStateChanged()
-        val dir = state.localDir
         worker.execute {
             var succeeded = 0
             val failures = mutableListOf<FmFailure>()
@@ -112,9 +112,9 @@ class FmActions(
                     break
                 }
                 postJob(index, entry.name, 0L, 0L)
-                val error = runCatching { store.delete(File(dir, entry.name)) }.exceptionOrNull()
+                val error = fmLocalDeleteOne(state, store, state.safOps, entry)
                 if (error != null) {
-                    failures.add(FmFailure(entry.name, fmDescribeError(error)))
+                    failures.add(FmFailure(entry.name, error))
                 } else {
                     succeeded++
                 }

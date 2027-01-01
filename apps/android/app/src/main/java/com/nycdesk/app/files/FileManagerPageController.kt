@@ -81,6 +81,8 @@ class FileManagerPageController(
             transferView = transfer,
             onSendFile = onSendFile,
             onClose = { closeManager() },
+            saf = AndroidSafOps(context.contentResolver),
+            onAddSafTree = { fmPickSafTree(context, REQ_PICK_TREE) },
         )
         host.filePaneHostView.addView(
             view,
@@ -100,18 +102,20 @@ class FileManagerPageController(
      * 两者会不一致，而用户看到的就是列表有没有东西）；同一物理目录去重。
      */
     private fun localRoots(): List<FmRoot> {
-        val candidates = mutableListOf(
-            FmRoot("整机存储", Environment.getExternalStorageDirectory()),
-            FmRoot("下载", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)),
-            FmRoot("文档", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)),
-            FmRoot("图片", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)),
-            FmRoot("相机", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)),
-            FmRoot("电影", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)),
-        )
+        val primary = Environment.getExternalStorageDirectory()
+        val candidates = mutableListOf(FmRoot("整机存储", primary))
+        candidates.addAll(fmRemovableRoots(context, primary))
+        candidates += FmRoot("下载", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
+        candidates += FmRoot("文档", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS))
+        candidates += FmRoot("图片", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES))
+        candidates += FmRoot("相机", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM))
+        candidates += FmRoot("电影", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES))
         (context.getExternalFilesDir(null) ?: context.filesDir).let {
             candidates.add(FmRoot("本应用目录（无需授权）", it))
         }
-        return fmUsableRoots(candidates)
+        // SAF 授权目录（用户通过「授权目录」添加的 SD 卡/其它提供方目录）单独追加：
+        // 它们不是 java.io.File 路径，不能进 fmUsableRoots 的现场探测/去重。
+        return fmUsableRoots(candidates) + safTreeRoots(context.contentResolver)
     }
 
     /** 送用户去「所有文件访问」那一页；授权回来 Activity 的 `onResume` 会重新探测位置表。 */
@@ -156,6 +160,11 @@ class FileManagerPageController(
         manager?.onRemoteSnapshot(
             FmRemoteSnapshot(available = false, reason = "会话已结束：重新连上被控端再浏览对方文件"),
         )
+    }
+
+    companion object {
+        /** SAF 目录选择器的请求码（MainActivity.onActivityResult 认这一个）。 */
+        const val REQ_PICK_TREE = 0x4A23
     }
 
     private fun remoteSnapshot(): FmRemoteSnapshot {
