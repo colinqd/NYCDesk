@@ -9,9 +9,10 @@
 //
 // 表里**没有**的两步是平台语义确实相反的：监听端口（POSIX 的 SO_REUSEADDR 只解决
 // TIME_WAIT 重绑，Windows 必须用 SO_EXCLUSIVEADDRUSE 否则端口可被抢绑）与带超时建连
-// （Linux 常驻非阻塞，Windows 建连成功后回到阻塞模式 + select）。把这两步硬合成一个
-// 算法需要一个「建连后是否回阻塞」这类平台开关 —— 那是伪抽象的开始，所以它们留在
-// 各自平台文件的 listen_tcp / connect_tcp 里，common 只调用。
+// （两端都常驻非阻塞 + wait 先等后调，但 Windows 的建连用非阻塞 connect + select 等
+// 可写，POSIX 用 poll；且 Windows accept 出来的连接要补 FIONBIO=1）。把这两步硬合成一个
+// 算法需要平台开关 —— 那是伪抽象的开始，所以它们留在各自平台文件的 listen_tcp /
+// connect_tcp / prepare_accepted 里，common 只调用。
 
 #ifndef NYCDESK_TRANSPORT_NET_PLATFORM_HPP_
 #define NYCDESK_TRANSPORT_NET_PLATFORM_HPP_

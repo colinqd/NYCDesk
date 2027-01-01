@@ -102,6 +102,13 @@ struct HostConfig {
   // 外部停止信号（可空）：置位后 accept 循环退出并返回 Ok。FFI 的 disconnect 与自动化用它；
   // CLI 不设这个指针，行为与以前完全一致。
   std::atomic<bool>* stop_requested{nullptr};
+  // 会话循环空闲睡眠（NYCD-506 P1）：空 = sleep_for。Windows 壳注入高分辨率等待定时器，
+  // 因为 Win11 新版本在启动约 3 秒后把普通 Sleep/sleep_for(1ms) 合并成 ~15.6ms（即使
+  // timeBeginPeriod(1) 成功），循环、光标采样和 WGC 轮询会被压到 ~30 拍/秒以下。
+  // NYCD-511 L2：只在有活跃视频/采集时调用；空闲或 video_enable off 时仍走 sleep_for，
+  // 回到 NYCD-433 的省电节拍（Windows 上 ~64 拍/秒）。
+  using SleepMsFn = void (*)(std::uint32_t ms);
+  SleepMsFn sleep_ms{nullptr};
   // 回声模式（P1-3 联调专用）：把收到的 Input 解出来再编回去发回对端。
   // P1-5 起由真实媒体/输入路径取代，届时本开关应删除而不是留着"备用"。
   bool echo{false};

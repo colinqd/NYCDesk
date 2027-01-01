@@ -15,6 +15,8 @@
 namespace {
 
 using nycdesk::media::kVideoBacklogBudgetMs;
+using nycdesk::session::BacklogRateKbps;
+using nycdesk::session::InflightFrameTracker;
 using nycdesk::session::InflightKeyframeTracker;
 using nycdesk::session::VideoBacklogBytes;
 using nycdesk::session::VideoBacklogLimit;
@@ -36,6 +38,31 @@ TEST(backpressure_backlog_limit_and_ms_share_one_unit) {
   CHECK_EQ(VideoBacklogMs(1000000u, 0u), 0u);
 }
 
+TEST(backpressure_backlog_rate_is_target_floor) {
+  // 内容码率低（静止桌面 323 kbps）且发送侧没有背压时不能拿它当积压折算速率：
+  // 250ms 预算会小于一帧。目标码率是下限；实收高于目标（链路真的更快）时才采用实收。
+  CHECK_EQ(BacklogRateKbps(0u, 4000u, false, 0u), 4000u);
+  CHECK_EQ(BacklogRateKbps(323u, 4000u, false, 0u), 4000u);
+  CHECK_EQ(BacklogRateKbps(323u, 1700u, false, 0u), 1700u);
+  CHECK_EQ(BacklogRateKbps(6000u, 4000u, false, 0u), 6000u);
+}
+
+TEST(backpressure_slow_link_backpressure_uses_measured_rate) {
+  // NYCD-511 M2：24 KB/s = 192 kbps 链路上发送侧已背压时，若仍拿目标 4000 当下限，
+  // 250ms 积压预算会被放大成 125 KB（5.2 秒）、VideoBacklogMs 少报 9 倍以上。
+  // 背压时必须回落到实测链路速率：192 kbps → 250ms 预算 6 KB。
+  const std::uint32_t kbps = BacklogRateKbps(192u, 4000u, /*send_backpressured=*/true, 192u);
+  CHECK_EQ(kbps, 192u);
+  CHECK_EQ(VideoBacklogLimit(kbps), static_cast<std::size_t>(6000u));
+  CHECK_EQ(VideoBacklogMs(12000u, kbps), 500u);
+  // 没有主控端反馈时用 SendQueue 自己实测的发送速率。
+  CHECK_EQ(BacklogRateKbps(0u, 4000u, true, 192u), 192u);
+  // 快链路背压：实测值高于目标时仍以实测为准。
+  CHECK_EQ(BacklogRateKbps(6000u, 4000u, true, 5000u), 6000u);
+  // 静止内容、无发送侧背压时保持目标码率下限（不被 323 kbps 内容码率压小预算）。
+  CHECK_EQ(BacklogRateKbps(192u, 4000u, false, 192u), 4000u);
+}
+
 TEST(backpressure_inflight_keyframe_subtracts_only_unsent_bytes) {
   InflightKeyframeTracker tracker;
   CHECK_EQ(tracker.InflightBytes(1000u), static_cast<std::size_t>(0u));
@@ -52,6 +79,25 @@ TEST(backpressure_inflight_keyframe_subtracts_only_unsent_bytes) {
   CHECK_EQ(tracker.InflightBytes(50000u), static_cast<std::size_t>(200000u));
   tracker.Reset();
   CHECK_EQ(tracker.InflightBytes(50000u), static_cast<std::size_t>(0u));
+}
+
+TEST(backpressure_inflight_frame_tracks_head_not_newest) {
+  InflightFrameTracker tracker;
+  tracker.Enqueue(3000u);  // 队头大帧（瞬变 P 帧）
+  tracker.Enqueue(1200u);  // 后面压着小帧
+  CHECK_EQ(tracker.InflightBytes(0u), static_cast<std::size_t>(3000u));
+  // 队头发了 1000B：还在途 2000B；积压只算后面那 1200B，不是把大帧算成积压。
+  CHECK_EQ(tracker.InflightBytes(1000u), static_cast<std::size_t>(2000u));
+  // 队头发完：队头换成第二颗，积压归零。
+  CHECK_EQ(tracker.InflightBytes(3000u), static_cast<std::size_t>(1200u));
+  CHECK_EQ(tracker.InflightBytes(4200u), static_cast<std::size_t>(0u));
+  // 连续两颗大帧：第一颗发完前第二颗不算队头；全发完归零。
+  tracker.Enqueue(2000u);
+  tracker.Enqueue(1000u);
+  CHECK_EQ(tracker.InflightBytes(4200u), static_cast<std::size_t>(2000u));
+  CHECK_EQ(tracker.InflightBytes(5200u), static_cast<std::size_t>(1000u));
+  tracker.Reset();
+  CHECK_EQ(tracker.InflightBytes(9000u), static_cast<std::size_t>(0u));
 }
 
 TEST(backpressure_backlog_bytes_excludes_inflight_keyframe) {

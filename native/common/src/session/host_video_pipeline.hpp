@@ -63,6 +63,7 @@ class HostVideoPipeline {
       std::uint32_t& encoder_width_in,
       std::uint32_t& encoder_height_in,
       bool& encoder_streamed_in,
+      bool& encoder_has_input_in,
       media::AdaptiveRateController& adaptive_in,
       bool& adaptive_width_known_in,
       media::ScaleRequest& active_scale_in,
@@ -101,7 +102,6 @@ class HostVideoPipeline {
       std::uint32_t& frame_id_base_in,
       std::uint32_t& frame_id_high_water_in,
       std::uint64_t& frame_interval_us_in,
-      std::uint64_t& frame_wire_bytes_in,
       std::uint64_t& frames_dropped_stale_in,
       std::uint64_t& frames_skipped_budget_in,
       bool& gap_pending_in,
@@ -207,6 +207,7 @@ class HostVideoPipeline {
       encoder_width(encoder_width_in),
       encoder_height(encoder_height_in),
       encoder_streamed(encoder_streamed_in),
+      encoder_has_input(encoder_has_input_in),
       adaptive(adaptive_in),
       adaptive_width_known(adaptive_width_known_in),
       active_scale(active_scale_in),
@@ -245,7 +246,6 @@ class HostVideoPipeline {
       frame_id_base(frame_id_base_in),
       frame_id_high_water(frame_id_high_water_in),
       frame_interval_us(frame_interval_us_in),
-      frame_wire_bytes(frame_wire_bytes_in),
       frames_dropped_stale(frames_dropped_stale_in),
       frames_skipped_budget(frames_skipped_budget_in),
       gap_pending(gap_pending_in),
@@ -338,12 +338,26 @@ class HostVideoPipeline {
   }
 
   void Pump();
+  /**
+   * 会话循环是否应该用注入的精确睡眠（NYCD-511 L2）：只有活跃视频/采集才需要高节拍；
+   * 空闲或 video_enable off 时返回 false，循环回到 sleep_for 的原节拍（NYCD-433 省电）。
+   */
+  bool WantsPreciseSleep() const noexcept {
+    return config.video && video_enabled && !video_done &&
+           (capture != nullptr || !stimulus.empty() || !config.stimulus_frames.empty());
+  }
   void ApplyAdaptive();
   Status RequestIdrGated(const std::string& reason, std::uint32_t frame_id, bool bypass_gate,
                          bool peer_needs_reference = false);
   Status ReselectCapture(const char* reason);
   /** 视频道上还没发完的关键帧字节数（反馈门折算积压时扣掉它，见 backpressure.hpp）。 */
   std::size_t InflightKeyframeBytes() const;
+  /**
+   * 在途队头帧的剩余字节数（NYCD-506）：关键帧与 P 帧都算。单帧在飞是必须整颗送达的
+   * 突发，按内容码率折算会变成几百毫秒的假积压，把自适应按到码率地板（1700）→ 预算拒发
+   * → 1s 停顿；队头之后压着的帧才由 VideoBacklogBytes 扣出真积压。
+   */
+  std::size_t InflightFrameBytes();
 
  private:
   void ReleaseEncoder();
@@ -378,6 +392,7 @@ class HostVideoPipeline {
   std::uint32_t& encoder_width;
   std::uint32_t& encoder_height;
   bool& encoder_streamed;
+  bool& encoder_has_input;
   media::AdaptiveRateController& adaptive;
   bool& adaptive_width_known;
   media::ScaleRequest& active_scale;
@@ -416,7 +431,6 @@ class HostVideoPipeline {
   std::uint32_t& frame_id_base;
   std::uint32_t& frame_id_high_water;
   std::uint64_t& frame_interval_us;
-  std::uint64_t& frame_wire_bytes;
   std::uint64_t& frames_dropped_stale;
   std::uint64_t& frames_skipped_budget;
   bool& gap_pending;
@@ -508,8 +522,9 @@ class HostVideoPipeline {
   // 关键帧之后拒发整整一秒（2300 kbps 窗口 330 KB，228 KB 关键帧之后 228+228 > 330）。
   std::uint32_t next_frame_estimate_{4096};
   std::uint32_t last_p_frame_bytes_{0};
-  bool drained_keyframe_{false};
+  std::uint64_t encode_submit_us_{0};
   InflightKeyframeTracker keyframe_inflight_;
+  InflightFrameTracker frame_inflight_;
 
   std::function<void()> print_stats_;
   std::function<void(const char*, bool)> stop_lock_share_;

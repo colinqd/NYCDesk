@@ -50,7 +50,7 @@ struct CropRequest {
   std::uint32_t device_px_width{0};
   /** 主控端本地缩放倍数（1.0 = 适应窗口）。< 1 表示在看全局 → 不裁剪。 */
   double client_scale{1.0};
-  /** 带宽允许的输出宽度上限（0 = 不限）。只影响 out_*，不影响裁剪窗口。 */
+  /** 带宽允许的输出宽度上限（0 = 不限）。只影响 out_*，不影响裁剪窗口；放大态整帧同样生效。 */
   std::uint32_t out_width_cap{0};
 };
 

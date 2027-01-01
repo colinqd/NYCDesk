@@ -15,11 +15,14 @@
 //      则只许如实报 `to=none forced=1`，不许偷偷换后端。
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -52,6 +55,13 @@ constexpr const char* kPairCode = "134013";
 constexpr std::uint16_t kFrameWidth = 64;
 constexpr std::uint16_t kFrameHeight = 64;
 constexpr std::uint32_t kFps = 10;
+
+std::atomic<std::uint64_t> g_sleep_calls{0};
+
+void CountingSleepMs(std::uint32_t ms) {
+  g_sleep_calls.fetch_add(1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
 
 std::vector<nycdesk::CaptureLevel> DefaultLadder() {
   return {nycdesk::CaptureLevel::WgcDisplay, nycdesk::CaptureLevel::GdiDesktop};
@@ -249,6 +259,112 @@ TEST(host_tick_span_input_echo_p99_within_budget) {
   // 粒度 ~15.6ms，200 样本实测 p99 55-60ms。这里按空闲态放宽到 80ms 防 CI 调度假红；
   // 若空闲态也要 ≤50ms，需要另开批改事件驱动/更细粒度睡眠（PR-2 复核 low 6）。
   CHECK(p99 <= 80000ull);
+}
+
+// NYCD-511 L2：精确睡眠只在有活跃视频时启用。空闲（video=false）必须走原来的
+// sleep_for 路径，不许调用注入的 PreciseSleepMs（否则空闲循环被抬到 500-600 拍/秒，
+// 回退 NYCD-433 省电）。
+TEST(host_tick_span_idle_does_not_call_precise_sleep) {
+  g_sleep_calls.store(0);
+  nycdesk::session::HostConfig config = nycdesk::test::WaitingHostConfig(kPairCode, nullptr);
+  config.print_port = false;
+  config.video = false;
+  config.allow_audio = false;
+  config.host_stall_exit_ms = 0;
+  config.sleep_ms = &CountingSleepMs;
+  nycdesk::test::InProcessHost host;
+  const bool started = host.Start(config);
+  const bool handshook = started && host.Handshake(kPairCode);
+  nycdesk::transport::Channel* channel = host.channel();
+  if (handshook && channel != nullptr) {
+    const std::uint64_t until_us = host.clock().NowUs() + 500000ull;
+    (void)nycdesk::test::PumpUntil(*channel, host.clock(), 1000,
+                                   [&host, until_us]() { return host.clock().NowUs() >= until_us; });
+  }
+  host.Stop();
+  const std::uint64_t calls = g_sleep_calls.load();
+  std::printf("  idle_sleep_calls=%llu\n", static_cast<unsigned long long>(calls));
+  CHECK(started);
+  CHECK(handshook);
+  CHECK_EQ(calls, static_cast<std::uint64_t>(0));
+}
+
+// 活跃视频期间必须调用注入的精确睡眠；video_enable off 之后必须立刻停止调用，
+// 回到空闲睡眠节拍（视频关掉后用户以为省电了，循环不能继续用高精度定时器空转）。
+TEST(host_tick_span_video_off_stops_injected_sleep) {
+  nycdesk::test::StallingCaptureBackend backend(kFrameWidth, kFrameHeight);
+  g_sleep_calls.store(0);
+  nycdesk::session::HostConfig config;
+  config.require_code = kPairCode;
+  config.video = true;
+  config.video_fps = kFps;
+  config.video_bitrate_kbps = 2000;
+  config.static_skip = false;
+  config.capture = &backend;
+  config.capture_ladder = DefaultLadder();
+  config.host_stall_exit_ms = 0;
+  config.sleep_ms = &CountingSleepMs;
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitPackets);
+  nycdesk::test::ResetEncoderPacketRecord();
+
+  const std::string log_path = nycdesk::test::TempLogPath("video_off_sleep");
+  bool started = false;
+  bool handshook = false;
+  bool active_seen = false;
+  bool disabled_seen = false;
+  bool stopped_calling = false;
+  std::uint64_t active_calls = 0;
+  std::uint64_t after_disable = 0;
+  {
+    nycdesk::test::StdoutCapture capture(log_path);
+    nycdesk::test::InProcessHost host;
+    started = host.Start(config);
+    if (started) {
+      handshook = host.Handshake(kPairCode);
+    }
+    nycdesk::transport::Channel* channel = host.channel();
+    if (handshook && channel != nullptr) {
+      active_seen = nycdesk::test::PumpUntil(*channel, host.clock(), 1500,
+                                            []() { return g_sleep_calls.load() > 0; });
+      active_calls = g_sleep_calls.load();
+      nycdesk::protocol::VideoEnable request{};
+      request.enabled = false;
+      request.detail = "sleep_test";
+      const std::string body = nycdesk::protocol::EncodeVideoEnable(request);
+      const nycdesk::Status sent = channel->SendMessage(nycdesk::MakeSpan(
+          reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+      if (nycdesk::IsOk(sent)) {
+        disabled_seen = nycdesk::test::PumpUntil(
+            *channel, host.clock(), 2000, [&log_path]() {
+              std::ifstream in(log_path, std::ios::binary);
+              const std::string text{std::istreambuf_iterator<char>(in),
+                                     std::istreambuf_iterator<char>()};
+              return text.find("video_enable off") != std::string::npos;
+            });
+        after_disable = g_sleep_calls.load();
+        const std::uint64_t until_us = host.clock().NowUs() + 400000ull;
+        (void)nycdesk::test::PumpUntil(*channel, host.clock(), 1000,
+                                       [&host, until_us]() {
+                                         return host.clock().NowUs() >= until_us;
+                                       });
+        stopped_calling = g_sleep_calls.load() == after_disable;
+      }
+    }
+    host.Stop();
+  }
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(log_path), ignored);
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kNone);
+  std::printf("  video_off_sleep active_calls=%llu after_disable=%llu stopped=%d\n",
+              static_cast<unsigned long long>(active_calls),
+              static_cast<unsigned long long>(after_disable),
+              stopped_calling ? 1 : 0);
+  CHECK(started);
+  CHECK(handshook);
+  CHECK(active_seen);
+  CHECK(active_calls > 0);
+  CHECK(disabled_seen);
+  CHECK(stopped_calling);
 }
 
 TEST(host_tick_span_forced_level_never_switches_backend) {

@@ -30,6 +30,9 @@ class RecordingChannel final : public Channel {
  public:
   Status SendMessage(ByteSpan payload) override {
     sent.emplace_back(reinterpret_cast<const char*>(payload.data), payload.size);
+    if (buffer_sends) {
+      queue_bytes += payload.size;
+    }
     return Status::Ok;
   }
   Status SendSensitiveMessage(ByteSpan payload) override { return SendMessage(payload); }
@@ -39,12 +42,17 @@ class RecordingChannel final : public Channel {
   ChannelStats stats() const override {
     ChannelStats snapshot;
     snapshot.send_queue_bytes = queue_bytes;
+    snapshot.bytes_sent = bytes_sent;
     return snapshot;
   }
   void Close() override {}
 
   std::vector<std::string> sent;
   std::size_t queue_bytes{0};
+  std::uint64_t bytes_sent{0};
+  // true 时把交给通道的消息记进发送缓冲（模拟非阻塞 Channel 的 tx_buf 真会涨），
+  // 让 SendQueue 在 Pump 内撞上真实的 ChannelBackedUp 并累计 deferred_for_backpressure。
+  bool buffer_sends{false};
 };
 
 Status SendText(SendQueue& queue, SendClass cls, const std::string& text) {
@@ -266,4 +274,63 @@ TEST(send_queue_camera_lane_priority_and_floor) {
     CHECK_EQ(channel.sent[0], std::string("C4"));
   }
   CHECK_EQ(queue.stats().file.queued_messages, static_cast<std::size_t>(1));
+}
+
+// NYCD-506：速率估计是"链路容量"，不是"内容码率"。
+// 静止桌面时内容码率塌到 ~1 KB/s；旧实现把它当链路速率，allowance 掉到 1KB 地板，
+// 一颗 303KB 的瞬变 P 帧只能每拍发一片 1200B（100Hz 下 2.5s 才发完），积压判据把
+// 它算成 400ms 拥塞 → 自适应 4000→1700 → 预算拒发。新规则：没有通道背压时低样本
+// 不降估计；只有连续 >=4 个 250ms 样本通道缓冲非空（真被链路挡住）才向下修正。
+TEST(send_queue_rate_estimate_ignores_static_content_until_backlogged) {
+  RecordingChannel channel;
+  FakeClock clock;
+  SendQueueConfig config;
+  config.rate_sample_ms = 100;
+  config.rate_window_samples = 4;
+  config.channel_queue_budget_ms = 50;
+  config.channel_queue_min_bytes = 4096;
+  config.channel_queue_floor_bytes = 1024;
+  SendQueue queue(channel, clock, config);
+
+  // 1) 一段高吞吐：每 100ms 交出 50KB（500KB/s），通道缓冲每次都被 Tick 清空。
+  CHECK_EQ(queue.Pump(), Status::Ok);
+  for (int index = 0; index < 3; ++index) {
+    clock.AdvanceUs(100000);
+    channel.bytes_sent += 50000;
+    CHECK_EQ(queue.Pump(), Status::Ok);
+  }
+  CHECK_EQ(queue.link_bytes_per_second(), static_cast<std::uint64_t>(500000));
+  CHECK_EQ(queue.inflight_allowance(), static_cast<std::size_t>(25000));
+
+  // 2) 静止桌面：内容码率 ~1KB/s，但通道从没积压 → 估计必须保持 500KB/s，
+  //    不能塌到 1KB 预算（否则下一颗大帧被钉成每拍一片）。
+  for (int index = 0; index < 8; ++index) {
+    clock.AdvanceUs(100000);
+    channel.bytes_sent += 100;
+    CHECK_EQ(queue.Pump(), Status::Ok);
+  }
+  CHECK_EQ(queue.link_bytes_per_second(), static_cast<std::uint64_t>(500000));
+  CHECK_EQ(queue.inflight_allowance(), static_cast<std::size_t>(25000));
+  CHECK(!queue.backpressured());
+
+  // 3) 链路真的变慢：假 Channel 模拟真实非阻塞部分写 —— SendMessage 把消息记进 tx_buf，
+  //    每 100ms 的 Tick 只从 tx_buf 写出 2400B（24KB/s），剩下的字节留在 send_queue_bytes
+  //    里让采样点看到。窗口里过半样本通道缓冲非空后估计降到 24KB/s（不是人工阻塞时长）。
+  channel.queue_bytes = 0;
+  channel.buffer_sends = true;
+  const std::string video_chunk(2000u, 'v');
+  for (int index = 0; index < 4; ++index) {
+    clock.AdvanceUs(100000);
+    for (int message = 0; message < 14; ++message) {
+      CHECK_EQ(SendText(queue, SendClass::Video, video_chunk), Status::Ok);
+    }
+    CHECK_EQ(queue.Pump(), Status::Ok);
+    const std::size_t drained =
+        channel.queue_bytes < 2400u ? channel.queue_bytes : static_cast<std::size_t>(2400u);
+    channel.queue_bytes -= drained;
+    channel.bytes_sent += drained;
+  }
+  CHECK_EQ(queue.link_bytes_per_second(), static_cast<std::uint64_t>(24000));
+  CHECK_EQ(queue.inflight_allowance(), static_cast<std::size_t>(1200));
+  CHECK(queue.backpressured());
 }

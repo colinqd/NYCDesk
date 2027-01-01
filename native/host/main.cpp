@@ -81,6 +81,7 @@
 // 显示拓扑自证（NYCD-243）：Flutter 窗口在「只有间接/虚拟显示器」的机器上整块空白，
 // 而同机 Chrome/记事本正常 —— 用户看到的是「你们的 App 坏了」。枚举在这里、判定在 common。
 #include "nycdesk/platform/display_topology_win.hpp"
+#include "precise_sleep.hpp"
 #endif
 
 namespace {
@@ -1633,6 +1634,10 @@ int RunMain(int argc, char** argv) {
   nycdesk::session::SessionControlBackend* const session_control =
       nycdesk::platform::WindowSessionControl();
   config.session_control = session_control;
+  // 会话循环用高分辨率等待定时器（NYCD-506 P1）：Win11 新版本会合并普通
+  // Sleep(1)/sleep_for，timeBeginPeriod(1) 也挡不住，采集态循环会掉到 ~30 拍/秒以下。
+  // NYCD-511 L2：只在 HostVideoPipeline 有活跃视频/采集时使用，空闲/关视频仍 sleep_for。
+  config.sleep_ms = &nycdesk::media::win::PreciseSleepMs;
   // 自定义隐私画面（schema_rev 38）：本地配置在会话开始前交给平台后端。
   session_control->SetPrivacyScreenContent(privacy_content);
   if (!privacy_content.image_path.empty() || !privacy_content.text.empty()) {

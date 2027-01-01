@@ -30,6 +30,9 @@
 
 // 平台差异（共享纹理 / 解码 / 验签）只在这个头里分派，主文件两个平台同形。
 #include "ffi_platform.hpp"
+#if defined(_WIN32)
+#include "precise_sleep.hpp"
+#endif
 
 #include "ffi_status.hpp"
 #include "nycdesk/common/status.hpp"
@@ -1743,6 +1746,11 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
   config.echo_only = true;  // 自动化/桌面壳路径绝不注入本机键鼠
   config.max_messages = 0;
   config.print_port = false;
+#if defined(_WIN32)
+  // 与 host/main.cpp 同一注入点（NYCD-511 L2）：FFI listen 若将来打开视频，
+  // 活跃采集需要精确睡眠；当前 video=false 时 HostVideoPipeline 不会调用它。
+  config.sleep_ms = &nycdesk::media::win::PreciseSleepMs;
+#endif
   // 停止信号必须接到 HostConfig：RunHost 的 accept 循环只认它（NYCD-351 N-02）。
   config.stop_requested = &state->stop_requested;
   // 认证方式完全由调用方给（v1.17）：这里只做搬运，不替它选默认值。
