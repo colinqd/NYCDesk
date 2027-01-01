@@ -13,9 +13,14 @@
 //
 // 路径口径（三处协议字段共用，客户端不得自行拼绝对路径）：
 //   * 相对被控端允许的根，分隔符固定 `/`；"." = 根；
-//   * 反斜杠、盘符/冒号（NTFS 数据流）、控制字符一律拒绝 —— 它们不是"另写一种分隔符"，
-//     而是绕过 `/` 归一的入口（`..\..\Windows` 在按 `/` 切分时是一个普通名字）；
-//   * 归一化后的 ".." 不许越过根：`a/../b` → `b` 合法，`../b` → 拒绝。
+//   * **空 root = 整机（默认）**：Windows 上是「此电脑」虚拟根 —— "." 列出全部逻辑盘符，
+//     路径首段是盘符（`C:` / `C:/Users/...`）；POSIX 上根就是 "/"。
+//   * 非空 root = 显式 `--browse-root` 限制到该目录（兼容旧口径与隔离测试）：此时反斜杠、
+//     盘符/冒号（NTFS 数据流）、控制字符一律拒绝 —— 它们不是"另写一种分隔符"，而是绕过
+//     `/` 归一的入口（`..\..\Windows` 在按 `/` 切分时是一个普通名字）；盘符只在整机根模式下
+//     允许作为首段，其余位置（含 NTFS 数据流 `a.txt:stream`）仍拒绝；
+//   * 归一化后的 ".." 不许越过根：`a/../b` → `b` 合法，`../b` → 拒绝；
+//   * 整机根模式下每个盘根（`C:`）与显式根等价：拒绝删除/改名/移动/复制它本身。
 
 #ifndef NYCDESK_SESSION_FILE_BROWSE_HPP_
 #define NYCDESK_SESSION_FILE_BROWSE_HPP_
@@ -52,7 +57,14 @@ const char* BrowsePathStatusName(BrowsePathStatus status) noexcept;
 
 // 纯函数（零 IO）：把协议路径归一成"相对根的规范串"（根 = "."）。
 // 成功时 *normalized 不含前导/尾随 '/'，不含 "." 与 ".." 分量。
-BrowsePathStatus NormalizeBrowsePath(std::string_view requested, std::string* normalized);
+// allow_drive_prefix=true 时允许首段是 `X:`（Windows 整机根的盘符；规范化为大写），
+// 其余段的冒号仍按 NTFS 数据流拒绝。
+BrowsePathStatus NormalizeBrowsePath(std::string_view requested, std::string* normalized,
+                                     bool allow_drive_prefix = false);
+
+// 归一后的相对路径是否指向某个允许根本身（"." 或盘符根 "C:"）。
+// 删除/改名/移动/复制都必须拒绝这些目标：盘根不是普通目录。
+bool IsBrowseRootPath(const std::string& normalized_relative);
 
 // 失败分档的依据是**用户的下一步动作**（与 errors.toml 的 FILE_* 一一对应）：
 //   Disabled     —— 被控端没开文件通道：去开开关，重试无用；
@@ -120,11 +132,22 @@ struct BrowseNewTarget {
   std::string detail;
 };
 
+// 浏览根对应的"允许范围"：一个显式目录根，或整机（Windows 全部盘符 / POSIX "/"）。
+// 复制/跨卷移动要在枚举每个子项时做同一条边界判定，解析一次根后复用这份结果。
+struct BrowseRootScope {
+  bool whole_machine{false};
+  std::vector<std::string> roots;  // 已解析（符号链接展开）的允许根绝对路径
+};
+
+BrowseFailure ResolveBrowseRootScope(const std::string& root, BrowseRootScope* scope,
+                                     std::string* detail);
+bool BrowseScopeContains(const BrowseRootScope& scope, const std::string& absolute);
+
 // 求一个目标（want_dir 决定要求目录还是文件）。三个公开入口都是它的薄壳；单独暴露它
 // 是为了让"列目录"与"取文件"经**同一条**归一 + 符号链接检查，而不是各写一遍。
 BrowseTarget ResolveBrowseTarget(const std::string& root, const std::string& path, bool want_dir);
 
-// 列一页目录。root 必须非空且存在（宿主启动时判定一次；空串 = 这台机器拿不到主目录）。
+// 列一页目录。root 空串 = 整机根（Windows 盘符列表 / POSIX "/"）；非空 = 显式目录根。
 BrowseListing ListBrowseDirectory(const std::string& root, const std::string& path,
                                   const std::string& page_token,
                                   std::size_t page_items = kBrowsePageItems);

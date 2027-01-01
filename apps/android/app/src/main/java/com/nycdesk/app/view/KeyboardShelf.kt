@@ -39,6 +39,20 @@ object KeyboardShelf {
     fun bottomInsetPx(density: Float): Int =
         UiPalette.px(UiPalette.DOCK_DP + UiPalette.SHEET_GAP_DP, density)
 
+    /**
+     * 底部让位：底栏占位与系统输入法浮层取大者。
+     *
+     * 沉浸式 `setDecorFitsSystemWindows(false)` 下 adjustResize 不压矮 stage，IME 直接盖在
+     * stage 底部；只让底栏会让面板/直连键条整块藏进系统键盘后面（NYCD-513）。
+     */
+    fun bottomInsetPx(dockInsetPx: Int, imeOverlapPx: Int): Int = maxOf(dockInsetPx, imeOverlapPx)
+
+    /** 键盘上方的可见区高度（stage 高度扣掉被 IME 浮层盖住的那段）。 */
+    fun visibleHeightPx(stageHeightPx: Int, imeOverlapPx: Int): Int {
+        val stage = stageHeightPx.coerceAtLeast(0)
+        return (stage - imeOverlapPx.coerceIn(0, stage)).coerceAtLeast(0)
+    }
+
     /** 水平方向的合法范围。 */
     fun horizontalRange(box: Box, area: Area): Range =
         axisRange(box.width, area.width, area.minVisiblePx)

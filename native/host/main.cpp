@@ -190,7 +190,7 @@ void PrintUsage() {
       "                         \"是不是那条新连接的问题\"必须能用一个开关回答）\n"
       "  --allow-file-transfer  显式授权文件互传（默认**拒绝**）\n"
       "  --file-recv-dir <dir>  接收文件的落盘目录（默认 <下载目录>/NYCDesk；需 --allow-file-transfer）\n"
-      "  --browse-root <dir>    远端文件浏览的根目录（默认用户主目录；需 --allow-file-transfer）\n"
+      "  --browse-root <dir>    远端文件浏览的根目录（默认整机：Windows 全部盘符 / Linux 根目录；需 --allow-file-transfer）\n"
       "  --send-file <path>     会话建立后主动把这份文件发给主控端，传完收工（需 --allow-file-transfer）\n"
       "  --pull-clipboard       收到对端剪贴板通知后拉一次内容写进本机剪贴板并收工\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
@@ -1241,16 +1241,10 @@ int RunMain(int argc, char** argv) {
   // 未实现（NYCD-349 S-11）；同名文件重发时靠接收端 .part 实际长度续传。
   config.file_port = file_port_flag;
   config.file_channel = file_channel_flag;
-  // 浏览根（schema_rev 30）：缺省 = 用户主目录。空串（拿不到主目录）如实禁用浏览，
-  // 不退回任何"看起来能用"的目录。
+  // 浏览根（schema_rev 30 / NYCD-512）：缺省 = 整机（Windows 盘符列表 + 任意盘内目录，
+  // POSIX 为 "/"）。用户 2027-01-02 明确要求权限范围内能浏览/操作所有盘符与目录；
+  // 显式 --browse-root 仍可把范围限制到某个目录（隔离测试/受限部署）。
   config.file_browse_root = file_browse_root_flag;
-  if (config.allow_file_transfer && config.file_browse_root.empty()) {
-    config.file_browse_root = nycdesk::platform::DefaultHomeDirectory();
-    if (config.file_browse_root.empty()) {
-      std::fprintf(stderr,
-                   "host: 拿不到用户主目录，远端浏览将一律拒绝（用 --browse-root 指定）\n");
-    }
-  }
   if (config.allow_file_transfer && config.file_recv_dir.empty()) {
     const std::string downloads = nycdesk::platform::DefaultDownloadsDirectory();
     if (!downloads.empty()) {

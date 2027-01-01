@@ -92,4 +92,13 @@ class FileBrowseMsgTest {
         assertEquals("a", FileBrowseMsg.parentPath("a/b"))
         assertEquals(".", FileBrowseMsg.parentPath("./a"))
     }
+
+    @Test
+    fun `整机根：盘符作为首段可以进入与返回盘符列表`() {
+        assertEquals("C:", FileBrowseMsg.childPath(".", "C:"))
+        assertEquals("C:/Users", FileBrowseMsg.childPath("C:", "Users"))
+        assertEquals(".", FileBrowseMsg.parentPath("C:"))
+        assertEquals("C:", FileBrowseMsg.parentPath("C:/Users"))
+        assertEquals("C:/Users", FileBrowseMsg.parentPath("C:/Users/DHL"))
+    }
 }

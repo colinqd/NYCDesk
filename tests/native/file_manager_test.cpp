@@ -1018,6 +1018,114 @@ TEST(file_manager_move_across_volumes_copies_tree_and_refuses_links) {
   RemoveScratchDirectory(outside);
 }
 
+#if defined(_WIN32)
+// NYCD-512：整机根（空 root）下的写操作要能到达任意盘符/目录，盘根本身必须受保护。
+TEST(file_manager_whole_machine_operates_across_drive_roots) {
+  Fixture fixture("file-manager-whole-machine");
+  CHECK(fixture.ok);
+  const std::string absolute = fs::weakly_canonical(fixture.root).u8string();
+  CHECK(absolute.size() > 2 && absolute[1] == ':');
+  const std::string drive = absolute.substr(0, 2);
+  std::string relative = drive;
+  for (std::size_t i = 2; i < absolute.size(); ++i) {
+    relative.push_back(absolute[i] == '\\' ? '/' : absolute[i]);
+  }
+  FileManager manager("", true);
+
+  FileMkdir mk = MakeMkdir(relative + "/newdir", false);
+  FileMkdir mk_resp{};
+  manager.OnMkdir(mk, &mk_resp);
+  CHECK(mk_resp.ok);
+  CHECK(fs::is_directory(fixture.root / "newdir"));
+
+  FileRename rn = MakeRename(relative + "/a.txt", "renamed.txt");
+  FileRename rn_resp{};
+  manager.OnRename(rn, &rn_resp);
+  CHECK(rn_resp.ok);
+  CHECK_EQ(rn_resp.new_path, relative + "/renamed.txt");
+  CHECK(PathExists(fixture.root / "renamed.txt"));
+
+  FileMove mv = MakeMove(relative + "/renamed.txt", relative + "/sub/moved.txt");
+  FileMove mv_resp{};
+  manager.OnMove(mv, &mv_resp);
+  CHECK(mv_resp.ok);
+  CHECK(PathExists(fixture.root / "sub" / "moved.txt"));
+
+  FileStat stat{};
+  stat.paths = {relative + "/sub/moved.txt", relative + "/nope.txt"};
+  stat.reply = false;
+  FileStat stat_resp{};
+  manager.OnStat(stat, &stat_resp);
+  CHECK(stat_resp.ok);
+  CHECK_EQ(stat_resp.stats.size(), static_cast<std::size_t>(2));
+  CHECK(stat_resp.stats[0].exists);
+  CHECK(!stat_resp.stats[1].exists);
+
+  fs::create_directories(fixture.root / "copy-dest");
+  FileCopyStart copy = MakeCopy("whole-copy", {relative + "/sub/moved.txt"},
+                                relative + "/copy-dest", false, FileConflictPolicy::Fail);
+  FileCopyStart copy_resp{};
+  CHECK(manager.OnCopyStart(copy, &copy_resp));
+  CHECK(copy_resp.ok);
+  std::uint64_t now = 0;
+  CopyRun run = RunCopy(manager, &now);
+  CHECK(run.finished);
+  CHECK(run.done.ok);
+  CHECK_EQ(ReadRawFile(fixture.root / "copy-dest" / "moved.txt"), std::string("12345"));
+
+  FileDelete del = MakeDelete(relative + "/copy-dest/moved.txt", false);
+  FileDelete del_resp{};
+  manager.OnDelete(del, &del_resp);
+  CHECK(del_resp.ok);
+  CHECK(!PathExists(fixture.root / "copy-dest" / "moved.txt"));
+
+  // 跨卷移动退化路径在整机根下同样按"全部盘符"判根内（不因 root 为空而失败）。
+  fs::create_directories(fixture.root / "mv-src");
+  CHECK(WriteRawFile(fixture.root / "mv-src" / "one.txt", "one"));
+  std::string detail;
+  CHECK(nycdesk::IsOk(nycdesk::session::detail::MoveTreeAcrossVolumes(
+      "", (fixture.root / "mv-src").u8string(), (fixture.root / "mv-dst").u8string(), &detail)));
+  CHECK_EQ(ReadRawFile(fixture.root / "mv-dst" / "one.txt"), std::string("one"));
+  CHECK(!PathExists(fixture.root / "mv-src"));
+
+  // 盘根（如 C:）与虚拟根（.）不是普通目录：删除/改名/移动/复制/新建全部拒绝。
+  FileDelete del_drive = MakeDelete(drive, true);
+  FileDelete del_drive_resp{};
+  manager.OnDelete(del_drive, &del_drive_resp);
+  CHECK(!del_drive_resp.ok);
+  CHECK_EQ(del_drive_resp.error_code, std::string("FILE_ACCESS_DENIED"));
+
+  FileRename rn_drive = MakeRename(drive, "x");
+  FileRename rn_drive_resp{};
+  manager.OnRename(rn_drive, &rn_drive_resp);
+  CHECK(!rn_drive_resp.ok);
+  CHECK_EQ(rn_drive_resp.error_code, std::string("FILE_ACCESS_DENIED"));
+
+  FileMove mv_drive = MakeMove(drive, drive + "/x");
+  FileMove mv_drive_resp{};
+  manager.OnMove(mv_drive, &mv_drive_resp);
+  CHECK(!mv_drive_resp.ok);
+  CHECK_EQ(mv_drive_resp.error_code, std::string("FILE_ACCESS_DENIED"));
+
+  FileCopyStart copy_drive =
+      MakeCopy("whole-copy-drive", {drive}, relative, true, FileConflictPolicy::Fail);
+  FileCopyStart copy_drive_resp{};
+  CHECK(!manager.OnCopyStart(copy_drive, &copy_drive_resp));
+  CHECK(!copy_drive_resp.ok);
+  CHECK(!manager.copy_active());
+
+  FileMkdir mk_drive = MakeMkdir(drive, false);
+  FileMkdir mk_drive_resp{};
+  manager.OnMkdir(mk_drive, &mk_drive_resp);
+  CHECK(!mk_drive_resp.ok);
+
+  FileMkdir mk_virtual = MakeMkdir(".", false);
+  FileMkdir mk_virtual_resp{};
+  manager.OnMkdir(mk_virtual, &mk_virtual_resp);
+  CHECK(!mk_virtual_resp.ok);
+}
+#endif
+
 // 取消复制：第一项已经成功落盘、第二项还没开始时取消，绝不能把上一项删掉或记成失败。
 TEST(file_manager_cancel_after_completed_item_keeps_finished_file) {
   Fixture fixture("file-manager-cancel-done");

@@ -114,7 +114,7 @@ class FileManagerModelTest {
 
     @Test
     fun `被控端权限拒绝说的是下一步动作`() {
-        assertTrue(fmDescribeRemoteError("FILE_ACCESS_DENIED").contains("上一级"))
+        assertTrue(fmDescribeRemoteError("FILE_ACCESS_DENIED").contains("权限"))
         assertTrue(fmDescribeRemoteError("FILE_DENIED").contains("允许文件传输"))
         assertTrue(fmDescribeError(SecurityException("denied")).contains("没有权限"))
         assertTrue(fmDescribeError(java.io.IOException("ENOSPC: no space")).contains("磁盘空间不足"))

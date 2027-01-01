@@ -23,9 +23,10 @@ internal fun measurePanelContent(panel: View, widthPx: Int, maxHeightPx: Int): I
 /**
  * 拖动中的落点：按父容器的当前尺寸夹取，所以面板拖不出屏幕。
  *
- * 父容器就是 stage：Activity 是 adjustResize，输入法弹出时它已经变矮，拿到的是**当下**的可视区。
+ * 底部让位由调用方给（Activity 注入「底栏与系统输入法浮层取大者」）：沉浸式下 IME 浮在
+ * stage 上时 stage 不变矮，只看父容器高度会把面板拖进系统键盘后面（NYCD-513）。
  */
-internal fun movePanelInParent(panel: View, wantLeft: Int, wantTop: Int) {
+internal fun movePanelInParent(panel: View, wantLeft: Int, wantTop: Int, bottomInsetPx: Int) {
     val parent = panel.parent as? View ?: return
     val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
     if (parent.width <= 0 || parent.height <= 0) return
@@ -34,7 +35,7 @@ internal fun movePanelInParent(panel: View, wantLeft: Int, wantTop: Int) {
         parent.width,
         parent.height,
         UiPalette.px(KeyboardShelf.MIN_VISIBLE_DP, density),
-        KeyboardShelf.bottomInsetPx(density),
+        bottomInsetPx,
     )
     val box = KeyboardShelf.Box(panel.width, panel.height)
     val horizontal = KeyboardShelf.horizontalRange(box, bounds)

@@ -339,10 +339,12 @@ void HostFileSession::Wire(PeerSession& session) {
 
   // 证据行：宿主对文件通道的态度必须是可查的，而不是"看代码才知道默认拒绝"。
   // browse_root 一并打出来：越界被拒时，第一个要回答的问题就是"根到底在哪"。
+  // 空 root = 整机根（Windows 盘符列表 / POSIX "/"），日志里写成 <whole-machine> 以免看起来像没填。
+  const char* const browse_root_label =
+      config.file_browse_root.empty() ? "<whole-machine>" : config.file_browse_root.c_str();
   std::printf("file_transfer=%s recv_dir=%s send_file=%s browse_root=%s\n",
               config.allow_file_transfer ? "enabled" : "disabled",
-              config.file_recv_dir.c_str(), config.send_file.c_str(),
-              config.file_browse_root.c_str());
+              config.file_recv_dir.c_str(), config.send_file.c_str(), browse_root_label);
   std::fflush(stdout);
 }
 

@@ -25,7 +25,12 @@ namespace fs = std::filesystem;
 using nycdesk::session::BrowseFailure;
 using nycdesk::session::BrowseListing;
 using nycdesk::session::BrowsePathStatus;
+using nycdesk::session::BrowseRelativeOf;
+using nycdesk::session::BrowseRootScope;
+using nycdesk::session::BrowseScopeContains;
 using nycdesk::session::BrowseTarget;
+using nycdesk::session::IsBrowseRootPath;
+using nycdesk::session::ResolveBrowseRootScope;
 using nycdesk::session::FileBrowser;
 using nycdesk::session::ListBrowseDirectory;
 using nycdesk::session::NormalizeBrowsePath;
@@ -89,6 +94,117 @@ TEST(file_browse_normalize_rejects_escape_and_dodges) {
 }
 
 // S-18：单段 255 只挡单个名字，总长也必须设上限；边界成对（4095 合法 / 4351 拒绝）。
+TEST(file_browse_normalize_accepts_drive_prefix_only_at_head) {
+  std::string out;
+  CHECK_EQ(NormalizeBrowsePath("C:", &out, true), BrowsePathStatus::Ok);
+  CHECK_EQ(out, std::string("C:"));
+  CHECK_EQ(NormalizeBrowsePath("c:/Users//me", &out, true), BrowsePathStatus::Ok);
+  CHECK_EQ(out, std::string("C:/Users/me"));
+  CHECK_EQ(NormalizeBrowsePath("C:/../D:/x", &out, true), BrowsePathStatus::Ok);
+  CHECK_EQ(out, std::string("D:/x"));
+  CHECK_EQ(NormalizeBrowsePath("C:/..", &out, true), BrowsePathStatus::Ok);
+  CHECK_EQ(out, std::string("."));
+  // 冒号只允许首段盘符；NTFS 数据流与盘符相对写法（C:foo）仍然拒绝。
+  CHECK_EQ(NormalizeBrowsePath("C:foo", &out, true), BrowsePathStatus::IllegalChar);
+  CHECK_EQ(NormalizeBrowsePath("a.txt:stream", &out, true), BrowsePathStatus::IllegalChar);
+  CHECK_EQ(NormalizeBrowsePath("C:/x:y", &out, true), BrowsePathStatus::IllegalChar);
+  CHECK_EQ(NormalizeBrowsePath("a/../b", &out, true), BrowsePathStatus::Ok);
+  CHECK_EQ(out, std::string("b"));
+  CHECK(IsBrowseRootPath("."));
+  CHECK(IsBrowseRootPath("C:"));
+  CHECK(!IsBrowseRootPath("C:/"));
+  CHECK(!IsBrowseRootPath("C:/Users"));
+  CHECK(!IsBrowseRootPath("a"));
+}
+
+#if defined(_WIN32)
+TEST(file_browse_whole_machine_lists_drives_and_enters_drive_roots) {
+  const BrowseListing drives = ListBrowseDirectory("", ".", "");
+  CHECK_EQ(drives.failure, BrowseFailure::None);
+  CHECK_EQ(drives.path, std::string("."));
+  CHECK(drives.root.empty());
+  CHECK(!drives.entries.empty());
+  for (const auto& entry : drives.entries) {
+    CHECK(entry.is_dir);
+    CHECK_EQ(entry.name.size(), static_cast<std::size_t>(2));
+    CHECK_EQ(entry.name[1], ':');
+  }
+  // 盘根本身可解析为目录（file_get 指向它得到 IsDirectory，而不是被拒）。
+  const std::string drive = drives.entries.empty() ? std::string() : drives.entries[0].name;
+  CHECK(!drive.empty());
+  if (!drive.empty()) {
+    const BrowseTarget drive_root = ResolveBrowseDirectory("", drive);
+    CHECK_EQ(drive_root.failure, BrowseFailure::None);
+    CHECK(!drive_root.absolute.empty());
+  }
+
+  Fixture fixture;
+  CHECK(fixture.ok);
+  const fs::path final_root = fs::weakly_canonical(fixture.root);
+  const std::string absolute = final_root.u8string();
+  CHECK(absolute.size() > 2 && absolute[1] == ':');
+  std::string relative = absolute.substr(0, 2);
+  for (std::size_t i = 2; i < absolute.size(); ++i) {
+    relative.push_back(absolute[i] == '\\' ? '/' : absolute[i]);
+  }
+  const BrowseListing listed = ListBrowseDirectory("", relative, "");
+  CHECK_EQ(listed.failure, BrowseFailure::None);
+  CHECK_EQ(listed.path, relative);
+  CHECK_EQ(listed.entries.size(), static_cast<std::size_t>(5));
+  // 显式根模式下 root 是允许根；整机根模式下没有单一根，root 为空。
+  CHECK(listed.root.empty());
+  const BrowseTarget file = ResolveBrowseFile("", relative + "/a.txt");
+  CHECK_EQ(file.failure, BrowseFailure::None);
+  CHECK_EQ(file.absolute, fs::weakly_canonical(fixture.root / "a.txt").u8string());
+
+  // 虚拟根（此电脑）本身不是目录：不能当上传/复制落点，也不能取文件。
+  CHECK_EQ(ResolveBrowseDirectory("", ".").failure, BrowseFailure::AccessDenied);
+  CHECK_EQ(ResolveBrowseFile("", ".").failure, BrowseFailure::AccessDenied);
+  // 非盘符首段拒绝；不存在的盘符 NotFound。
+  CHECK_EQ(ResolveBrowseDirectory("", "Users").failure, BrowseFailure::AccessDenied);
+  std::string missing_drive;
+  for (char letter = 'A'; letter <= 'Z'; ++letter) {
+    const std::string candidate = std::string(1, letter) + ":";
+    bool present = false;
+    for (const auto& entry : drives.entries) {
+      if (entry.name == candidate) {
+        present = true;
+      }
+    }
+    if (!present) {
+      missing_drive = candidate;
+      break;
+    }
+  }
+  if (!missing_drive.empty()) {
+    CHECK_EQ(ResolveBrowseDirectory("", missing_drive + "/x").failure, BrowseFailure::NotFound);
+  }
+
+  // 剪贴板路径映射：整机根下把盘内绝对路径变成盘符相对路径。
+  std::string relative_of_absolute;
+  CHECK(BrowseRelativeOf("", fs::weakly_canonical(fixture.root / "a.txt").u8string(),
+                         &relative_of_absolute));
+  CHECK_EQ(relative_of_absolute, relative + "/a.txt");
+
+  // 允许范围：整机根包含任意盘内路径；显式根只包含根内。
+  nycdesk::session::BrowseRootScope whole_scope;
+  CHECK_EQ(nycdesk::session::ResolveBrowseRootScope("", &whole_scope, nullptr),
+           BrowseFailure::None);
+  CHECK(whole_scope.whole_machine);
+  CHECK(nycdesk::session::BrowseScopeContains(
+      whole_scope, fs::weakly_canonical(fixture.root / "a.txt").u8string()));
+  nycdesk::session::BrowseRootScope explicit_scope;
+  CHECK_EQ(nycdesk::session::ResolveBrowseRootScope(fixture.utf8(), &explicit_scope, nullptr),
+           BrowseFailure::None);
+  CHECK(!explicit_scope.whole_machine);
+  CHECK(nycdesk::session::BrowseScopeContains(
+      explicit_scope, fs::weakly_canonical(fixture.root / "a.txt").u8string()));
+  const fs::path outside = fs::u8path(fixture.utf8() + "-outside");
+  CHECK(!nycdesk::session::BrowseScopeContains(
+      explicit_scope, fs::weakly_canonical(outside).u8string()));
+}
+#endif
+
 TEST(file_browse_normalize_rejects_overlong_total_path) {
   const std::string segment(255, 'a');
   std::string ok_path;
@@ -134,6 +250,8 @@ TEST(file_browse_list_reports_entries_and_sizes) {
   CHECK_EQ(sub.failure, BrowseFailure::None);
   CHECK_EQ(sub.path, std::string("sub"));
   CHECK_EQ(sub.entries.size(), static_cast<std::size_t>(1));
+  // 应答里的 root 是"允许的根"（不随子目录漂移），客户端据此显示当前在哪。
+  CHECK_EQ(sub.root, fs::weakly_canonical(fixture.root).u8string());
 }
 
 TEST(file_browse_list_paginates_by_token) {
@@ -173,9 +291,10 @@ TEST(file_browse_list_failures_are_distinct) {
   // 目标存在但是文件：与"不存在"必须分开 —— 前者是客户端导航错了，后者是文件真没了。
   const BrowseListing file = ListBrowseDirectory(fixture.utf8(), "a.txt", "");
   CHECK_EQ(file.failure, BrowseFailure::NotDirectory);
-  // 空根 = 这台机器拿不到主目录：如实拒绝，绝不退化成"从当前目录开始"。
-  const BrowseListing no_root = ListBrowseDirectory("", ".", "");
-  CHECK_EQ(no_root.failure, BrowseFailure::NotFound);
+  // 空根 = 整机根（默认）：不再是"拿不到主目录就拒绝"；Windows 列出盘符，POSIX 列出 "/"。
+  const BrowseListing whole = ListBrowseDirectory("", ".", "");
+  CHECK_EQ(whole.failure, BrowseFailure::None);
+  CHECK_EQ(whole.path, std::string("."));
 }
 
 TEST(file_browse_resolve_file_and_directory) {

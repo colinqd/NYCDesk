@@ -113,6 +113,10 @@ class FmListRenderer(private val context: android.content.Context, private val u
                 return
             }
         }
+        if (state.side == FmSide.LOCAL && state.localError.isNotEmpty()) {
+            box.addView(hint(state.localError))
+            return
+        }
         val all = state.visibleEntries
         if (all.isEmpty()) {
             box.addView(hint("这个目录是空的"))

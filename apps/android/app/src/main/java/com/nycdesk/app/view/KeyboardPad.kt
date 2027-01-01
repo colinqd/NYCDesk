@@ -40,7 +40,8 @@ object KeyboardPad {
      * 面板整体高度上限（占**当下**可视区的比例）。
      *
      * 与 `SessionDockLayout.sheet` 的 55% 同值：用户的判据是同一句「键盘不许把画面顶没」。
-     * 输入法弹出后 stage 变矮，这个比例跟着变小，所以它是可视区而不是屏幕。
+     * 比例按「键盘上方可见区」（stage 高度扣掉系统 IME 浮层覆盖）算，不是整块 stage/屏幕：
+     * 沉浸式下 IME 浮在 stage 上时可见区变小，系统压矮 stage 时覆盖为 0，两种行为一致。
      */
     const val MAX_HEIGHT_FRACTION = 0.55f
 
@@ -53,6 +54,15 @@ object KeyboardPad {
 
     /** 拖动条的高度：够手指按住，又不占掉一行按键的位置。 */
     const val HANDLE_DP = 20
+
+    /** 面板固定 chrome：拖动条 20 + 标题行 32 + 底内边距 8 = 60dp。高度低于它时滚动区被压成 0。 */
+    const val CHROME_DP = HANDLE_DP + UiPalette.CONTROL_DP + PAD_DP
+
+    /** 极矮可见区的兜底：chrome + 一行键位（含行上缝），滚动区至少完整露出一行。 */
+    const val MIN_PANEL_DP = CHROME_DP + UiPalette.CONTROL_DP + GAP_DP
+
+    /** 分页开关缩字下限：窄屏 + 2.0 倍字号下「功能键 F1–F12 ▾」缩到 7sp 仍放得下。 */
+    const val MIN_TOGGLE_SP = 7f
 
     /** 空白格：只占位、不发键。十字方向簇靠它把 ↑ 顶到上一行的最后一格。 */
     const val ID_BLANK = "blank"
@@ -245,6 +255,22 @@ object KeyboardPad {
     fun cappedHeight(contentPx: Int, areaHeightPx: Int): Int {
         val cap = (areaHeightPx * MAX_HEIGHT_FRACTION).toInt()
         return minOf(contentPx, cap.coerceAtLeast(0))
+    }
+
+    /**
+     * 面板最终高度：内容高度与「可见区 × [MAX_HEIGHT_FRACTION]」取小。
+     *
+     * 可见区极矮（横屏/分屏 + 高输入法）时 55% 会低于固定 chrome（[CHROME_DP]），滚动区被
+     * 压成 0px、面板只剩标题栏 —— 兜底为 [MIN_PANEL_DP]（chrome + 一行键位），上限仍不超过
+     * 可见区本身。
+     */
+    fun panelHeightPx(contentPx: Int, visibleHeightPx: Int, density: Float): Int {
+        val capped = cappedHeight(contentPx, visibleHeightPx)
+        val floor = minOf(
+            visibleHeightPx.coerceAtLeast(0),
+            UiPalette.px(MIN_PANEL_DP, density),
+        )
+        return minOf(contentPx, maxOf(capped, floor))
     }
 
     /** 键区高度：每行 [UiPalette.CONTROL_DP]，行间 [GAP_DP] 缝。 */
