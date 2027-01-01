@@ -80,6 +80,7 @@ std::atomic<std::uint64_t> g_creates{0};
 std::atomic<std::uint64_t> g_live_reconfigures{0};
 
 std::atomic<bool> g_recording_encoder_available{true};
+std::atomic<bool> g_fail_encode{false};
 std::atomic<std::uint32_t> g_packet_mode{0};
 std::atomic<std::uint64_t> g_ignore_requests{0};
 std::atomic<std::uint64_t> g_packets{0};
@@ -181,6 +182,8 @@ void SetEncoderPacketMode(EncoderPacketMode mode) {
 void SetRecordingEncoderAvailable(bool available) {
   g_recording_encoder_available.store(available);
 }
+
+void SetRecordingEncoderFailEncode(bool fail) { g_fail_encode.store(fail); }
 
 bool RecordingEncoderAvailable() { return g_recording_encoder_available.load(); }
 
@@ -293,6 +296,9 @@ class RecordingEncoder final : public VideoEncoder {
       return Status::InvalidArgument;
     }
     nycdesk::test::RecordEncodedInput(width_, height_, stride);
+    if (nycdesk::test::g_fail_encode.load()) {
+      return Status::Internal;
+    }
     streamed_ = true;
     const auto mode =
         static_cast<nycdesk::test::EncoderPacketMode>(nycdesk::test::g_packet_mode.load());
@@ -1017,6 +1023,41 @@ TEST(viewport_resize_rebuilds_encoder_and_frame_lands) {
   CHECK(increasing);  // 序号回退 = 对端把新几何的帧全当 TooOld 丢掉
   std::error_code ignored;
   std::filesystem::remove(std::filesystem::path(log_path), ignored);
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kNone);
+}
+
+// 异步编码失败退避（NYCD-511 M1）：Encode 只是入队并返回 Ok，worker 持续失败只在
+// TakePacket 上暴露。成功记账若留在 Encode 入队处，每帧都会 NoteHealthy 清零故障计数，
+// 阈值 2 永远到不了，编码器坏掉后永不重建。判据：连续两帧取包失败内必须新建编码器。
+TEST(viewport_ack_truth_async_encoder_failure_rebuilds_within_two_frames) {
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitPackets);
+  nycdesk::session::HostConfig config = MakeConfig(/*with_scaler=*/false);
+  nycdesk::test::SetRecordingEncoderFailEncode(true);
+  nycdesk::test::InProcessHost host;
+  const bool started = host.Start(config);
+  const bool handshook = started && host.Handshake(kPairCode);
+  bool rebuilt = false;
+  if (handshook && host.channel() != nullptr) {
+    rebuilt = nycdesk::test::PumpUntil(*host.channel(), host.clock(), 2000, []() {
+      const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
+      const nycdesk::test::EncoderLifecycle life = nycdesk::test::ReadEncoderLifecycle();
+      return encoded.encodes >= 2 && life.creates >= 2;
+    });
+  }
+  nycdesk::test::SetRecordingEncoderFailEncode(false);
+  host.Stop();
+  const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
+  const nycdesk::test::EncoderLifecycle life = nycdesk::test::ReadEncoderLifecycle();
+  std::printf("  async_failure encodes=%llu creates=%llu live_reconfigures=%llu\n",
+              static_cast<unsigned long long>(encoded.encodes),
+              static_cast<unsigned long long>(life.creates),
+              static_cast<unsigned long long>(life.live_reconfigures));
+  CHECK(started);
+  CHECK(handshook);
+  CHECK(rebuilt);
+  CHECK(encoded.encodes >= 2);
+  CHECK(life.creates >= 2);
+  CHECK_EQ(static_cast<int>(life.live_reconfigures), 0);
   nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kNone);
 }
 

@@ -160,6 +160,7 @@ bool HostVideoPipeline::RebuildEncoder(std::uint32_t width, std::uint32_t height
   encoder_width = width;
   encoder_height = height;
   encoder_streamed = false;
+  encoder_has_input = false;
   if (!planned) {
     ++encoder_recoveries;
   }
@@ -366,12 +367,22 @@ void HostVideoPipeline::DrainEncoded() {
       // 取包失败 = 编码器这一路坏了，不是「这条会话不该再有画面」：交给重建逻辑，
       // 由 FaultBackoff 决定什么时候动手（与 Encode 失败同一条通道）。
       std::fprintf(stderr, "host: 取编码包失败（%s）\n", StatusName(taken));
+      encode_submit_us_ = 0;
       if (encoder_backoff.NoteFault()) {
         RebuildEncoder(encoder_width, encoder_height, "takepacket");
       }
       break;
     }
     ++video_packets_out;
+    // 成功记账必须等到真正取到包（NYCD-511 M1）：Encode 只是入队并返回 Ok，worker 的
+    // 失败会在 TakePacket 上暴露；若在 Encode 入队成功时就 NoteHealthy/Commit/推进帧号，
+    // 持续异步失败每帧都会把故障计数清零，FaultBackoff 的阈值 2 永远到不了，编码器坏掉
+    // 后永不重建。这里取到包才说明这一帧真的编出来了。
+    encoder_backoff.NoteHealthy();
+    encoder_streamed = true;
+    change_detector.Commit();
+    viewport_refresh_pending = false;
+    ++video_frame_index;
     if (video_done) {
       continue;
     }
@@ -1601,7 +1612,7 @@ void HostVideoPipeline::Pump() {
   if (width != encoder_width || height != encoder_height) {
     // 首帧几何：编码器是按估计尺寸建的（见上面的 initial_width），还没出过任何一帧，
     // 此时 Configure 是初始化而不是「改一个活动对象」，不需要换新也不需要重新要 IDR。
-    if (!encoder_streamed) {
+    if (!encoder_has_input) {
       media::EncoderConfig adjusted = encoder_config;
       adjusted.width = static_cast<std::uint16_t>(width);
       adjusted.height = static_cast<std::uint16_t>(height);
@@ -1657,7 +1668,8 @@ void HostVideoPipeline::Pump() {
   const std::size_t video_backlog_bytes =
       VideoBacklogBytes(video_queued_bytes, InflightFrameBytes());
   const std::uint32_t backlog_kbps =
-      BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps);
+      BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps, send_queue.backpressured(),
+                      send_queue.link_kbps());
   if (video_backlog_bytes >= VideoBacklogLimit(backlog_kbps)) {
     ++frames_dropped_stale;
     if (from_capture) {
@@ -1722,17 +1734,10 @@ void HostVideoPipeline::Pump() {
     NoteStall(clock.NowUs());
     return;
   }
-  encoder_backoff.NoteHealthy();
-  encoder_streamed = true;
-  // 这一帧真的编码了（并且马上要发出去）：把它的亮度格记为基线。
-  // 注意顺序 —— 必须在 Encode 成功之后，否则「编码失败被跳过」的那些帧会污染基线，
-  // 下次明明该发的变化会被判成没变。--no-static-skip 下也要 Commit：Analyze 每帧都跑，
-  // 基线不跟着走的话脏区会一直相对第一帧，content_static 再也回不到静止。
-  change_detector.Commit();
-  // 这一帧已经带上了新计划的内容：清掉「必须发一帧」的标记。放在 Encode 成功之后，
-  // 编码失败/被丢帧时它仍然挂着，下一拍会重试。
-  viewport_refresh_pending = false;
-  ++video_frame_index;
+  // Encode 已被异步 worker 接收：编码器从此是活动对象，几何变更必须新建而不是
+  // Configure。健康/成功记账仍然只在 DrainEncoded 真正 TakePacket 取到包时做
+  // （NYCD-511 M1）：Encode 返回 Ok 不代表编码成功。
+  encoder_has_input = true;
   DrainEncoded();
 }
 

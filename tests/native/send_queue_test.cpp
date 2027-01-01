@@ -30,6 +30,9 @@ class RecordingChannel final : public Channel {
  public:
   Status SendMessage(ByteSpan payload) override {
     sent.emplace_back(reinterpret_cast<const char*>(payload.data), payload.size);
+    if (buffer_sends) {
+      queue_bytes += payload.size;
+    }
     return Status::Ok;
   }
   Status SendSensitiveMessage(ByteSpan payload) override { return SendMessage(payload); }
@@ -40,7 +43,6 @@ class RecordingChannel final : public Channel {
     ChannelStats snapshot;
     snapshot.send_queue_bytes = queue_bytes;
     snapshot.bytes_sent = bytes_sent;
-    snapshot.tx_blocked_us = tx_blocked_us;
     return snapshot;
   }
   void Close() override {}
@@ -48,7 +50,9 @@ class RecordingChannel final : public Channel {
   std::vector<std::string> sent;
   std::size_t queue_bytes{0};
   std::uint64_t bytes_sent{0};
-  std::uint64_t tx_blocked_us{0};
+  // true 时把交给通道的消息记进发送缓冲（模拟非阻塞 Channel 的 tx_buf 真会涨），
+  // 让 SendQueue 在 Pump 内撞上真实的 ChannelBackedUp 并累计 deferred_for_backpressure。
+  bool buffer_sends{false};
 };
 
 Status SendText(SendQueue& queue, SendClass cls, const std::string& text) {
@@ -307,17 +311,26 @@ TEST(send_queue_rate_estimate_ignores_static_content_until_backlogged) {
   }
   CHECK_EQ(queue.link_bytes_per_second(), static_cast<std::uint64_t>(500000));
   CHECK_EQ(queue.inflight_allowance(), static_cast<std::size_t>(25000));
+  CHECK(!queue.backpressured());
 
-  // 3) 链路真的变慢：采样点通道缓冲已被 Tick 写完（queue_bytes=0），但每 100ms 写
-  //    socket 阻塞 80ms（真实现场：24 KB/s 限速链路上 Tick 同步写完缓冲，只看 queue_bytes
-  //    永远判不出背压），同时只交出 2400B（24KB/s）。窗口里过半样本背压后估计降到 24KB/s。
+  // 3) 链路真的变慢：假 Channel 模拟真实非阻塞部分写 —— SendMessage 把消息记进 tx_buf，
+  //    每 100ms 的 Tick 只从 tx_buf 写出 2400B（24KB/s），剩下的字节留在 send_queue_bytes
+  //    里让采样点看到。窗口里过半样本通道缓冲非空后估计降到 24KB/s（不是人工阻塞时长）。
   channel.queue_bytes = 0;
+  channel.buffer_sends = true;
+  const std::string video_chunk(2000u, 'v');
   for (int index = 0; index < 4; ++index) {
     clock.AdvanceUs(100000);
-    channel.bytes_sent += 2400;
-    channel.tx_blocked_us += 80000;
+    for (int message = 0; message < 14; ++message) {
+      CHECK_EQ(SendText(queue, SendClass::Video, video_chunk), Status::Ok);
+    }
     CHECK_EQ(queue.Pump(), Status::Ok);
+    const std::size_t drained =
+        channel.queue_bytes < 2400u ? channel.queue_bytes : static_cast<std::size_t>(2400u);
+    channel.queue_bytes -= drained;
+    channel.bytes_sent += drained;
   }
   CHECK_EQ(queue.link_bytes_per_second(), static_cast<std::uint64_t>(24000));
   CHECK_EQ(queue.inflight_allowance(), static_cast<std::size_t>(1200));
+  CHECK(queue.backpressured());
 }

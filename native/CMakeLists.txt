@@ -680,7 +680,8 @@ if(NYCDESK_BUILD_PEER)
     ${CMAKE_CURRENT_SOURCE_DIR}/peer/main.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/peer/args.cpp
   )
-  target_include_directories(nycdesk_peer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer)
+  target_include_directories(nycdesk_peer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer
+    ${CMAKE_CURRENT_SOURCE_DIR}/win_media)
   target_link_libraries(nycdesk_peer PRIVATE nycdesk_common nycdesk_mingw_static_runtime)
   target_compile_options(nycdesk_peer PRIVATE -Wall -Wextra -Wpedantic)
   if(NYCDESK_WERROR)

@@ -85,6 +85,14 @@ void SetRecordingEncoderAvailable(bool available);
 bool RecordingEncoderAvailable();
 /** 让前 count 次 RequestKeyframe 被吞掉（模拟"编码器没收下这个请求"）。 */
 void SetEncoderIgnoredRequests(std::uint64_t count);
+/**
+ * 让记录型编码器的 Encode 持续返回 Internal（NYCD-511 M1：worker 异步失败）。
+ *
+ * 为什么需要它：AsyncVideoEncoder::Encode 只负责入队并返回 Ok，真正的失败由 worker
+ * 经 TakePacket 暴露；只有让内层 Encode 持续失败，才能钉住「宿主必须连续两次取包失败
+ * 后重建编码器」，而不是在 Encode 入队成功时就把故障计数清零。
+ */
+void SetRecordingEncoderFailEncode(bool fail);
 void ResetEncoderPacketRecord();
 EncoderPacketRecord ReadEncoderPacketRecord();
 

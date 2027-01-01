@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d145f9010016b528",
-          "value": 33452,
-          "why": "NYCD-506 dup baseline refresh + async encoder/send queue changes"
+          "digest": "7ae445dfd3954889",
+          "value": 33471,
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "abs_headroom": {
-          "digest": "2499d690642faa4d",
-          "value": 711,
-          "why": "NYCD-506 dup baseline refresh + async encoder/send queue changes"
+          "digest": "c63efd61a70d0f6b",
+          "value": 875,
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "3940dba1aeec04b9",
-          "value": 32741,
-          "why": "NYCD-506 dup baseline refresh + async encoder/send queue changes"
+          "digest": "b3432f472f1e9ddc",
+          "value": 32596,
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "files": {
           "digest": "bce35ce6291ba5b8",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "8a3bb872354b64b5",
-          "value": "3d5e071bb1bc765f5d1d29b21f9e77d375c0ea3ca52f1bb6dbbce6a70e9b54d5",
-          "why": "NYCD-506 dup baseline refresh + async encoder/send queue changes"
+          "digest": "35b75d779b0de44a",
+          "value": "39b5201d2c1445d6c84c0d4997d58708a8038b2ed9c0a7c5841d625354d56168",
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "eafc81dd5998d868",
-          "value": 2230145,
-          "why": "NYCD-506 dup baseline refresh + async encoder/send queue changes"
+          "digest": "c4b28824926d3bc5",
+          "value": 2231371,
+          "why": "NYCD-511 findings 修复后刷新 dup 基线（32596/2231371，digest 39b5201d2c14）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

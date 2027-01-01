@@ -62,7 +62,7 @@ class AsyncVideoEncoder final : public VideoEncoder {
   };
 
   void Worker();
-  void CollectLocked(std::vector<ReadyPacket>* out);
+  Status CollectLocked(std::vector<ReadyPacket>* out);
 
   VideoEncoder* inner_{nullptr};
   mutable std::mutex inner_mu_;

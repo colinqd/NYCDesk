@@ -63,6 +63,7 @@ class HostVideoPipeline {
       std::uint32_t& encoder_width_in,
       std::uint32_t& encoder_height_in,
       bool& encoder_streamed_in,
+      bool& encoder_has_input_in,
       media::AdaptiveRateController& adaptive_in,
       bool& adaptive_width_known_in,
       media::ScaleRequest& active_scale_in,
@@ -206,6 +207,7 @@ class HostVideoPipeline {
       encoder_width(encoder_width_in),
       encoder_height(encoder_height_in),
       encoder_streamed(encoder_streamed_in),
+      encoder_has_input(encoder_has_input_in),
       adaptive(adaptive_in),
       adaptive_width_known(adaptive_width_known_in),
       active_scale(active_scale_in),
@@ -336,6 +338,14 @@ class HostVideoPipeline {
   }
 
   void Pump();
+  /**
+   * 会话循环是否应该用注入的精确睡眠（NYCD-511 L2）：只有活跃视频/采集才需要高节拍；
+   * 空闲或 video_enable off 时返回 false，循环回到 sleep_for 的原节拍（NYCD-433 省电）。
+   */
+  bool WantsPreciseSleep() const noexcept {
+    return config.video && video_enabled && !video_done &&
+           (capture != nullptr || !stimulus.empty() || !config.stimulus_frames.empty());
+  }
   void ApplyAdaptive();
   Status RequestIdrGated(const std::string& reason, std::uint32_t frame_id, bool bypass_gate,
                          bool peer_needs_reference = false);
@@ -382,6 +392,7 @@ class HostVideoPipeline {
   std::uint32_t& encoder_width;
   std::uint32_t& encoder_height;
   bool& encoder_streamed;
+  bool& encoder_has_input;
   media::AdaptiveRateController& adaptive;
   bool& adaptive_width_known;
   media::ScaleRequest& active_scale;

@@ -321,6 +321,10 @@ Status RunHost(const HostConfig& config) {
   // 这颗编码器有没有真的交出过一帧。没有的时候改媒体类型是安全的初始化（首帧几何），
   // 有过之后就只能换新对象 —— 活动 MFT 上的 Configure 会和它自己的工作线程抢状态。
   bool encoder_streamed = false;
+  // 编码器是否已经接收过至少一次 Encode（异步 worker 可能还没把包交出来）。几何变更时
+  // 用它判断「活动编码器不能 Configure」：encoder_streamed 现在只在真正 TakePacket 成功
+  // 后置位（NYCD-511 M1），不能拿来判断编码器是否已被喂过帧。
+  bool encoder_has_input = false;
   // 线上 frame_id 的基数（2026-12-12 CI）：编码器重建会把它自己的序号从 0 数起，而
   // 对端组帧器用「已交付的最大 frame_id」判 TooOld —— 序号一回退，新几何的每一帧都被当成
   // 过期丢掉（session_recovery 就是 last=1280x720、181 帧只解出 118）。所以发出去的号由
@@ -1007,6 +1011,7 @@ Status RunHost(const HostConfig& config) {
       encoder_width,
       encoder_height,
       encoder_streamed,
+      encoder_has_input,
       adaptive,
       adaptive_width_known,
       active_scale,
@@ -1879,7 +1884,8 @@ Status RunHost(const HostConfig& config) {
     const std::size_t video_queued_bytes = send_queue.stats().video.queued_bytes;
     const std::size_t inflight_frame_bytes = video.InflightFrameBytes();
     const std::uint32_t backlog_kbps =
-        BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps);
+        BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps, send_queue.backpressured(),
+                        send_queue.link_kbps());
     gate_input.video_backlog_ms =
         VideoBacklogMs(VideoBacklogBytes(video_queued_bytes, inflight_frame_bytes),
                        backlog_kbps);
@@ -2485,6 +2491,9 @@ Status RunHost(const HostConfig& config) {
       const std::uint64_t blocked_us = tick_after.tx_blocked_us > tick_before.tx_blocked_us
                                            ? tick_after.tx_blocked_us - tick_before.tx_blocked_us
                                            : 0;
+      const std::uint32_t slow_backlog_kbps =
+          BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps,
+                          send_queue.backpressured(), send_queue.link_kbps());
       std::printf("host_slow_tick dur_us=%llu blocked_us=%llu txbuf_before=%llu txbuf_after=%llu "
                   "backlog_ms=%llu limit=%llu\n",
                   static_cast<unsigned long long>(tick_us),
@@ -2494,9 +2503,8 @@ Status RunHost(const HostConfig& config) {
                   static_cast<unsigned long long>(VideoBacklogMs(
                       VideoBacklogBytes(send_queue.stats().video.queued_bytes,
                                         video.InflightFrameBytes()),
-                      BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps))),
-                  static_cast<unsigned long long>(VideoBacklogLimit(
-                      BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps))));
+                      slow_backlog_kbps)),
+                  static_cast<unsigned long long>(VideoBacklogLimit(slow_backlog_kbps)));
       std::fflush(stdout);
     }
     video.Pump();
@@ -2707,6 +2715,9 @@ Status RunHost(const HostConfig& config) {
             tick_max_us = value;
           }
         }
+        const std::uint32_t tick_backlog_kbps =
+            BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps,
+                            send_queue.backpressured(), send_queue.link_kbps());
         std::printf(
             "host_tick iters=%llu flush_us=%llu rx_msgs=%llu video_calls=%llu capture=%llu "
             "submit=%llu tx=%llu stale=%llu budget=%llu skip=%llu lane=%llu kf=%llu rate=%llu "
@@ -2726,10 +2737,8 @@ Status RunHost(const HostConfig& config) {
             static_cast<unsigned long long>(tick_lane_bytes),
             static_cast<unsigned long long>(tick_inflight_keyframe),
             static_cast<unsigned long long>(feedback_link_kbps),
-            static_cast<unsigned long long>(
-                BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps)),
-            static_cast<unsigned long long>(VideoBacklogLimit(
-                BacklogRateKbps(feedback_link_kbps, adaptive.target().kbps))),
+            static_cast<unsigned long long>(tick_backlog_kbps),
+            static_cast<unsigned long long>(VideoBacklogLimit(tick_backlog_kbps)),
             static_cast<unsigned long long>(tick_channel.send_queue_bytes),
             static_cast<unsigned>(tick_p50_us),
             static_cast<unsigned>(tick_p90_us),
@@ -2943,7 +2952,7 @@ Status RunHost(const HostConfig& config) {
     // 15.6ms 一拍会把复制占空比压到 ~12.8%。不睡时循环满转，2ms 预算连续兑现，
     // 吞吐回到加睡眠之前的水平；复制收口后下一拍自动恢复睡眠。
     if (!files.CopyActive()) {
-      if (config.sleep_ms != nullptr) {
+      if (config.sleep_ms != nullptr && video.WantsPreciseSleep()) {
         config.sleep_ms(1);
       } else {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

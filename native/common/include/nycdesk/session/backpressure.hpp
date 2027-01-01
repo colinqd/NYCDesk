@@ -120,16 +120,31 @@ inline std::size_t VideoBacklogBytes(std::size_t queued_bytes,
 }
 
 /**
- * 积压折算用的速率：主控端实收速率与当前目标码率取大（NYCD-506）。
+ * 积压折算用的速率：无发送侧背压时以目标码率为下限；有背压时用实测链路速率（NYCD-506）。
  *
  * 为什么不能只用实收速率：它是**内容码率**。桌面静止/内容便宜时内容码率会塌到几百 kbps
  * （现场 323 kbps），250ms 预算因此只剩 10 KB —— 小于一颗关键帧/一帧 P 帧，于是积压判据
  * 把「一帧在飞」当成拥塞证据，自适应一路降档并逼出新的 IDR，形成「降档 → IDR → 积压 →
- * 再降档」的螺旋；同时 stale 丢帧把内容码率压得更低。目标码率才是我们打算发出去的速率：
- * 目标 4000 时 250ms 是 125 KB，目标 1700 时是 53 KB，都不小于一帧。
+ * 再降档」的螺旋；同时 stale 丢帧把内容码率压得更低。内容便宜、发送侧没有背压时，目标
+ * 码率才是我们打算发出去的速率：目标 4000 时 250ms 是 125 KB，目标 1700 时是 53 KB。
+ *
+ * 但发送侧已经背压（Channel 缓冲顶满 / SendQueue deferred_for_backpressure 增长）时，
+ * 内容便宜不再是原因：链路容量就是实测值。继续拿目标 4000 当下限会把 24 KB/s（192 kbps）
+ * 链路上的 250ms 预算从 6 KB 放大到 125 KB（5.2 秒），VideoBacklogMs 少报 9-21 倍
+ * （NYCD-511 M2）。此时优先用主控端实收速率，没有反馈时退回 SendQueue 自己的实测速率；
+ * 两者都没有才回落到目标下限（未知速率宁可不丢帧）。
  */
 inline std::uint32_t BacklogRateKbps(std::uint32_t feedback_link_kbps,
-                                     std::uint32_t target_kbps) noexcept {
+                                     std::uint32_t target_kbps,
+                                     bool send_backpressured,
+                                     std::uint32_t send_link_kbps) noexcept {
+  if (send_backpressured) {
+    const std::uint32_t measured =
+        feedback_link_kbps != 0 ? feedback_link_kbps : send_link_kbps;
+    if (measured != 0) {
+      return measured;
+    }
+  }
   return feedback_link_kbps > target_kbps ? feedback_link_kbps : target_kbps;
 }
 

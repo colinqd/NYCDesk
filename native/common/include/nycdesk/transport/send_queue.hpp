@@ -138,6 +138,12 @@ class SendQueue final : public MessageSink {
   const SendQueueStats& stats() const noexcept;
   // 见 MessageSink::link_bytes_per_second。未知时返回 0。
   std::uint64_t link_bytes_per_second() const override;
+  // 当前链路速率估计折算成 kbps（未知时 0），供视频积压预算使用。
+  std::uint32_t link_kbps() const noexcept;
+  // 发送侧是否处于背压：通道缓冲非空，或最近速率窗口过半样本看到通道缓冲非空 /
+  // SendQueue 因通道缓冲满而真实让路（deferred_for_backpressure 增长）。静止内容码率低
+  // 不会让它为真。
+  bool backpressured() const;
   // 按当前速率折算出的"信道缓冲允许积压多少字节"（诊断/测试用）。
   std::size_t inflight_allowance() const;
 
@@ -174,9 +180,13 @@ class SendQueue final : public MessageSink {
   std::uint64_t rate_bytes_per_second_{0};
   // (采样时刻, 通道已交出字节数) 的滑动窗口，见 UpdateRateEstimate。
   std::deque<std::pair<std::uint64_t, std::uint64_t>> rate_samples_;
-  // 每个速率样本是否处于背压（缓冲非空或写 socket 被阻塞）；窗口里过半背压才向下修正。
+  // 每个速率样本是否看到通道缓冲非空（真实部分写/背压）；窗口里过半才向下修正。
   std::deque<bool> backlog_samples_;
-  std::uint64_t last_tx_blocked_us_{0};
+  // 每个速率样本里 SendQueue 是否因通道缓冲满而真实让路（deferred_for_backpressure 增长）。
+  // 单独一列给 backpressured() 判「持续背压」，不参与速率估计（快链路上的单帧突发也会
+  // 让路，不能据此把链路容量误判成内容码率）。
+  std::deque<bool> deferred_samples_;
+  std::uint64_t last_deferred_for_backpressure_{0};
   mutable SendQueueStats stats_;
 };
 

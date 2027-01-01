@@ -850,6 +850,10 @@ add_test(NAME viewport_resize_rebuild
   COMMAND viewport_rebuild_tests --filter=viewport_resize_rebuild)
 add_test(NAME camera_encoder_failure
   COMMAND viewport_rebuild_tests --filter=camera_encoder_failure)
+# 持续异步编码失败 2 帧内必须重建编码器（NYCD-511 M1）：发布构建同样跑一遍。
+add_test(NAME async_encoder_rebuild
+  COMMAND viewport_rebuild_tests
+          --filter=viewport_ack_truth_async_encoder_failure_rebuilds_within_two_frames)
 
 # ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）
@@ -1020,7 +1024,8 @@ set_tests_properties(d3d_scale PROPERTIES SKIP_RETURN_CODE 77)
 # 参数解析单独成 TU（native/peer/args.cpp），因此单测只编它，不需要链平台库。
 set(NYCDESK_PEER_DIR "${NYCDESK_ROOT}/native/peer")
 add_executable(nycdesk_peer ${NYCDESK_PEER_DIR}/main.cpp ${NYCDESK_PEER_DIR}/args.cpp)
-target_include_directories(nycdesk_peer PRIVATE ${NYCDESK_PEER_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_include_directories(nycdesk_peer PRIVATE ${NYCDESK_PEER_DIR} ${NYCDESK_COMMON_INCLUDE}
+  ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nycdesk_peer PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(nycdesk_peer PRIVATE nycdesk_win_media nycdesk_common ws2_32)
 

@@ -50,16 +50,17 @@ Status AsyncVideoEncoder::Encode(ByteSpan bgra, std::uint32_t stride, std::uint6
   return Status::Ok;
 }
 
-void AsyncVideoEncoder::CollectLocked(std::vector<ReadyPacket>* out) {
+Status AsyncVideoEncoder::CollectLocked(std::vector<ReadyPacket>* out) {
   for (;;) {
     EncodedPacket packet{};
     const Status taken = inner_->TakePacket(&packet);
     if (taken == Status::NotFound) {
-      return;
+      return Status::Ok;
     }
     if (!IsOk(taken)) {
-      pending_error_ = taken;
-      return;
+      // 调用方持有 inner_mu_，但不持有 mu_；错误交给 Worker 在 mu_ 内写入
+      // pending_error_，避免与 TakePacket 的读取竞争（NYCD-511 L3）。
+      return taken;
     }
     ReadyPacket ready;
     if (packet.data != nullptr && packet.size > 0) {
@@ -90,24 +91,34 @@ void AsyncVideoEncoder::Worker() {
     }
     std::vector<ReadyPacket> produced;
     Status status = Status::Internal;
-    {
-      std::lock_guard<std::mutex> inner_lock(inner_mu_);
-      status = inner_->Encode(MakeSpan(job.pixels.data(), job.pixels.size()), job.stride,
-                              job.pts_us);
-      for (int retry = 0; status == Status::Busy && retry < 5; ++retry) {
-        CollectLocked(&produced);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Status collect_status = Status::Ok;
+    int retries = 0;
+    for (;;) {
+      {
+        std::lock_guard<std::mutex> inner_lock(inner_mu_);
         status = inner_->Encode(MakeSpan(job.pixels.data(), job.pixels.size()), job.stride,
                                 job.pts_us);
+        if (IsOk(status) || (status == Status::Busy && retries < 5)) {
+          const Status collected = CollectLocked(&produced);
+          if (!IsOk(collected) && IsOk(collect_status)) {
+            collect_status = collected;
+          }
+        }
       }
-      if (IsOk(status)) {
-        CollectLocked(&produced);
+      if (status != Status::Busy || retries >= 5) {
+        break;
       }
+      // Busy 重试的睡眠必须在 inner_mu_ 之外（NYCD-511 L4）：持锁睡 1ms 在 Win11
+      // 合并睡眠下可能长达 ~80ms，会把 Configure/RequestKeyframe/Shutdown 一起堵住。
+      ++retries;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     {
       std::lock_guard<std::mutex> lock(mu_);
       if (!IsOk(status)) {
         pending_error_ = status;
+      } else if (!IsOk(collect_status)) {
+        pending_error_ = collect_status;
       }
       for (ReadyPacket& packet : produced) {
         ready_.push_back(std::move(packet));

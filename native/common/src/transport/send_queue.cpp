@@ -128,6 +128,30 @@ Status SendQueue::Send(SendClass cls, ByteSpan payload) {
 
 std::uint64_t SendQueue::link_bytes_per_second() const { return rate_bytes_per_second_; }
 
+std::uint32_t SendQueue::link_kbps() const noexcept {
+  const std::uint64_t kbps = rate_bytes_per_second_ * 8ull / 1000ull;
+  return kbps > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(kbps);
+}
+
+bool SendQueue::backpressured() const {
+  if (channel_.stats().send_queue_bytes > 0) {
+    return true;
+  }
+  const auto majority = [](const std::deque<bool>& samples) {
+    if (samples.empty()) {
+      return false;
+    }
+    std::size_t blocked_samples = 0;
+    for (const bool sample : samples) {
+      if (sample) {
+        ++blocked_samples;
+      }
+    }
+    return blocked_samples * 2u >= samples.size();
+  };
+  return majority(backlog_samples_) || majority(deferred_samples_);
+}
+
 std::size_t SendQueue::inflight_allowance() const {
   // 速率未知时用探测值起步：宁可先慢一点，也不要一上来就往慢链路里灌 256 KB。
   if (rate_bytes_per_second_ == 0) {
@@ -151,16 +175,14 @@ void SendQueue::UpdateRateEstimate(std::uint64_t now_us) {
     return;
   }
   const ChannelStats channel_stats = channel_.stats();
-  // 通道缓冲里还有没写出去的字节，或这一拍写 socket 阻塞了超过 1/8 采样窗口 = 链路在
-  // 背压；只有这种"有数据想发却发不出去"的样本才能证明链路容量，静止桌面内容码率低时
-  // 不能。只认缓冲非空不够：Tick 里同步把缓冲写完时，采样点看到的 send_queue_bytes 是 0，
-  // 24 KB/s 限速链路会永远停在探测预算（实测 rate_bps=0、P95 回合周期 2.5s）。
-  const std::uint64_t tx_blocked_us = channel_stats.tx_blocked_us;
-  const std::uint64_t blocked_delta_us =
-      tx_blocked_us >= last_tx_blocked_us_ ? tx_blocked_us - last_tx_blocked_us_ : 0;
-  last_tx_blocked_us_ = tx_blocked_us;
-  const bool blocked =
-      channel_stats.send_queue_bytes > 0 || blocked_delta_us * 8u >= sample_us;
+  // 通道缓冲里还有没写出去的字节 = 链路真的没吞下（SendSome 部分写/非阻塞 would-block 后
+  // 剩下的 tx_buf）。只有这种真实可发生的事件才能证明链路容量，静止桌面内容码率低时不能；
+  // 不再用 tx_blocked_us 的时间阈值（NYCD-511 L1：非阻塞 SendSome 的等待是 0，不能用
+  // 人工注入的阻塞时长当判据）。
+  const bool blocked = channel_stats.send_queue_bytes > 0;
+  const std::uint64_t deferred = stats_.deferred_for_backpressure;
+  deferred_samples_.push_back(deferred > last_deferred_for_backpressure_);
+  last_deferred_for_backpressure_ = deferred;
   rate_samples_.emplace_back(now_us, channel_stats.bytes_sent);
   backlog_samples_.push_back(blocked);
   const std::size_t keep = config_.rate_window_samples < 2u ? 2u : config_.rate_window_samples;
@@ -169,6 +191,9 @@ void SendQueue::UpdateRateEstimate(std::uint64_t now_us) {
   }
   while (backlog_samples_.size() > keep) {
     backlog_samples_.pop_front();
+  }
+  while (deferred_samples_.size() > keep) {
+    deferred_samples_.pop_front();
   }
   if (rate_samples_.size() < keep) {
     return;  // 窗口还没攒满：继续用探测值，别拿两个样本当结论

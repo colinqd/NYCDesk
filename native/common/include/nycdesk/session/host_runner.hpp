@@ -105,6 +105,8 @@ struct HostConfig {
   // 会话循环空闲睡眠（NYCD-506 P1）：空 = sleep_for。Windows 壳注入高分辨率等待定时器，
   // 因为 Win11 新版本在启动约 3 秒后把普通 Sleep/sleep_for(1ms) 合并成 ~15.6ms（即使
   // timeBeginPeriod(1) 成功），循环、光标采样和 WGC 轮询会被压到 ~30 拍/秒以下。
+  // NYCD-511 L2：只在有活跃视频/采集时调用；空闲或 video_enable off 时仍走 sleep_for，
+  // 回到 NYCD-433 的省电节拍（Windows 上 ~64 拍/秒）。
   using SleepMsFn = void (*)(std::uint32_t ms);
   SleepMsFn sleep_ms{nullptr};
   // 回声模式（P1-3 联调专用）：把收到的 Input 解出来再编回去发回对端。
