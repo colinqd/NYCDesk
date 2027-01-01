@@ -17,14 +17,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b83fcb6b0833358d",
-          "value": 33667,
-          "why": "NYCD-512 代码变更后 dup 基线按实测刷新：dup=31292 cap=33667 headroom=2375 input_digest=0252fdd367c3（未抬阈值）"
+          "digest": "77fbdefe8e073860",
+          "value": 33689,
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "abs_headroom": {
-          "digest": "ecf8103662b93ccc",
-          "value": 2375,
-          "why": "NYCD-512 代码变更后 dup 基线按实测刷新：dup=31292 cap=33667 headroom=2375 input_digest=0252fdd367c3（未抬阈值）"
+          "digest": "5a9788c1434d2653",
+          "value": 2251,
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -32,9 +32,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "dup_tokens": {
-          "digest": "fe9081daaba2f26e",
-          "value": 31292,
-          "why": "NYCD-512 代码变更后 dup 基线按实测刷新：dup=31292 cap=33667 headroom=2375 input_digest=0252fdd367c3（未抬阈值）"
+          "digest": "4a6808d91ac1ca25",
+          "value": 31438,
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "files": {
           "digest": "6f52d3110a0e41e4",
@@ -47,9 +47,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "input_digest": {
-          "digest": "88733a21d2f231d7",
-          "value": "0252fdd367c3df3b66a4cbe1f5ab4f211bc890fc2bc8a132f3f6ec792434f262",
-          "why": "NYCD-512 代码变更后 dup 基线按实测刷新：dup=31292 cap=33667 headroom=2375 input_digest=0252fdd367c3（未抬阈值）"
+          "digest": "29e3c3c7a801a997",
+          "value": "fd011b6a7c854a9e6101de3d27ddb2d246d8606188c21c474012c640830e9943",
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -57,9 +57,9 @@
           "why": "NYCD-395：合入 main（NYCD-396/397）后刷新"
         },
         "total_tokens": {
-          "digest": "dc645747904f8fc1",
-          "value": 2244456,
-          "why": "NYCD-512 代码变更后 dup 基线按实测刷新：dup=31292 cap=33667 headroom=2375 input_digest=0252fdd367c3（未抬阈值）"
+          "digest": "7402e0e1d1fcd8d4",
+          "value": 2245927,
+          "why": "NYCD-512 findings 修复后按实测刷新 dup 基线：dup=31438 cap=33689 headroom=2251 input_digest=fd011b6a7c85（未抬阈值）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

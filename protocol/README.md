@@ -188,7 +188,7 @@ CRC、整文件校验只有 `native/common/src/session/file_transfer.cpp` 一份
 （处理器一次没被调用），被 `tests/native/peer_session_test.cpp` 当场顶红。
 
 **路径口径（三处字段共用）**：相对被控端允许的根（缺省 `--browse-root` 为空 = 整机：Windows 上 `.` 列出盘符，路径首段为 `C:`；POSIX 上为 `/`；显式 `--browse-root` 则限制到该目录），`/` 分隔，`.` = 根；
-反斜杠/冒号/控制字符一律拒；归一化后 `..` 越出根即拒；符号链接跳出由
+反斜杠/控制字符一律拒；显式 `--browse-root` 下冒号一律拒，整机根下只允许首段盘符（`C:`），其余位置（含 NTFS 数据流 `a.txt:stream`）仍拒；归一化后 `..` 越出根即拒；盘根与虚拟根拒绝删除/改名/移动/复制；符号链接跳出由
 `platform::FinalPathOfExisting`（Windows 句柄级、Linux `realpath`）解析后按路径分量判定。
 
 **错误码**（errors.toml 37–42）：`FILE_DENIED`（没开通道）/ `FILE_NOT_FOUND` /

@@ -11,6 +11,7 @@ import java.io.File
  */
 
 fun fmOpenLocal(state: FmPageState, store: LocalFileStore, dir: File) {
+    fmClearSafState(state)
     state.localError = ""
     state.localDir = dir
     val result = runCatching { store.list(dir) }
@@ -45,18 +46,29 @@ fun fmLocalRename(
     return error?.let { fmDescribeError(it) }
 }
 
-fun fmLocalDeleteOne(
-    state: FmPageState,
-    store: LocalFileStore,
-    saf: FmSafOps?,
-    entry: FsEntry,
-): String? {
+/** 批量删除的显式目标：在提交后台 worker 之前快照，删除期间导航不影响已排队的条目。 */
+sealed class FmDeleteTarget {
+    data class Local(val dir: File) : FmDeleteTarget()
+    data class Saf(val treeUri: String, val ops: FmSafOps?) : FmDeleteTarget()
+}
+
+fun fmDeleteTargetOf(state: FmPageState): FmDeleteTarget =
     if (state.inSaf) {
-        val ops = saf ?: return "SAF 授权目录不可用"
-        return ops.delete(state.localSafTree, entry.docId)
+        FmDeleteTarget.Saf(state.localSafTree, state.safOps)
+    } else {
+        FmDeleteTarget.Local(state.localDir)
     }
-    val error = runCatching { store.delete(File(state.localDir, entry.name)) }.exceptionOrNull()
-    return error?.let { fmDescribeError(it) }
+
+fun fmLocalDeleteOne(store: LocalFileStore, target: FmDeleteTarget, entry: FsEntry): String? {
+    return when (target) {
+        is FmDeleteTarget.Local -> runCatching {
+            store.delete(File(target.dir, entry.name))
+        }.exceptionOrNull()?.let { fmDescribeError(it) }
+        is FmDeleteTarget.Saf -> {
+            val ops = target.ops ?: return "SAF 授权目录不可用"
+            ops.delete(target.treeUri, entry.docId)
+        }
+    }
 }
 
 fun fmLocalReload(state: FmPageState, store: LocalFileStore, saf: FmSafOps?) {

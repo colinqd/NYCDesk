@@ -113,6 +113,21 @@ class LocalRootsTest {
     }
 
     @Test
+    fun refreshingRootsKeepsSafRootReadable() {
+        val tree = "content://com.android.externalstorage.documents/tree/1234-ABCD%3ADocs"
+        val saf = FmRoot("授权目录：1234-ABCD:Docs", File(tree), readable = true, treeUri = tree)
+        val existing = tmp.newFolder("exists")
+        val missing = File(tmp.root, "gone")
+        val refreshed = fmRefreshRootReadability(
+            listOf(saf, FmRoot("存在", existing, readable = false), FmRoot("不存在", missing, readable = true)),
+        )
+        assertEquals(saf, refreshed[0])
+        assertTrue("SAF 根刷新后仍可进入", refreshed[0].readable)
+        assertTrue(refreshed[1].readable)
+        assertFalse(refreshed[2].readable)
+    }
+
+    @Test
     fun rootNoteExplainsAuthorizationForUnreadableRoot() {
         val dir = tmp.newFolder("note")
         val readable = FmRoot("下载", dir, readable = true)

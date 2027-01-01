@@ -10,6 +10,7 @@ import com.nycdesk.app.files.FmPageState
 import com.nycdesk.app.files.LocalFileStore
 import com.nycdesk.app.files.FmJob
 import com.nycdesk.app.files.FmConflict
+import com.nycdesk.app.files.fmDeleteTargetOf
 import com.nycdesk.app.files.fmDescribeError
 import com.nycdesk.app.files.fmLocalDeleteOne
 
@@ -99,6 +100,7 @@ class FmActions(
     fun deleteSelection() {
         val items = state.selectedEntries
         if (items.isEmpty() || state.busy) return
+        val target = fmDeleteTargetOf(state)
         state.cancelled = false
         state.job = FmJob(FmKind.DELETE, items.size)
         onStateChanged()
@@ -112,7 +114,7 @@ class FmActions(
                     break
                 }
                 postJob(index, entry.name, 0L, 0L)
-                val error = fmLocalDeleteOne(state, store, state.safOps, entry)
+                val error = fmLocalDeleteOne(store, target, entry)
                 if (error != null) {
                     failures.add(FmFailure(entry.name, error))
                 } else {

@@ -35,6 +35,12 @@ fun fmRemovableRoots(context: Context, primary: File): List<FmRoot> {
     return fmRemovableRootCandidates(primary, context.getExternalFilesDirs(null)?.toList() ?: emptyList())
 }
 
+/** 位置表刷新可读性：SAF 根是 content:// 命名空间，不能用占位 File 调 fmCanList 判成不可读。 */
+fun fmRefreshRootReadability(roots: List<FmRoot>): List<FmRoot> =
+    roots.map { root ->
+        if (root.treeUri.isNotEmpty()) root else root.copy(readable = fmCanList(root.dir))
+    }
+
 /** 「授权目录」：打开系统 SAF 目录选择器。 */
 fun fmPickSafTree(context: Context, requestCode: Int) {
     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -66,10 +72,14 @@ fun fmPersistSafTree(context: Context, uri: Uri): Boolean {
     }.isSuccess
 }
 
-/** SAF 目录授权回来后的收口：持久化授权 + 重算位置表（新根出现在「授权目录」里）。 */
+/** SAF 目录授权回来后的收口：持久化授权 + 重算位置表 + 切回位置页并提示。 */
 fun fmOnSafTreePicked(controller: FileManagerPageController, context: Context, uri: Uri) {
-    if (!fmPersistSafTree(context, uri)) {
-        Toast.makeText(context, "系统没有授予这个目录的长期访问权限", Toast.LENGTH_LONG).show()
+    val persisted = fmPersistSafTree(context, uri)
+    controller.onRootsChanged(revealRoots = true)
+    val message = if (persisted) {
+        "已添加授权目录：${fmSafTreeDisplay(uri.toString())}"
+    } else {
+        "系统没有授予长期访问权限：这个目录可能只在本次有效"
     }
-    controller.onRootsChanged()
+    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
 }

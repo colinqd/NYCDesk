@@ -167,11 +167,15 @@ fun fmOpenSaf(state: FmPageState, saf: FmSafOps, docId: String) {
     state.selection = state.selection.retained(state.localEntries.map { it.name })
 }
 
-fun fmLeaveSaf(state: FmPageState) {
+/** 清空 SAF 导航状态（进入普通本地根、回位置表时调用，避免 inSaf 残留污染普通目录）。 */
+fun fmClearSafState(state: FmPageState) {
     state.localSafTree = ""
     state.localSafLabel = ""
     state.localSafDocId = ""
     state.localSafTrail = mutableListOf()
+}
+
+fun fmLeaveSaf(state: FmPageState) {
     state.localEntries = emptyList()
     state.localError = ""
     state.startRootList()

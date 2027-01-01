@@ -18,8 +18,8 @@ import com.nycdesk.app.files.FmRoot
 import com.nycdesk.app.files.FmSide
 import com.nycdesk.app.files.FmSelection
 import com.nycdesk.app.files.FsEntry
-import com.nycdesk.app.files.fmCanList
 import com.nycdesk.app.files.fmRealPath
+import com.nycdesk.app.files.fmRefreshRootReadability
 import com.nycdesk.app.files.fmUpWithin
 import com.nycdesk.app.files.startRootList
 import com.nycdesk.app.files.FmRemoteMutation
@@ -185,8 +185,12 @@ class FileManagerView(
     }
 
     /** 存储授权回来后重算位置表（读不到的那几条会变成可进入）；只有根列表页需要重画。 */
-    fun setRoots(roots: List<FmRoot>) {
+    fun setRoots(roots: List<FmRoot>, revealRoots: Boolean = false) {
         state.roots = roots
+        if (revealRoots) {
+            state.side = FmSide.LOCAL
+            state.startRootList()
+        }
         if (state.atRootList) renderAll()
     }
 
@@ -210,7 +214,7 @@ class FileManagerView(
         if (state.atRootList) {
             // 位置表上没有更上层；刷新 = 现场重新探测各位置的可读性（授权可能刚被给了/收回了）。
             if (refresh) {
-                state.roots = state.roots.map { it.copy(readable = fmCanList(it.dir)) }
+                state.roots = fmRefreshRootReadability(state.roots)
                 renderAll()
             }
             return

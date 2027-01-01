@@ -140,9 +140,9 @@ class FileManagerPageController(
         host.onFilesPageClosed()
     }
 
-    /** 从系统授权页回来（或存储状态变化）后重算位置表：读不到的那几条当场变成可进入。 */
-    fun onRootsChanged() {
-        manager?.setRoots(localRoots())
+    /** 从系统授权页回来（或存储状态变化）后重算位置表：读不到的那几条当场变成可进入；SAF 选择器返回时切回位置页给反馈。 */
+    fun onRootsChanged(revealRoots: Boolean = false) {
+        manager?.setRoots(localRoots(), revealRoots = revealRoots)
     }
 
     /**

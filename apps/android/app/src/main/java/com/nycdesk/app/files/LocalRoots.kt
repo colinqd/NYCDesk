@@ -119,4 +119,6 @@ fun FmPageState.startRootList() {
     side = FmSide.LOCAL
     atRootList = true
     selection = FmSelection()
+    fmClearSafState(this)
 }
+
