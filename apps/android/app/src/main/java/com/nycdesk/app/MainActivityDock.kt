@@ -1420,6 +1420,10 @@ internal fun MainActivity.buildKeyboardPanel(): KeyboardPanelView {
         // 投递走与特殊键同一个单线程：两条通道各有独立 seq，必须按用户顺序发出。
         runOnIo = { block -> inputExecutor.execute(block) }
         runOnUi = { block -> runOnUiThread(block) }
+        // 拖动夹取与落位用同一份底部让位（底栏与系统输入法浮层取大者）。
+        bottomInsetPx = { keyboardBottomInsetPx() }
+        // 展开/收起字母页或功能键页会改内容高度：重算面板高度并落位（不再只在面板外框变化时才量）。
+        onContentChanged = { placeKeyboardPanel() }
         visibility = View.GONE
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1454,8 +1458,9 @@ internal fun MainActivity.placeKeyboardPanel() {
     )
     if (width <= 0) return
     val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
-    val contentHeight = panel.contentHeightFor(width, stageH)
-    val height = minOf(contentHeight, KeyboardPad.cappedHeight(contentHeight, stageH))
+    val visibleHeight = keyboardVisibleHeightPx()
+    val contentHeight = panel.contentHeightFor(width, visibleHeight)
+    val height = minOf(contentHeight, KeyboardPad.cappedHeight(contentHeight, visibleHeight))
     if (lp.width == width && lp.height == height) {
         // 尺寸没变也要重算位置：转屏后同一个锚点落在另一个像素上。
         applyKeyboardPosition(panel, width, height)
@@ -1483,17 +1488,47 @@ internal fun MainActivity.applyKeyboardPosition(panel: KeyboardPanelView, width:
         "NYCDESK",
         "keyboard_panel_rect=" + pos.left + "," + pos.top + "," + width + "x" + height +
             " anchor=" + keyboardAnchor.xFraction + "," + keyboardAnchor.yFraction +
-            " stage=" + stage.width + "x" + stage.height,
+            " stage=" + stage.width + "x" + stage.height +
+            " ime=" + imeOverlapPx() + " visible=" + keyboardVisibleHeightPx(),
     )
 }
 
-/** 键盘面板当前的可见区（stage 已经被 adjustResize 缩过，所以它就是「当下能看见的那块」）。 */
+/**
+ * 键盘面板当前的可见区：底部让位取「底栏占位」与「系统输入法浮层盖住的高度」较大者。
+ *
+ * 沉浸式下 adjustResize 不压矮 stage，IME 浮在 stage 上；只让底栏会让面板落进 IME 后面。
+ */
 internal fun MainActivity.keyboardArea(): KeyboardShelf.Area = KeyboardShelf.Area(
     width = stage.width,
     height = stage.height,
     minVisiblePx = dp(KeyboardShelf.MIN_VISIBLE_DP),
-    bottomInsetPx = dockKeyboardInsetPx(),
+    bottomInsetPx = keyboardBottomInsetPx(),
 )
+
+/**
+ * stage 底部被系统输入法浮层盖住的像素数。
+ *
+ * 沉浸式（`setDecorFitsSystemWindows(false)`）下 adjustResize 不压矮 stage，IME 直接浮在
+ * stage 上：此时返回 IME 高度；系统把 stage 压矮时按几何差算出 0。键盘面板与直连键条都
+ * 必须让开这一段，否则会整块藏进系统键盘后面（NYCD-513）。
+ */
+internal fun MainActivity.imeOverlapPx(): Int {
+    if (!isStageInitialized() || stage.height <= 0 || imeHeightPx <= 0) return 0
+    val loc = IntArray(2)
+    stage.getLocationOnScreen(loc)
+    val screen = maxOf(resources.displayMetrics.heightPixels, stage.rootView.height)
+    return ImeLift.keyboardBox(
+        stage.height.toDouble(), loc[1].toDouble(), screen.toDouble(), imeHeightPx.toDouble(),
+    ).overlapPx.roundToInt().coerceIn(0, stage.height)
+}
+
+/** 键盘面板/直连键条底部要让出的高度：底栏占位与系统输入法浮层取大者。 */
+internal fun MainActivity.keyboardBottomInsetPx(): Int =
+    KeyboardShelf.bottomInsetPx(dockKeyboardInsetPx(), imeOverlapPx())
+
+/** 键盘上方的可见区高度：面板内容量测与 55% 高度上限都以它为基准。 */
+internal fun MainActivity.keyboardVisibleHeightPx(): Int =
+    KeyboardShelf.visibleHeightPx(stage.height, imeOverlapPx())
 
 /**
  * 键盘面板默认位置要给底栏让出的高度：展开两行 96dp + 缝；折叠时是单行 48dp + 贴在底栏角的

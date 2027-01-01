@@ -78,6 +78,28 @@ class KeyboardShelfTest {
         assertTrue("输入法弹出后 400px 高的可视区里，面板不许超过它的 55%", capped < 400)
     }
 
+    @Test
+    fun `输入法浮层时底部让位取底栏与IME的较大者`() {
+        assertEquals("IME 收起：只让底栏", 364, KeyboardShelf.bottomInsetPx(364, 0))
+        assertEquals("IME 浮在 stage 上：让 IME", 1020, KeyboardShelf.bottomInsetPx(364, 1020))
+        assertEquals("IME 比底栏矮：仍让底栏", 364, KeyboardShelf.bottomInsetPx(364, 120))
+        assertEquals("浮层与 adjustResize 两种系统行为得到同一个可见高度", 1620, KeyboardShelf.visibleHeightPx(2640, 1020))
+        assertEquals(1620, KeyboardShelf.visibleHeightPx(1620, 0))
+        assertEquals("坏值不许算出负高度", 0, KeyboardShelf.visibleHeightPx(100, 500))
+        assertEquals(0, KeyboardShelf.visibleHeightPx(0, 0))
+    }
+
+    @Test
+    fun `输入法浮层时面板默认位置整体落在键盘上沿之上`() {
+        // 与 .217 同比例：stage 1216×2640、IME 高 1020、面板 1160×891（键盘上方 1620 的 55%）。
+        val ime = 1020
+        val area = KeyboardShelf.Area(1216, 2640, 48 * 3, KeyboardShelf.bottomInsetPx(364, ime))
+        val box = KeyboardShelf.Box(1160, 891)
+        val pos = KeyboardShelf.place(KeyboardShelf.DEFAULT, box, area)
+        assertEquals("默认贴键盘上沿", 2640 - ime - 891, pos.top)
+        assertTrue("面板底边不许伸进 IME：bottom=${pos.top + box.height}", pos.top + box.height <= 2640 - ime)
+    }
+
     // ---------- 持久化与复位 ----------
 
     @Test

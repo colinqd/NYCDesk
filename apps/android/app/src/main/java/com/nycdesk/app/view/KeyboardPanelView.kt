@@ -3,6 +3,7 @@
 package com.nycdesk.app.view
 
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -29,6 +30,31 @@ import com.nycdesk.app.input.KeyboardComposer
 
 /** 一行输入框 + 发送键的产物。拆出来只是为了让面板类少一个「建控件」的函数。 */
 private class EntryRow(val row: LinearLayout, val field: EditText, val sendButton: TextView)
+
+/**
+ * 面板的滚动容器：展开区（字母页 / 功能键）变可见后，在**同一帧布局完成**把它滚进视口。
+ *
+ * 为什么不能在点击回调里立刻滚：刚变 VISIBLE 的展开区还没量测/布局（高度是 0 或旧值）；
+ * 而面板高度被 [KeyboardPad.MAX_HEIGHT_FRACTION] 夹住时，展开区整块落在视口之外 —— 用户
+ * 只看到开关文字变了、下面一片空白（NYCD-513）。在 onLayout 里按布局后的真实矩形滚，一帧到位。
+ */
+private class PanelScrollView(context: Context) : ScrollView(context) {
+    private var pendingReveal: View? = null
+
+    fun reveal(target: View) {
+        pendingReveal = target
+        requestLayout()
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        val target = pendingReveal ?: return
+        pendingReveal = null
+        if (target.visibility == VISIBLE && target.width > 0 && target.height > 0) {
+            target.requestRectangleOnScreen(Rect(0, 0, target.width, target.height), true)
+        }
+    }
+}
 
 /**
  * 键盘输入面板：多行输入框 + [发送] + 特殊键（[KeyboardPadView]）+ 折叠的 F1–F12。
@@ -77,6 +103,12 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     /** 投递线程与回 UI 的注入点：视图不认识 `Executor`/`Handler`，真机上由 Activity 注入。 */
     var runOnIo: (block: () -> Unit) -> Unit = { it() }
     var runOnUi: (block: () -> Unit) -> Unit = { it() }
+
+    /** 底部让位（像素）：真机注入 Activity 的「底栏与系统输入法浮层取大者」，独立视图默认只让底栏。 */
+    var bottomInsetPx: () -> Int = { KeyboardShelf.bottomInsetPx(resources.displayMetrics.density) }
+
+    /** 展开/收起分页后内容高度变了：宿主据此重新量高度并落位（真机注入 [placeKeyboardPanel]）。 */
+    var onContentChanged: (() -> Unit)? = null
 
     lateinit var field: EditText
         private set
@@ -139,9 +171,13 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
 
     // ---------- 结构 ----------
 
-    private fun buildBody(): View = ScrollView(context).apply {
+    private fun buildBody(): View = PanelScrollView(context).apply {
         isFillViewport = false
         isVerticalScrollBarEnabled = false
+        pad.revealRequest = { target ->
+            reveal(target)
+            onContentChanged?.invoke()
+        }
         addView(
             LinearLayout(context).apply {
                 orientation = VERTICAL
@@ -248,7 +284,8 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     fun contentHeightFor(widthPx: Int, maxHeightPx: Int): Int = measurePanelContent(this, widthPx, maxHeightPx)
 
     /** 拖动中的落点（按当前可视区夹取），见文件末尾的扩展函数。 */
-    fun movePanelTo(wantLeft: Int, wantTop: Int) = movePanelInParent(this, wantLeft, wantTop)
+    fun movePanelTo(wantLeft: Int, wantTop: Int) =
+        movePanelInParent(this, wantLeft, wantTop, bottomInsetPx())
 
     // ---------- 拖动 ----------
 
@@ -304,6 +341,9 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
     /** 用户按了一颗键（锁存键与普通键由面板分流）。 */
     var onKey: ((KeyboardPad.Key) -> Unit)? = null
 
+    /** 展开区需要滚进视口时回调（由面板的 [PanelScrollView] 注入；独立视图没有滚动容器时为 null）。 */
+    var revealRequest: ((View) -> Unit)? = null
+
     val keyButtons = LinkedHashMap<String, TextView>()
     val functionButtons = LinkedHashMap<String, TextView>()
     val keyRows = ArrayList<LinearLayout>()
@@ -327,15 +367,14 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             addView(rowView)
         }
         textToggle = buildToggle("字母键盘 ⌨ ▾", "展开字母键盘") { toggleTextPage() }
-        addView(textToggle)
+        functionToggle = buildFunctionToggle()
+        addView(pageToggleRow(textToggle, functionToggle))
         textBox = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = View.GONE
             for (row in KeyboardPad.TEXT_ROWS) addView(buildRow(row, textButtons))
         }
         addView(textBox)
-        functionToggle = buildFunctionToggle()
-        addView(functionToggle)
         functionBox = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = View.GONE
@@ -343,6 +382,22 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         }
         addView(functionBox)
     }
+
+    /**
+     * 两个分页开关并排一行：省下一整行高度，面板被 [KeyboardPad.MAX_HEIGHT_FRACTION]
+     * 夹住时「功能键 F1–F12 ▾」才完整露得出来（NYCD-513）。
+     */
+    private fun pageToggleRow(text: TextView, function: TextView): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(context, KeyboardPad.GAP_DP), 0, 0)
+            val height = dp(context, UiPalette.CONTROL_DP)
+            addView(
+                text,
+                LinearLayout.LayoutParams(0, height, 1f).apply { marginEnd = dp(context, KeyboardPad.GAP_DP) },
+            )
+            addView(function, LinearLayout.LayoutParams(0, height, 1f))
+        }
 
     /**
      * 一行键：按列数均分，跨度 2 的键占两格（`weight` 就是 span）。
@@ -391,9 +446,6 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             isClickable = true
             isFocusable = true
             contentDescription = description
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(context, UiPalette.CONTROL_DP),
-            ).apply { topMargin = dp(context, KeyboardPad.GAP_DP) }
             setOnClickListener { onClick() }
         }
 
@@ -408,9 +460,6 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         isClickable = true
         isFocusable = true
         contentDescription = "展开功能键 F1–F12"
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(context, UiPalette.CONTROL_DP),
-        ).apply { topMargin = dp(context, KeyboardPad.GAP_DP) }
         setOnClickListener { toggleFunctionPage() }
     }
 
@@ -430,6 +479,7 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             functionToggle.text = "功能键 F1–F12 ▾"
             functionToggle.contentDescription = "展开功能键 F1–F12"
         }
+        revealPage(textBox)
     }
 
     /** 展开/收起 F1–F12（自动化与单测用它一次看到 12 个功能键）。 */
@@ -443,6 +493,12 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         }
         functionToggle.text = if (show) "收起功能键 ▴" else "功能键 F1–F12 ▾"
         functionToggle.contentDescription = if (show) "收起功能键" else "展开功能键 F1–F12"
+        revealPage(functionBox)
+    }
+
+    /** 分页切换后：宿主重算高度，展开区在下一帧布局完成后滚进视口（被高度上限夹住时它在视口外）。 */
+    private fun revealPage(box: View) {
+        revealRequest?.invoke(box)
     }
 
     fun functionPageShown(): Boolean = functionBox.visibility == VISIBLE
