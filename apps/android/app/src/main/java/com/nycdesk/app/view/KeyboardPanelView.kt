@@ -3,13 +3,16 @@
 package com.nycdesk.app.view
 
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.graphics.Color
+import android.os.Build
 import android.text.Editable
 import android.text.InputType
 import android.text.Spanned
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
@@ -29,6 +32,31 @@ import com.nycdesk.app.input.KeyboardComposer
 
 /** 一行输入框 + 发送键的产物。拆出来只是为了让面板类少一个「建控件」的函数。 */
 private class EntryRow(val row: LinearLayout, val field: EditText, val sendButton: TextView)
+
+/**
+ * 面板的滚动容器：展开区（字母页 / 功能键）变可见后，在**同一帧布局完成**把它滚进视口。
+ *
+ * 为什么不能在点击回调里立刻滚：刚变 VISIBLE 的展开区还没量测/布局（高度是 0 或旧值）；
+ * 而面板高度被 [KeyboardPad.MAX_HEIGHT_FRACTION] 夹住时，展开区整块落在视口之外 —— 用户
+ * 只看到开关文字变了、下面一片空白（NYCD-513）。在 onLayout 里按布局后的真实矩形滚，一帧到位。
+ */
+private class PanelScrollView(context: Context) : ScrollView(context) {
+    private var pendingReveal: View? = null
+
+    fun reveal(target: View) {
+        pendingReveal = target
+        requestLayout()
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        val target = pendingReveal ?: return
+        pendingReveal = null
+        if (target.visibility == VISIBLE && target.width > 0 && target.height > 0) {
+            target.requestRectangleOnScreen(Rect(0, 0, target.width, target.height), true)
+        }
+    }
+}
 
 /**
  * 键盘输入面板：多行输入框 + [发送] + 特殊键（[KeyboardPadView]）+ 折叠的 F1–F12。
@@ -78,6 +106,12 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     var runOnIo: (block: () -> Unit) -> Unit = { it() }
     var runOnUi: (block: () -> Unit) -> Unit = { it() }
 
+    /** 底部让位（像素）：真机注入 Activity 的「底栏与系统输入法浮层取大者」，独立视图默认只让底栏。 */
+    var bottomInsetPx: () -> Int = { KeyboardShelf.bottomInsetPx(resources.displayMetrics.density) }
+
+    /** 展开/收起分页后内容高度变了：宿主据此重新量高度并落位（真机注入 [placeKeyboardPanel]）。 */
+    var onContentChanged: (() -> Unit)? = null
+
     lateinit var field: EditText
         private set
 
@@ -89,6 +123,9 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
 
     /** 键位区（首页三行 + 折叠的 F1–F12）：键位表与渲染的对应关系全在它里面。 */
     val pad: KeyboardPadView
+
+    /** 滚动容器（[buildBody] 里创建）：宿主高度变化后把展开页重新滚进视口。 */
+    private var bodyScroll: PanelScrollView? = null
 
     /** 首页每颗键的按钮（id → 控件），单测与自动化按 id 定位，不靠位置猜。 */
     val keyButtons: Map<String, TextView> get() = pad.keyButtons
@@ -139,9 +176,14 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
 
     // ---------- 结构 ----------
 
-    private fun buildBody(): View = ScrollView(context).apply {
+    private fun buildBody(): View = PanelScrollView(context).apply {
+        bodyScroll = this
         isFillViewport = false
         isVerticalScrollBarEnabled = false
+        pad.revealRequest = { target ->
+            reveal(target)
+            onContentChanged?.invoke()
+        }
         addView(
             LinearLayout(context).apply {
                 orientation = VERTICAL
@@ -248,7 +290,19 @@ class KeyboardPanelView(context: Context) : LinearLayout(context) {
     fun contentHeightFor(widthPx: Int, maxHeightPx: Int): Int = measurePanelContent(this, widthPx, maxHeightPx)
 
     /** 拖动中的落点（按当前可视区夹取），见文件末尾的扩展函数。 */
-    fun movePanelTo(wantLeft: Int, wantTop: Int) = movePanelInParent(this, wantLeft, wantTop)
+    fun movePanelTo(wantLeft: Int, wantTop: Int) =
+        movePanelInParent(this, wantLeft, wantTop, bottomInsetPx())
+
+    /**
+     * 面板高度变化（IME 弹出/收起、转屏）后把当前展开页重新滚进视口。
+     *
+     * 展开功能键时 IME 弹出：面板从内容高度被夹到 55% 上限，视口变矮后展开区会再次落到
+     * 视口外；这里不改变分页状态，只让 [PanelScrollView] 在下一帧布局后重新对齐展开区。
+     */
+    fun revealVisiblePage() {
+        val target = pad.visiblePage() ?: return
+        bodyScroll?.reveal(target)
+    }
 
     // ---------- 拖动 ----------
 
@@ -304,6 +358,9 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
     /** 用户按了一颗键（锁存键与普通键由面板分流）。 */
     var onKey: ((KeyboardPad.Key) -> Unit)? = null
 
+    /** 展开区需要滚进视口时回调（由面板的 [PanelScrollView] 注入；独立视图没有滚动容器时为 null）。 */
+    var revealRequest: ((View) -> Unit)? = null
+
     val keyButtons = LinkedHashMap<String, TextView>()
     val functionButtons = LinkedHashMap<String, TextView>()
     val keyRows = ArrayList<LinearLayout>()
@@ -327,15 +384,14 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             addView(rowView)
         }
         textToggle = buildToggle("字母键盘 ⌨ ▾", "展开字母键盘") { toggleTextPage() }
-        addView(textToggle)
+        functionToggle = buildFunctionToggle()
+        addView(pageToggleRow(textToggle, functionToggle))
         textBox = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = View.GONE
             for (row in KeyboardPad.TEXT_ROWS) addView(buildRow(row, textButtons))
         }
         addView(textBox)
-        functionToggle = buildFunctionToggle()
-        addView(functionToggle)
         functionBox = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = View.GONE
@@ -343,6 +399,22 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         }
         addView(functionBox)
     }
+
+    /**
+     * 两个分页开关并排一行：省下一整行高度，面板被 [KeyboardPad.MAX_HEIGHT_FRACTION]
+     * 夹住时「功能键 F1–F12 ▾」才完整露得出来（NYCD-513）。
+     */
+    private fun pageToggleRow(text: TextView, function: TextView): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(context, KeyboardPad.GAP_DP), 0, 0)
+            val height = dp(context, UiPalette.CONTROL_DP)
+            addView(
+                text,
+                LinearLayout.LayoutParams(0, height, 1f).apply { marginEnd = dp(context, KeyboardPad.GAP_DP) },
+            )
+            addView(function, LinearLayout.LayoutParams(0, height, 1f))
+        }
 
     /**
      * 一行键：按列数均分，跨度 2 的键占两格（`weight` 就是 span）。
@@ -384,35 +456,37 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             this.text = text
             textSize = KeyboardPad.LABEL_SP
             gravity = Gravity.CENTER
-            isSingleLine = true
+            // 不能 isSingleLine：那会打开 horizontallyScrolling，autoSize 拿到的可用宽度是 1M px、永远不缩。
+            maxLines = 1
             includeFontPadding = false
+            fitToggleLabel()
             setTextColor(UiPalette.INK_MUTED_ARGB)
             background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
             isClickable = true
             isFocusable = true
             contentDescription = description
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(context, UiPalette.CONTROL_DP),
-            ).apply { topMargin = dp(context, KeyboardPad.GAP_DP) }
             setOnClickListener { onClick() }
         }
 
-    private fun buildFunctionToggle(): TextView = TextView(context).apply {
-        text = "功能键 F1–F12 ▾"
-        textSize = KeyboardPad.LABEL_SP
-        gravity = Gravity.CENTER
-        isSingleLine = true
-        includeFontPadding = false
-        setTextColor(UiPalette.INK_MUTED_ARGB)
-        background = keyTile(false, dp(context, UiPalette.RADIUS_TILE_DP))
-        isClickable = true
-        isFocusable = true
-        contentDescription = "展开功能键 F1–F12"
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(context, UiPalette.CONTROL_DP),
-        ).apply { topMargin = dp(context, KeyboardPad.GAP_DP) }
-        setOnClickListener { toggleFunctionPage() }
+    /**
+     * 分页开关的文字适配：两枚开关并排各占半行，窄屏 + 大字号下「功能键 F1–F12 ▾」放不下。
+     * API 26+ 用 autoSize 均匀缩到 [KeyboardPad.MIN_TOGGLE_SP]（保留全称，不丢 F1–F12）；
+     * 缩到下限仍放不下（或 API < 26）时用省略号收尾，至少不静默裁字。
+     */
+    private fun TextView.fitToggleLabel() {
+        ellipsize = TextUtils.TruncateAt.END
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            setAutoSizeTextTypeUniformWithConfiguration(
+                KeyboardPad.MIN_TOGGLE_SP.toInt(),
+                KeyboardPad.LABEL_SP.toInt(),
+                1,
+                TypedValue.COMPLEX_UNIT_SP,
+            )
+        }
     }
+
+    private fun buildFunctionToggle(): TextView =
+        buildToggle("功能键 F1–F12 ▾", "展开功能键 F1–F12") { toggleFunctionPage() }
 
     /**
      * 展开/收起字母数字页。
@@ -430,6 +504,7 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
             functionToggle.text = "功能键 F1–F12 ▾"
             functionToggle.contentDescription = "展开功能键 F1–F12"
         }
+        revealPage(textBox)
     }
 
     /** 展开/收起 F1–F12（自动化与单测用它一次看到 12 个功能键）。 */
@@ -443,9 +518,22 @@ class KeyboardPadView(context: Context) : LinearLayout(context) {
         }
         functionToggle.text = if (show) "收起功能键 ▴" else "功能键 F1–F12 ▾"
         functionToggle.contentDescription = if (show) "收起功能键" else "展开功能键 F1–F12"
+        revealPage(functionBox)
+    }
+
+    /** 分页切换后：宿主重算高度，展开区在下一帧布局完成后滚进视口（被高度上限夹住时它在视口外）。 */
+    private fun revealPage(box: View) {
+        revealRequest?.invoke(box)
     }
 
     fun functionPageShown(): Boolean = functionBox.visibility == VISIBLE
+
+    /** 当前展开的分页容器（都没展开时为 null）：面板高度变化后据此重新滚进视口。 */
+    fun visiblePage(): View? = when {
+        functionBox.visibility == VISIBLE -> functionBox
+        textBox.visibility == VISIBLE -> textBox
+        else -> null
+    }
 
     /** 锁存高亮：锁存的修饰键填充强调色，其余常态底（与改前 `refreshModifierButtons` 同外观）。 */
     fun refreshLatches(locked: Set<Int>) {
@@ -708,8 +796,9 @@ private fun entryRow(
  * 直连模式的常驻键条（C 融合第二步 + NYCD-484）：粘滞修饰键 Ctrl/Win/Alt/Shift + 常用特殊键
  * Esc/Tab/←↑↓→/Home/End/PgUp/PgDn/Del，外加「键位」展开区（F1–F12、Ins、⏎、⌫、Space）。
  *
- * 系统键盘弹着的时候它也必须够得着：贴在底栏上面 —— adjustResize 把 stage 压矮后，
- * 底栏与这一条都悬在输入法上沿（Win 组合、Esc/方向这类 IME 发不出的键全靠它）。键位表、
+ * 系统键盘弹着的时候它也必须够得着：贴在「底栏与系统 IME 浮层较高者」上面 —— 沉浸式下
+ * IME 浮在 stage 上时由 keyboardBottomInsetPx() 让出浮层高度，系统压矮 stage 时让位自然回到
+ * 底栏，这一条始终悬在输入法上沿（Win 组合、Esc/方向这类 IME 发不出的键全靠它）。键位表、
  * 外观、锁存高亮全部复用面板那一套：这里没有第二份键位定义，直连与缓冲锁的是同一份
  * [com.nycdesk.app.input.ModifierState]。
  *

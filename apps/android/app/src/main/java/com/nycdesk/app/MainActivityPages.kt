@@ -1266,7 +1266,7 @@ internal fun MainActivity.buildSessionPane(): View {
         setBackgroundColor(Color.parseColor("#010409"))
     }
     this.stage = stage
-    // 尺寸一变（转屏 / 缩放 / 分辨率变化 / 输入法弹出把 stage 压矮）就重算画面内容矩形，
+    // 尺寸一变（转屏 / 缩放 / 分辨率变化 / 系统把 stage 压矮）就重算画面内容矩形，
     // 否则黑边会停在旧比例上；底栏与面板也按新尺寸重摆一次（竖屏贴底、横屏贴右）。
     stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         applyVideoGeometry()

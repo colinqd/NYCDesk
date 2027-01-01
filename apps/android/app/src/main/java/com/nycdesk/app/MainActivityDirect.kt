@@ -192,13 +192,22 @@ internal fun MainActivity.showDirectIme(reason: String, retry: Boolean = true) {
     if (!directFocusKnown) coordReadout.text = "先点一下远端的目标窗口，再开始打字（字会落在最后点中的窗口里）"
 }
 
-/** 修饰键条贴在底栏（含折叠钮）上方：stage 每次重摆（弹收 IME / 转屏 / 折叠第二行）都按当下形状夹一次。 */
+/**
+ * 修饰键条贴在「底栏（含折叠钮）与系统输入法浮层」两者中较高那一个的上方：
+ * stage 每次重摆（弹收 IME / 转屏 / 折叠第二行）与 IME 高度落定时都按当下形状夹一次。
+ * 沉浸式下 IME 浮在 stage 上，只躲底栏会让整条组合键藏进系统键盘后面（NYCD-513）。
+ */
 internal fun MainActivity.placeDirectBar() {
     val bar = directBar ?: return
     val lp = bar.layoutParams as? FrameLayout.LayoutParams ?: return
-    val bottom = dockKeyboardInsetPx()
+    val bottom = keyboardBottomInsetPx()
     if (lp.bottomMargin == bottom) return
     bar.layoutParams = lp.apply { bottomMargin = bottom }
+    Log.i(
+        "NYCDESK",
+        "direct_bar bottom=" + bottom + " ime=" + imeOverlapPx() +
+            " stage=" + stage.width + "x" + stage.height + " h=" + bar.height,
+    )
 }
 
 /** 清空直连落点（静音）：直连的草稿按差分已经发出去了，留着只会让差分从旧文本起步。 */

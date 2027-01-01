@@ -136,6 +136,11 @@ internal fun MainActivity.applyImeHeight(heightPx: Int, animated: Boolean) {
         keyboardFocusV = lastPoint.y.coerceIn(0, 10000) / 10000.0
     }
     syncImeLift(animated)
+    // 动画帧不重摆（NYCD-488：逐帧重排会把布局与读数刷新翻倍）；落定后按最终高度让开 IME 浮层。
+    if (!animated) {
+        placeDirectBar()
+        placeKeyboardPanel()
+    }
 }
 
 /**
@@ -199,6 +204,8 @@ internal fun MainActivity.clearImeLift() {
         refreshGeometry()
         logImeLift(0)
     }
+    placeDirectBar()
+    placeKeyboardPanel()
 }
 
 /** 收起键盘后的兜底：系统没派发隐藏事件 / 动画没收到尾巴时，仍把 lift 强制清零。 */
@@ -217,6 +224,8 @@ internal fun MainActivity.scheduleImeLiftResidualCheck() {
             imeHeightPx = 0
             imeAnimating = false
             syncImeLift(animated = false)
+            placeDirectBar()
+            placeKeyboardPanel()
         }
     }, IME_RESIDUAL_CHECK_MS)
 }

@@ -57,9 +57,11 @@
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|navigation|uiMode"
             android:windowSoftInputMode="adjustResize">
-            <!-- windowSoftInputMode=adjustResize 是底栏布局的前提：输入法弹出时 stage 会变矮，
-                 底栏与输入区因此被顶到键盘之上。不声明的话系统可能选 adjustPan，
-                 整块画面被推走、底栏跑到看不见的地方。
+            <!-- windowSoftInputMode=adjustResize：非沉浸式下系统把 stage 压矮、底栏与输入区
+                 被顶到键盘之上，也避免系统选 adjustPan 把整块画面推走。但沉浸式
+                 （setDecorFitsSystemWindows(false)）下 API 30+ 的 adjustResize 不压矮 stage，
+                 IME 直接浮在 stage 上 —— 底栏之上的键盘面板与直连键条由
+                 MainActivity.keyboardBottomInsetPx()/imeOverlapPx() 自己让开 IME。
 
                  configChanges 是刚需：不声明的话转屏会重建 Activity，P2P 会话、解码器、
                  手势状态会一起丢掉 —— 用户看到的是「一横屏就断线」。
