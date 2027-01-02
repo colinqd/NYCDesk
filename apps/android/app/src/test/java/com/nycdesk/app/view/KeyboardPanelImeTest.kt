@@ -2,6 +2,8 @@ package com.nycdesk.app.view
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Rect
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -16,9 +18,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import java.time.Duration
 
 /**
  * 键盘面板在系统输入法弹出后的可见性（NYCD-513）：
@@ -233,6 +237,30 @@ class KeyboardPanelImeTest {
         toggle.performClick()
         relayout(s.root, 754)
         assertAllFunctionsVisible(s, "IME 弹出展开后")
+    }
+
+    @Test
+    fun `展开后输入框光标平滑滚动不许覆盖本帧揭示`() {
+        // 真机 Android 13：EditText 在 onPreDraw 里 bringPointIntoView，对光标矩形发非立即滚动，
+        // 把刚滚进视口的 F7–F12 又拉回顶部（只露 13px）。同帧必须忽略，下一帧恢复光标跟随。
+        val s = stage(imeDp = 291, heightDp = 754)
+        val scroll = findScrollView(s.panel)
+        s.panel.pad.toggleFunctionPage()
+        relayout(s.root, 754)
+        assertAllFunctionsVisible(s, "展开后")
+        val revealedY = scroll.scrollY
+        assertTrue("前置：揭示必须滚动（scrollY=$revealedY）", revealedY > 0)
+        val field = s.panel.field
+        val cursor = Rect(42, 0, 46, 74)
+        val handled = scroll.requestChildRectangleOnScreen(field, cursor, false)
+        assertEquals("揭示同帧的光标平滑滚动必须被忽略", false, handled)
+        assertEquals("揭示同帧 scrollY 不许被光标滚动改写", revealedY, scroll.scrollY)
+        assertAllFunctionsVisible(s, "光标请求后")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+        val afterFrame = scroll.requestChildRectangleOnScreen(field, cursor, false)
+        assertTrue("下一帧恢复光标跟随（requestChildRectangleOnScreen 应处理）", afterFrame)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        assertEquals("下一帧光标跟随可把视口滚回输入框", 0, scroll.scrollY)
     }
 
     @Test

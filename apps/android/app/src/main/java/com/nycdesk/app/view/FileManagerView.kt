@@ -86,7 +86,10 @@ class FileManagerView(
         dialogs = dialogs,
         main = main,
         onStateChanged = { renderChrome() },
-        onLocalReload = { fmLocalReload(state, store, saf) },
+        onLocalReload = {
+            fmLocalReload(state, store, saf)
+            renderAll()
+        },
     )
     init { state.safOps = saf }
 
