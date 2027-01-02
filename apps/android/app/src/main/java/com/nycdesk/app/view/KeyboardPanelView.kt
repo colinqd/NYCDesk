@@ -16,6 +16,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -43,6 +44,21 @@ private class EntryRow(val row: LinearLayout, val field: EditText, val sendButto
 private class PanelScrollView(context: Context) : ScrollView(context) {
     private var pendingReveal: View? = null
 
+    /**
+     * 揭示的同帧忽略焦点/光标触发的非立即滚动。
+     *
+     * 真机复验（Android 13）：展开区布局后输入框的 `TextView.onPreDraw → bringPointIntoView`
+     * 会对光标矩形发 `requestChildRectangleOnScreen(immediate = false)`，`OverScroller` 平滑滚回
+     * 顶部，把刚揭示的 F7–F12 又推回视口外（Robolectric 不跑 preDraw/动画，单测抓不到）。
+     * 只压这一帧；Choreographer 下一帧回调里恢复，用户点输入框/打字时的光标跟随滚动照常。
+     */
+    private var ignoreFocusScroll = false
+
+    override fun requestChildRectangleOnScreen(child: View, rectangle: Rect, immediate: Boolean): Boolean {
+        if (!immediate && ignoreFocusScroll) return false
+        return super.requestChildRectangleOnScreen(child, rectangle, immediate)
+    }
+
     fun reveal(target: View) {
         pendingReveal = target
         requestLayout()
@@ -53,7 +69,9 @@ private class PanelScrollView(context: Context) : ScrollView(context) {
         val target = pendingReveal ?: return
         pendingReveal = null
         if (target.visibility == VISIBLE && target.width > 0 && target.height > 0) {
+            ignoreFocusScroll = true
             target.requestRectangleOnScreen(Rect(0, 0, target.width, target.height), true)
+            Choreographer.getInstance().postFrameCallback { ignoreFocusScroll = false }
         }
     }
 }
